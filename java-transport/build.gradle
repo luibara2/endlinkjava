@@ -1,0 +1,34 @@
+plugins {
+    id "java-library"
+}
+
+tasks.named("jar") {
+    archiveBaseName = "endlinkjava-java-transport"
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava.transport",
+                "Implementation-Title": "EndlinkJava Java transport",
+                "Implementation-Version": project.version
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}
+
+def transportTest = tasks.register("transportTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the JDK-only Java transport tests."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.transport.TransportTestMain"
+}
+
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn(transportTest)
+}

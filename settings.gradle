@@ -16,6 +16,8 @@ rootProject.name = "endlinkjava-standalone"
 include(
         "endlinkjava-api",
         "endlinkjava-core",
+        "java-transport",
+        "java-auth",
         "java-protocol-latest",
         "bundle"
 )

@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     api project(":endlinkjava-api")
+    api project(":java-transport")
 }
 
 tasks.named("jar") {
@@ -19,4 +20,20 @@ tasks.named("jar") {
         into("META-INF")
         rename { "LICENSE-endlinkjava.txt" }
     }
+}
+
+def latestProtocolTest = tasks.register("latestProtocolTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the JDK-only protocol 776 packet tests."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.protocol.latest.Protocol776TestMain"
+}
+
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn(latestProtocolTest)
 }

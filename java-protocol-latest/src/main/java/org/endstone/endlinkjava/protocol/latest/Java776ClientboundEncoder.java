@@ -1,0 +1,260 @@
+package org.endstone.endlinkjava.protocol.latest;
+
+import org.endstone.endlinkjava.transport.JavaPacketWriter;
+import org.endstone.endlinkjava.transport.JavaProtocolException;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.KnownPack;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
+
+/** Encodes the bounded clientbound packets needed by the protocol-776 foundation. */
+public final class Java776ClientboundEncoder {
+    public static final int PROTOCOL_VERSION = 776;
+    public static final String MINECRAFT_VERSION = "26.2";
+    public static final KnownPack CORE_PACK = new KnownPack("minecraft", "core", "26.2");
+    public static final String VANILLA_FEATURE = "minecraft:vanilla";
+
+    private static final Pattern PROFILE_NAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
+
+    private final int maxPacketBytes;
+
+    public Java776ClientboundEncoder(int maxPacketBytes) {
+        if (maxPacketBytes < 1) {
+            throw new IllegalArgumentException("maxPacketBytes must be positive");
+        }
+        this.maxPacketBytes = maxPacketBytes;
+    }
+
+    public byte[] statusResponse(StatusSnapshot status) throws JavaProtocolException {
+        Objects.requireNonNull(status, "status");
+        return packet(0x00, output -> output.writeString(statusJson(status), 32_767));
+    }
+
+    public byte[] pingResponse(long payload) throws JavaProtocolException {
+        return packet(0x01, output -> output.writeLong(payload));
+    }
+
+    public byte[] loginDisconnect(String reason) throws JavaProtocolException {
+        return packet(0x00, output -> output.writeString(plainTextJson(reason), 32_767));
+    }
+
+    public byte[] encryptionRequest(byte[] publicKey, byte[] verifyToken) throws JavaProtocolException {
+        Objects.requireNonNull(publicKey, "publicKey");
+        Objects.requireNonNull(verifyToken, "verifyToken");
+        if (publicKey.length == 0) {
+            throw new IllegalArgumentException("publicKey cannot be empty");
+        }
+        if (verifyToken.length != 4) {
+            throw new IllegalArgumentException("verifyToken must contain exactly four bytes");
+        }
+        return packet(0x01, output -> output
+                .writeString("", 20)
+                .writeByteArray(publicKey, 2048)
+                .writeByteArray(verifyToken, 32)
+                .writeBoolean(true));
+    }
+
+    public byte[] setCompression(int threshold) throws JavaProtocolException {
+        if (threshold < 0) {
+            throw new IllegalArgumentException("threshold cannot be negative");
+        }
+        return packet(0x03, output -> output.writeVarInt(threshold));
+    }
+
+    public byte[] loginSuccess(LoginProfile profile) throws JavaProtocolException {
+        validateLoginProfile(profile);
+        return packet(0x02, output -> {
+            output.writeUuid(profile.profileId())
+                    .writeString(profile.profileName(), 16)
+                    .writeVarInt(profile.properties().size());
+            for (ProfileProperty property : profile.properties()) {
+                output.writeString(property.name(), 64)
+                        .writeString(property.value(), 32_767)
+                        .writeBoolean(property.signature() != null);
+                if (property.signature() != null) {
+                    output.writeString(property.signature(), 32_767);
+                }
+            }
+            output.writeUuid(profile.sessionId());
+        });
+    }
+
+    public byte[] configurationKeepAlive(long id) throws JavaProtocolException {
+        return packet(0x04, output -> output.writeLong(id));
+    }
+
+    public byte[] selectKnownPacks() throws JavaProtocolException {
+        List<KnownPack> copy = List.of(CORE_PACK);
+        return packet(0x0e, output -> {
+            output.writeVarInt(copy.size());
+            for (KnownPack pack : copy) {
+                output.writeString(pack.namespace(), 128)
+                        .writeString(pack.id(), 128)
+                        .writeString(pack.version(), 128);
+            }
+        });
+    }
+
+    public byte[] enabledFeatures(List<String> features) throws JavaProtocolException {
+        Objects.requireNonNull(features, "features");
+        if (features.size() > 1024) {
+            throw new IllegalArgumentException("features cannot contain more than 1024 entries");
+        }
+        List<String> copy = List.copyOf(features);
+        if (new HashSet<>(copy).size() != copy.size()) {
+            throw new IllegalArgumentException("features cannot contain duplicates");
+        }
+        if (!copy.contains(VANILLA_FEATURE)) {
+            throw new IllegalArgumentException("features must contain minecraft:vanilla");
+        }
+        return packet(0x0c, output -> {
+            output.writeVarInt(copy.size());
+            for (String feature : copy) {
+                output.writeString(feature, 128);
+            }
+        });
+    }
+
+    public byte[] finishConfiguration() throws JavaProtocolException {
+        return packet(0x03, ignored -> { });
+    }
+
+    public byte[] playKeepAlive(long id) throws JavaProtocolException {
+        return packet(0x2c, output -> output.writeLong(id));
+    }
+
+    public byte[] positionAndLook(
+            int teleportId,
+            double x,
+            double y,
+            double z,
+            double deltaX,
+            double deltaY,
+            double deltaZ,
+            float yaw,
+            float pitch,
+            int relativeFlags
+    ) throws JavaProtocolException {
+        if (teleportId < 0) {
+            throw new IllegalArgumentException("teleportId cannot be negative");
+        }
+        requireFinite(x, "x");
+        requireFinite(y, "y");
+        requireFinite(z, "z");
+        requireFinite(deltaX, "deltaX");
+        requireFinite(deltaY, "deltaY");
+        requireFinite(deltaZ, "deltaZ");
+        requireFinite(yaw, "yaw");
+        requireFinite(pitch, "pitch");
+        if ((relativeFlags & ~0x1ff) != 0) {
+            throw new IllegalArgumentException("relativeFlags contains unknown bits");
+        }
+        return packet(0x48, output -> output
+                .writeVarInt(teleportId)
+                .writeDouble(x)
+                .writeDouble(y)
+                .writeDouble(z)
+                .writeDouble(deltaX)
+                .writeDouble(deltaY)
+                .writeDouble(deltaZ)
+                .writeFloat(yaw)
+                .writeFloat(pitch)
+                .writeInt(relativeFlags));
+    }
+
+    private byte[] packet(int packetId, FieldEncoder fields) throws JavaProtocolException {
+        JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        output.writeVarInt(packetId);
+        fields.write(output);
+        return output.toByteArray();
+    }
+
+    private static String statusJson(StatusSnapshot status) {
+        return "{\"version\":{\"name\":\"" + jsonEscape(MINECRAFT_VERSION)
+                + "\",\"protocol\":" + PROTOCOL_VERSION
+                + "},\"players\":{\"max\":" + status.maximumPlayers()
+                + ",\"online\":" + status.onlinePlayers()
+                + "},\"description\":{\"text\":\"" + jsonEscape(status.description())
+                + "\"},\"enforcesSecureChat\":false}";
+    }
+
+    private static String plainTextJson(String reason) {
+        Objects.requireNonNull(reason, "reason");
+        if (reason.length() > 4096 || reason.chars().anyMatch(character -> character == 0)) {
+            throw new IllegalArgumentException("reason is too long or contains NUL");
+        }
+        return "{\"text\":\"" + jsonEscape(reason) + "\"}";
+    }
+
+    private static String jsonEscape(String value) {
+        StringBuilder escaped = new StringBuilder(value.length() + 16);
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            switch (character) {
+                case '"' -> escaped.append("\\\"");
+                case '\\' -> escaped.append("\\\\");
+                case '\b' -> escaped.append("\\b");
+                case '\f' -> escaped.append("\\f");
+                case '\n' -> escaped.append("\\n");
+                case '\r' -> escaped.append("\\r");
+                case '\t' -> escaped.append("\\t");
+                default -> {
+                    if (character < 0x20) {
+                        escaped.append(String.format("\\u%04x", (int) character));
+                    } else {
+                        escaped.append(character);
+                    }
+                }
+            }
+        }
+        return escaped.toString();
+    }
+
+    private static void validateLoginProfile(LoginProfile profile) {
+        Objects.requireNonNull(profile, "profile");
+        if (!PROFILE_NAME.matcher(profile.profileName()).matches()) {
+            throw new IllegalArgumentException("profileName has invalid Java account syntax");
+        }
+        if (profile.properties().size() > 1024) {
+            throw new IllegalArgumentException("profile has more than 1024 properties");
+        }
+        for (ProfileProperty property : profile.properties()) {
+            if (property.name().isEmpty() || property.name().length() > 64) {
+                throw new IllegalArgumentException("profile property name is invalid");
+            }
+            if (property.value().length() > 32_767
+                    || property.signature() != null && property.signature().length() > 32_767) {
+                throw new IllegalArgumentException("profile property value or signature is too long");
+            }
+        }
+    }
+
+    private static void requireFinite(double value, String name) {
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException(name + " must be finite");
+        }
+    }
+
+    public record StatusSnapshot(String description, int maximumPlayers, int onlinePlayers) {
+        public StatusSnapshot {
+            Objects.requireNonNull(description, "description");
+            if (description.length() > 4096 || description.chars().anyMatch(character -> character == 0)) {
+                throw new IllegalArgumentException("description is too long or contains NUL");
+            }
+            if (maximumPlayers < 0 || onlinePlayers < 0) {
+                throw new IllegalArgumentException("player counts cannot be negative");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface FieldEncoder {
+        void write(JavaPacketWriter output) throws JavaProtocolException;
+    }
+}

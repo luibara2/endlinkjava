@@ -1,0 +1,36 @@
+plugins {
+    id "java-library"
+}
+
+tasks.named("jar") {
+    archiveBaseName = "endlinkjava-java-auth"
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava.auth",
+                "Implementation-Title": "EndlinkJava Java online authentication",
+                "Implementation-Version": project.version
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}
+
+def authTest = tasks.register("authTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the dependency-free Java online-authentication tests."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.auth.AuthFoundationTestMain"
+    jvmArgs("--add-modules", "jdk.httpserver")
+}
+
+tasks.named("test") {
+    // The project intentionally uses an executable JDK-only harness.
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn(authTest)
+}

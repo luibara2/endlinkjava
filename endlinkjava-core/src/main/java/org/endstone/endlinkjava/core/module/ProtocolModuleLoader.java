@@ -532,6 +532,8 @@ public final class ProtocolModuleLoader implements AutoCloseable {
     }
 
     private static final class ModuleValidationException extends Exception {
+        private static final long serialVersionUID = 1L;
+
         private ModuleValidationException(String message) {
             super(message);
         }

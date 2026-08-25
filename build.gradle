@@ -26,7 +26,7 @@ subprojects {
         tasks.withType(JavaCompile).configureEach {
             options.release = 17
             options.encoding = "UTF-8"
-            options.compilerArgs.add("-parameters")
+            options.compilerArgs.addAll(["-parameters", "-Xlint:all", "-Werror"])
         }
 
         tasks.withType(Javadoc).configureEach {
@@ -45,5 +45,11 @@ tasks.named("assemble") {
 }
 
 tasks.named("check") {
-    dependsOn(":endlinkjava-core:check", ":bundle:verifyStandaloneJar")
+    dependsOn(
+            ":endlinkjava-core:check",
+            ":java-transport:check",
+            ":java-auth:check",
+            ":java-protocol-latest:check",
+            ":bundle:verifyStandaloneJar"
+    )
 }

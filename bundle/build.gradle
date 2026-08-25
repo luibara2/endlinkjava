@@ -5,6 +5,8 @@ plugins {
 dependencies {
     implementation project(":endlinkjava-api")
     implementation project(":endlinkjava-core")
+    implementation project(":java-transport")
+    implementation project(":java-auth")
     implementation project(":java-protocol-latest")
 }
 
@@ -15,6 +17,8 @@ tasks.named("jar") {
 def bundledProjects = [
         project(":endlinkjava-api"),
         project(":endlinkjava-core"),
+        project(":java-transport"),
+        project(":java-auth"),
         project(":java-protocol-latest"),
         project(":bundle")
 ]
@@ -77,8 +81,17 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
             if (!prohibited.isEmpty()) {
                 throw new GradleException("EndlinkJava.jar contains prohibited Via-family entries: ${prohibited}")
             }
-            if (!names.contains("org/endstone/endlinkjava/bundle/EndlinkJavaRuntime.class")) {
-                throw new GradleException("EndlinkJava.jar is missing its runtime bootstrap")
+            def requiredClasses = [
+                    "org/endstone/endlinkjava/bundle/EndlinkJavaRuntime.class",
+                    "org/endstone/endlinkjava/transport/JavaFrameDecoder.class",
+                    "org/endstone/endlinkjava/auth/JavaOnlineCrypto.class",
+                    "org/endstone/endlinkjava/protocol/latest/LatestJavaProtocolAdapter.class",
+                    "org/endstone/endlinkjava/protocol/latest/Java776ServerboundDecoder.class",
+                    "org/endstone/endlinkjava/protocol/latest/Java776ClientboundEncoder.class"
+            ]
+            def missingClasses = requiredClasses.findAll { !names.contains(it) }
+            if (!missingClasses.isEmpty()) {
+                throw new GradleException("EndlinkJava.jar is missing flat-bundled modules: ${missingClasses}")
             }
         }
     }

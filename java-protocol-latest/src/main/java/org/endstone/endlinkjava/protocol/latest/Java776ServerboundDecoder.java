@@ -1,0 +1,324 @@
+package org.endstone.endlinkjava.protocol.latest;
+
+import org.endstone.endlinkjava.transport.JavaConnectionPhase;
+import org.endstone.endlinkjava.transport.JavaPacketReader;
+import org.endstone.endlinkjava.transport.JavaProtocolException;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.*;
+
+/** Strict serverbound packet decoder for the protocol-776 MVP surface. */
+public final class Java776ServerboundDecoder {
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
+    private static final double MAX_COORDINATE = 2_000_000_000D;
+    private static final int MOVEMENT_FLAGS = 0x03;
+    private static final int INPUT_FLAGS = 0x7f;
+    private static final float MINIMUM_CHUNK_RATE = 0.01F;
+    private static final float MAXIMUM_CHUNK_RATE = 64F;
+
+    public DecodedServerbound decode(JavaConnectionPhase phase, byte[] packetData)
+            throws JavaProtocolException {
+        if (phase == null) {
+            throw new IllegalArgumentException("phase cannot be null");
+        }
+        JavaPacketReader input = new JavaPacketReader(packetData);
+        int packetId = input.readVarInt();
+        final Serverbound packet;
+        try {
+            packet = switch (phase) {
+                case HANDSHAKE -> decodeHandshake(packetId, input);
+                case STATUS -> decodeStatus(packetId, input);
+                case LOGIN -> decodeLogin(packetId, input);
+                case CONFIGURATION -> decodeConfiguration(packetId, input);
+                case PLAY -> decodePlay(packetId, input);
+                case CLOSED -> throw new JavaProtocolException("Packet received after connection close");
+            };
+        } catch (IllegalArgumentException exception) {
+            throw new JavaProtocolException("Invalid protocol 776 packet 0x"
+                    + Integer.toHexString(packetId) + " in " + phase, exception);
+        }
+        input.requireFullyRead();
+        return new DecodedServerbound(packetId, packet);
+    }
+
+    private Serverbound decodeHandshake(int packetId, JavaPacketReader input) throws JavaProtocolException {
+        requireId(packetId, 0x00, JavaConnectionPhase.HANDSHAKE);
+        int protocol = input.readVarInt();
+        String address = input.readString(255);
+        int port = input.readUnsignedShort();
+        int rawIntent = input.readVarInt();
+        HandshakeIntent intent = switch (rawIntent) {
+            case 1 -> HandshakeIntent.STATUS;
+            case 2 -> HandshakeIntent.LOGIN;
+            case 3 -> throw new JavaProtocolException("Transfer handshakes are not supported by the MVP");
+            default -> throw new JavaProtocolException("Unknown handshake intent " + rawIntent);
+        };
+        if (intent == HandshakeIntent.LOGIN && protocol != Java776ClientboundEncoder.PROTOCOL_VERSION) {
+            throw new JavaProtocolException("Login requires Java protocol 776");
+        }
+        return new Handshake(protocol, address, port, intent);
+    }
+
+    private Serverbound decodeStatus(int packetId, JavaPacketReader input) throws JavaProtocolException {
+        return switch (packetId) {
+            case 0x00 -> new StatusRequest();
+            case 0x01 -> new PingRequest(input.readLong());
+            default -> throw unknown(packetId, JavaConnectionPhase.STATUS);
+        };
+    }
+
+    private Serverbound decodeLogin(int packetId, JavaPacketReader input) throws JavaProtocolException {
+        return switch (packetId) {
+            case 0x00 -> {
+                String username = input.readString(16);
+                if (!USERNAME.matcher(username).matches()) {
+                    throw new JavaProtocolException("Login username has invalid syntax");
+                }
+                yield new LoginStart(username, input.readUuid());
+            }
+            case 0x01 -> new EncryptionResponse(
+                    input.readByteArray(256),
+                    input.readByteArray(256)
+            );
+            case 0x03 -> new LoginAcknowledged();
+            default -> throw unknown(packetId, JavaConnectionPhase.LOGIN);
+        };
+    }
+
+    private Serverbound decodeConfiguration(int packetId, JavaPacketReader input)
+            throws JavaProtocolException {
+        return switch (packetId) {
+            case 0x00 -> decodeSettings(input);
+            case 0x03 -> new FinishConfiguration();
+            case 0x04 -> new KeepAlive(input.readLong());
+            case 0x07 -> decodeKnownPacks(input);
+            default -> throw unknown(packetId, JavaConnectionPhase.CONFIGURATION);
+        };
+    }
+
+    private Serverbound decodePlay(int packetId, JavaPacketReader input) throws JavaProtocolException {
+        return switch (packetId) {
+            case 0x00 -> new TeleportConfirm(nonNegative(input.readVarInt(), "teleport id"));
+            case 0x06 -> new ChatAcknowledgment(nonNegative(input.readVarInt(), "chat acknowledgment offset"));
+            case 0x07 -> new UnsignedCommand(input.readString(256));
+            case 0x08 -> decodeSignedCommand(input);
+            case 0x09 -> decodeChatMessage(input);
+            case 0x0a -> new ChatSessionUpdate(
+                    input.readUuid(),
+                    input.readLong(),
+                    input.readByteArray(4096),
+                    input.readByteArray(4096)
+            );
+            case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
+            case 0x0d -> new TickEnd();
+            case 0x10 -> new ConfigurationAcknowledged();
+            case 0x1c -> new KeepAlive(input.readLong());
+            case 0x1e -> decodePosition(input);
+            case 0x1f -> decodePositionRotation(input);
+            case 0x20 -> decodeRotation(input);
+            case 0x21 -> decodeMovementStatus(input);
+            case 0x2a -> decodeEntityAction(input);
+            case 0x2b -> new PlayerInput(inputFlags(input.readUnsignedByte()));
+            case 0x2c -> new PlayerLoaded();
+            default -> throw unknown(packetId, JavaConnectionPhase.PLAY);
+        };
+    }
+
+    private Position decodePosition(JavaPacketReader input) throws JavaProtocolException {
+        double x = coordinate(input.readDouble());
+        double y = coordinate(input.readDouble());
+        double z = coordinate(input.readDouble());
+        int flags = movementFlags(input.readUnsignedByte());
+        return new Position(x, y, z, (flags & 1) != 0, (flags & 2) != 0);
+    }
+
+    private PositionRotation decodePositionRotation(JavaPacketReader input) throws JavaProtocolException {
+        double x = coordinate(input.readDouble());
+        double y = coordinate(input.readDouble());
+        double z = coordinate(input.readDouble());
+        float yaw = rotation(input.readFloat());
+        float pitch = rotation(input.readFloat());
+        int flags = movementFlags(input.readUnsignedByte());
+        return new PositionRotation(x, y, z, yaw, pitch, (flags & 1) != 0, (flags & 2) != 0);
+    }
+
+    private Rotation decodeRotation(JavaPacketReader input) throws JavaProtocolException {
+        float yaw = rotation(input.readFloat());
+        float pitch = rotation(input.readFloat());
+        int flags = movementFlags(input.readUnsignedByte());
+        return new Rotation(yaw, pitch, (flags & 1) != 0, (flags & 2) != 0);
+    }
+
+    private MovementStatus decodeMovementStatus(JavaPacketReader input) throws JavaProtocolException {
+        int flags = movementFlags(input.readUnsignedByte());
+        return new MovementStatus((flags & 1) != 0, (flags & 2) != 0);
+    }
+
+    private EntityAction decodeEntityAction(JavaPacketReader input) throws JavaProtocolException {
+        int entityId = nonNegative(input.readVarInt(), "entity id");
+        EntityActionType action = switch (input.readVarInt()) {
+            case 0 -> EntityActionType.LEAVE_BED;
+            case 1 -> EntityActionType.START_SPRINTING;
+            case 2 -> EntityActionType.STOP_SPRINTING;
+            case 3 -> EntityActionType.START_HORSE_JUMP;
+            case 4 -> EntityActionType.STOP_HORSE_JUMP;
+            case 5 -> EntityActionType.OPEN_HORSE_INVENTORY;
+            case 6 -> EntityActionType.START_ELYTRA_FLIGHT;
+            default -> throw new JavaProtocolException("Unknown entity action");
+        };
+        int jumpBoost = range(input.readVarInt(), 0, 100, "horse jump boost");
+        return new EntityAction(entityId, action, jumpBoost);
+    }
+
+    private ClientSettings decodeSettings(JavaPacketReader input) throws JavaProtocolException {
+        String locale = input.readString(32);
+        int viewDistance = input.readByte();
+        int chatMode = range(input.readVarInt(), 0, 2, "chat mode");
+        boolean chatColors = input.readBoolean();
+        int skinParts = input.readUnsignedByte();
+        int mainHand = range(input.readVarInt(), 0, 1, "main hand");
+        boolean textFiltering = input.readBoolean();
+        boolean serverListings = input.readBoolean();
+        int particleStatus = range(input.readVarInt(), 0, 2, "particle status");
+        return new ClientSettings(
+                locale,
+                viewDistance,
+                chatMode,
+                chatColors,
+                skinParts,
+                mainHand,
+                textFiltering,
+                serverListings,
+                particleStatus
+        );
+    }
+
+    private SelectedKnownPacks decodeKnownPacks(JavaPacketReader input) throws JavaProtocolException {
+        int count = count(input.readVarInt(), 64, "known packs");
+        List<KnownPack> packs = new ArrayList<>(count);
+        Set<KnownPack> unique = new HashSet<>();
+        for (int index = 0; index < count; index++) {
+            KnownPack pack = new KnownPack(
+                    input.readString(128),
+                    input.readString(128),
+                    input.readString(128)
+            );
+            if (!unique.add(pack)) {
+                throw new JavaProtocolException("Known-pack response contains a duplicate entry");
+            }
+            if (!Java776ClientboundEncoder.CORE_PACK.equals(pack)) {
+                throw new JavaProtocolException("Known-pack response contains a pack that was not offered");
+            }
+            packs.add(pack);
+        }
+        return new SelectedKnownPacks(packs);
+    }
+
+    private SignedCommand decodeSignedCommand(JavaPacketReader input) throws JavaProtocolException {
+        String command = input.readString(256);
+        long timestamp = input.readLong();
+        long salt = input.readLong();
+        int signatureCount = count(input.readVarInt(), 8, "argument signatures");
+        List<ArgumentSignature> signatures = new ArrayList<>(signatureCount);
+        Set<String> names = new HashSet<>();
+        for (int index = 0; index < signatureCount; index++) {
+            String name = input.readString(64);
+            if (!names.add(name)) {
+                throw new JavaProtocolException("Signed command contains a duplicate argument name");
+            }
+            signatures.add(new ArgumentSignature(name, input.readBytes(256)));
+        }
+        int offset = nonNegative(input.readVarInt(), "last-seen offset");
+        byte[] acknowledged = input.readBytes(3);
+        int checksum = input.readUnsignedByte();
+        return new SignedCommand(command, timestamp, salt, signatures, offset, acknowledged, checksum);
+    }
+
+    private ChatMessage decodeChatMessage(JavaPacketReader input) throws JavaProtocolException {
+        String message = input.readString(256);
+        long timestamp = input.readLong();
+        long salt = input.readLong();
+        byte[] signature = input.readBoolean() ? input.readBytes(256) : null;
+        int offset = nonNegative(input.readVarInt(), "chat acknowledgment offset");
+        byte[] acknowledged = input.readBytes(3);
+        int checksum = input.readUnsignedByte();
+        return new ChatMessage(message, timestamp, salt, signature, offset, acknowledged, checksum);
+    }
+
+    private static void requireId(int actual, int expected, JavaConnectionPhase phase)
+            throws JavaProtocolException {
+        if (actual != expected) {
+            throw unknown(actual, phase);
+        }
+    }
+
+    private static JavaProtocolException unknown(int packetId, JavaConnectionPhase phase) {
+        return new JavaProtocolException(
+                "Unsupported protocol 776 serverbound packet 0x"
+                        + Integer.toHexString(packetId) + " in " + phase
+        );
+    }
+
+    private static int count(int value, int maximum, String field) throws JavaProtocolException {
+        if (value < 0 || value > maximum) {
+            throw new JavaProtocolException(field + " count exceeds " + maximum);
+        }
+        return value;
+    }
+
+    private static int nonNegative(int value, String field) throws JavaProtocolException {
+        if (value < 0) {
+            throw new JavaProtocolException(field + " cannot be negative");
+        }
+        return value;
+    }
+
+    private static int range(int value, int minimum, int maximum, String field)
+            throws JavaProtocolException {
+        if (value < minimum || value > maximum) {
+            throw new JavaProtocolException(field + " is outside " + minimum + ".." + maximum);
+        }
+        return value;
+    }
+
+    private static double coordinate(double value) throws JavaProtocolException {
+        if (!Double.isFinite(value) || Math.abs(value) > MAX_COORDINATE) {
+            throw new JavaProtocolException("Movement coordinate is non-finite or outside its limit");
+        }
+        return value;
+    }
+
+    private static float rotation(float value) throws JavaProtocolException {
+        if (!Float.isFinite(value)) {
+            throw new JavaProtocolException("Movement rotation is non-finite");
+        }
+        return value;
+    }
+
+    private static float effectiveChunkRate(float value) {
+        if (Float.isNaN(value)) {
+            return MINIMUM_CHUNK_RATE;
+        }
+        return Math.max(MINIMUM_CHUNK_RATE, Math.min(MAXIMUM_CHUNK_RATE, value));
+    }
+
+    private static int movementFlags(int value) throws JavaProtocolException {
+        if ((value & ~MOVEMENT_FLAGS) != 0) {
+            throw new JavaProtocolException("Movement flags contain unknown bits");
+        }
+        return value;
+    }
+
+    private static int inputFlags(int value) throws JavaProtocolException {
+        if ((value & ~INPUT_FLAGS) != 0) {
+            throw new JavaProtocolException("Player input contains unknown bits");
+        }
+        return value;
+    }
+}
