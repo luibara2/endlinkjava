@@ -53,13 +53,14 @@
       "Walk the encrypted, compressed loopback client through Join Game, the chunk batch, the spawn teleport and the level-chunks-loaded event, then relay movement and chat to a fake backend and back.",
       "Cover the packets a real 26.2 client sends unprompted: its own brand in configuration and play, client_information in play, and untranslated identifiers, all of which must be tolerated rather than fatal, with a bounded failure when configuration never finishes.",
       "Drive the Bedrock client half of the join - both resource-pack exchanges, the chunk-radius request, the spawn acknowledgment and authoritative movement input - and encode every packet it produces through the real 2168 codec so a null field cannot reach a live backend.",
-      "Decode a hand-built Bedrock section to prove the bit packing and the x-major to y-major index transposition, and resolve the Bedrock block mapping in both addressing modes."
+      "Decode a hand-built Bedrock section to prove the bit packing and the x-major to y-major index transposition, and resolve the Bedrock block mapping in both addressing modes.",
+      "Assert the resource-pack exchange is answered in two distinct stages, which is what a real backend requires before it will send Start Game."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "80ed390b271b406064e0a6ee1f7264b99134be82f8fab0f3ac3c96484d8b65f7",
-    "size_bytes": 78737
+    "sha256": "ea4d7e7c20b7af405e33103b2f3cd0cd93f4e474ba83887656f8e93ac19968f5",
+    "size_bytes": 79075
   },
   "review": {
     "status": "approved",

@@ -391,6 +391,10 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         for (BedrockPacket packet : queued) {
             deliverToPlay(play, packet);
         }
+        // Waiting for the backend is no longer a configuration stage, and it carries its own bounded
+        // deadline. Leaving the configuration deadline armed would let a short configured timeout
+        // kill the wait with a misleading protocol-fault message instead of the real backend one.
+        clearStageDeadline();
         play.join();
         play.run();
     }

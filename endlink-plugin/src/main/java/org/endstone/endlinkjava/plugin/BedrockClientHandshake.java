@@ -38,6 +38,8 @@ import java.util.function.Predicate;
  * server-authoritative movement.
  */
 final class BedrockClientHandshake {
+    private static final int MAX_OBSERVED_TYPES = 64;
+
     /** Chunk radius EndlinkJava asks the backend for. */
     private static final int CHUNK_RADIUS = 8;
     private static final int MAX_CHUNK_RADIUS = 16;
@@ -46,7 +48,12 @@ final class BedrockClientHandshake {
     private final Consumer<String> logger;
 
     private final CountDownLatch startGameArrived = new CountDownLatch(1);
+    /** Distinct backend packet types seen, so a stall can name what did and did not arrive. */
+    private final java.util.Set<String> observed =
+            java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
 
+    private volatile boolean packInfoAnswered;
+    private volatile boolean packStackAnswered;
     private volatile long runtimeEntityId;
     private volatile boolean started;
     private volatile boolean spawned;
@@ -82,6 +89,18 @@ final class BedrockClientHandshake {
         return startGameArrived.await(timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Describes how far the backend handshake got. A stall is almost always one missing reply, so
+     * naming the stage and what the backend actually sent turns a silent timeout into a diagnosis.
+     */
+    String progressReport() {
+        return "packInfoAnswered=" + packInfoAnswered
+                + " packStackAnswered=" + packStackAnswered
+                + " startGame=" + started
+                + " spawned=" + spawned
+                + " backendPacketsSeen=" + observed;
+    }
+
     Vector3f spawnPosition() {
         return spawnPosition;
     }
@@ -105,14 +124,21 @@ final class BedrockClientHandshake {
      * @return true when the packet was part of the handshake and needs no further translation
      */
     boolean handle(BedrockPacket packet) {
+        if (observed.size() < MAX_OBSERVED_TYPES) {
+            observed.add(packet.getClass().getSimpleName());
+        }
         if (packet instanceof ResourcePacksInfoPacket) {
-            // EndlinkJava applies no resource pack, so it reports completion immediately rather than
-            // downloading anything.
-            sendPackResponse(ResourcePackClientResponsePacket.Status.COMPLETED);
+            // The pack exchange has two stages and a backend will not advance if they are collapsed.
+            // A client answers the pack list with HAVE_ALL_PACKS - EndlinkJava downloads nothing, so it
+            // always has everything it intends to have - and only answers the later stack with
+            // COMPLETED. Replying COMPLETED here leaves the backend waiting and Start Game never comes.
+            sendPackResponse(ResourcePackClientResponsePacket.Status.HAVE_ALL_PACKS);
+            packInfoAnswered = true;
             return true;
         }
         if (packet instanceof ResourcePackStackPacket) {
             sendPackResponse(ResourcePackClientResponsePacket.Status.COMPLETED);
+            packStackAnswered = true;
             return true;
         }
         if (packet instanceof StartGamePacket start) {

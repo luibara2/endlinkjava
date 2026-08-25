@@ -166,7 +166,8 @@ final class JavaPlaySession {
     void join() throws IOException {
         try {
             if (!handshake.awaitStartGame(BACKEND_START_TIMEOUT_MILLIS)) {
-                throw new JavaProtocolException("Endlink backend never sent Start Game");
+                throw new JavaProtocolException(
+                        "Endlink backend never sent Start Game: " + handshake.progressReport());
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

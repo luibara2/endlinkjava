@@ -742,14 +742,17 @@ public final class PluginTestMain {
                 message -> { }
         );
 
+        // The two pack stages take different answers. Collapsing them to COMPLETED leaves a real
+        // backend waiting at the first stage and Start Game never arrives.
         check(handshake.handle(new ResourcePacksInfoPacket()), "resource pack info is consumed");
         check(handshake.handle(new ResourcePackStackPacket()), "resource pack stack is consumed");
         equal(2, captured.size(), "both resource pack exchanges are answered");
-        for (BedrockPacket packet : captured) {
-            equal(ResourcePackClientResponsePacket.Status.COMPLETED,
-                    ((ResourcePackClientResponsePacket) packet).getStatus(),
-                    "EndlinkJava reports pack completion");
-        }
+        equal(ResourcePackClientResponsePacket.Status.HAVE_ALL_PACKS,
+                ((ResourcePackClientResponsePacket) captured.get(0)).getStatus(),
+                "the pack list is answered with HAVE_ALL_PACKS");
+        equal(ResourcePackClientResponsePacket.Status.COMPLETED,
+                ((ResourcePackClientResponsePacket) captured.get(1)).getStatus(),
+                "the pack stack is answered with COMPLETED");
 
         StartGamePacket start = new StartGamePacket();
         start.setRuntimeEntityId(77L);
