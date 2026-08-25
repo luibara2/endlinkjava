@@ -10,22 +10,25 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
  * Immutable ordered protocol-776 configuration catalog: the Registry Data and Tags content a
  * EndlinkJava session offers between Enabled Features and Finish Configuration.
  *
- * <p>The catalog is a container with explicit bounds and deterministic order. It deliberately ships
- * <em>without</em> vanilla registry values. {@code CONFIG-022} records that the reference sends the
- * {@link Category 27 dynamic registry categories}, but their namespaced wire identifiers, ordered
- * entry identifiers, and tag memberships are version data this repository has not established
- * ({@code UNKNOWN-002}) and may not invent. They enter the catalog only through
- * {@code GATE-JAVA-776-001}: a reviewed, reproducible generator output with a provenance manifest.
+ * <p>The catalog is a container with explicit bounds and deterministic order. It carries no values of
+ * its own: the populated catalog comes from {@link Java776Facts}, whose resource is generated from
+ * the hash-pinned official server artifact under {@code GATE-JAVA-776-001}. {@link #pendingCore()}
+ * remains the empty catalog, for tests and for any path that must not assume registries exist.
  *
- * <p>Until then {@link #pendingCore()} is the honest catalog. Because the client confirms the
- * {@code minecraft:core} known pack, every entry this catalog can currently express is sent with
- * {@code data-present=false} ({@code CONFIG-017}); no registry NBT is encoded or invented.
+ * <p>Entry order is the wire contract. The client numbers entries by their position in the Registry
+ * Data packets this catalog produces, so {@link #entryIndex(String, String)} is the only correct
+ * source of a dimension-type id or a chunk biome id. Reordering a registry silently reinterprets
+ * every chunk already encoded against the old order.
+ *
+ * <p>Every entry is sent with {@code data-present=false} ({@code CONFIG-017}); the client resolves it
+ * from the confirmed {@code minecraft:core} pack and no registry NBT is encoded.
  *
  * <p>This type is internal to the latest-protocol module. The public protocol SPI stays
  * metadata-only until the latest path is playable.
@@ -116,6 +119,40 @@ public final class Java776ConfigurationCatalog {
      */
     public boolean coversEveryCategory() {
         return registries.size() == Category.values().length;
+    }
+
+    /**
+     * The numeric id the client derives for one entry, which is its position in the Registry Data
+     * packet this catalog produces. Join Game dimension types and chunk biome palettes must use
+     * these values and no other numbering.
+     */
+    public OptionalInt entryIndex(String registryId, String entryId) {
+        Objects.requireNonNull(registryId, "registryId");
+        Objects.requireNonNull(entryId, "entryId");
+        for (RegistryData registry : registries) {
+            if (!registry.registryId().equals(registryId)) {
+                continue;
+            }
+            List<RegistryEntryRef> entries = registry.entries();
+            for (int index = 0; index < entries.size(); index++) {
+                if (entries.get(index).entryId().equals(entryId)) {
+                    return OptionalInt.of(index);
+                }
+            }
+            return OptionalInt.empty();
+        }
+        return OptionalInt.empty();
+    }
+
+    /** The number of entries in one registry, used to size chunk biome palettes. */
+    public OptionalInt entryCount(String registryId) {
+        Objects.requireNonNull(registryId, "registryId");
+        for (RegistryData registry : registries) {
+            if (registry.registryId().equals(registryId)) {
+                return OptionalInt.of(registry.entries().size());
+            }
+        }
+        return OptionalInt.empty();
     }
 
     /**

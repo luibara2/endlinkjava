@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-protocol-vectors",
   "artifact_path": "java-protocol-latest/src/test/java/org/endstone/endlinkjava/protocol/latest/Protocol776TestMain.java",
-  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, and NBT disconnects.",
+  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, join game, chunk data and light, and NBT disconnects.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -54,13 +54,14 @@
       "Write minimal packet cases from the reviewed project protocol specification.",
       "Derive expected bytes independently and use the pinned permissive implementation only as an external factual cross-check.",
       "Add malformed, trailing-data, ordering, length, escaping, known-pack, and nameless-NBT cases without importing oracle output.",
-      "Add byte-exact brand plugin message, Registry Data, Tags, and play-disconnect vectors, and catalog order, duplicate, and index-bound rejection cases."
+      "Add byte-exact brand plugin message, Registry Data, Tags, and play-disconnect vectors, and catalog order, duplicate, and index-bound rejection cases.",
+      "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "7d7c2872b24b43c2b2c6839f154e5e2d310b0f215648a2a042660a38af6e8eb3",
-    "size_bytes": 31668
+    "sha256": "98ba70625e0b918e4ac4b550adc174b9b0120fb394cd558b531de4aefa0541d6",
+    "size_bytes": 39405
   },
   "review": {
     "status": "approved",

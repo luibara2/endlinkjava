@@ -1,0 +1,225 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.protocol.latest;
+
+import org.endstone.endlinkjava.transport.JavaProtocolException;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.OptionalInt;
+
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
+
+/**
+ * The generated Java 26.2 / protocol 776 facts: the dynamic registry entry identifiers the
+ * configuration state offers, and the default block-state ids named terrain rules use.
+ *
+ * <p>The backing resource is produced by {@code tools/GenerateJava776Catalog.java} from the exact
+ * hash-pinned official server artifact and is recorded in
+ * {@code provenance/java-776-generated-catalog.source.json}. It is never hand-edited: regenerate it
+ * instead, and update the manifest hash in the same commit.
+ */
+public final class Java776Facts {
+    static final String RESOURCE = "java-776-catalog.txt";
+
+    private static final int MAX_LINES = 4_096;
+    private static final int MAX_LINE_CHARACTERS = 512;
+
+    private static volatile Java776Facts cached;
+
+    private final String minecraftVersion;
+    private final int protocolVersion;
+    private final Java776ConfigurationCatalog catalog;
+    private final Map<String, Integer> blockStateIds;
+
+    private Java776Facts(
+            String minecraftVersion,
+            int protocolVersion,
+            Java776ConfigurationCatalog catalog,
+            Map<String, Integer> blockStateIds
+    ) {
+        this.minecraftVersion = minecraftVersion;
+        this.protocolVersion = protocolVersion;
+        this.catalog = catalog;
+        this.blockStateIds = Map.copyOf(blockStateIds);
+    }
+
+    /** Loads and caches the generated facts, or fails if the resource is absent or inconsistent. */
+    public static Java776Facts load() throws JavaProtocolException {
+        Java776Facts local = cached;
+        if (local != null) {
+            return local;
+        }
+        synchronized (Java776Facts.class) {
+            if (cached == null) {
+                cached = parse();
+            }
+            return cached;
+        }
+    }
+
+    public String minecraftVersion() {
+        return minecraftVersion;
+    }
+
+    public int protocolVersion() {
+        return protocolVersion;
+    }
+
+    /** The full registry catalog, with no tag group. */
+    public Java776ConfigurationCatalog catalog() {
+        return catalog;
+    }
+
+    /** The default block-state id of a generated block, or empty when it was not extracted. */
+    public OptionalInt blockStateId(String blockId) {
+        Integer id = blockStateIds.get(Objects.requireNonNull(blockId, "blockId"));
+        return id == null ? OptionalInt.empty() : OptionalInt.of(id);
+    }
+
+    /** The default block-state id of a block a codec requires. */
+    public int requireBlockStateId(String blockId) throws JavaProtocolException {
+        OptionalInt id = blockStateId(blockId);
+        if (id.isEmpty()) {
+            throw new JavaProtocolException("generated facts do not carry a state id for " + blockId);
+        }
+        return id.getAsInt();
+    }
+
+    private static Java776Facts parse() throws JavaProtocolException {
+        String version = null;
+        int protocol = -1;
+        Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
+        Map<String, Integer> blocks = new LinkedHashMap<>();
+        String currentRegistry = null;
+
+        try (InputStream stream = Java776Facts.class.getResourceAsStream(RESOURCE)) {
+            if (stream == null) {
+                throw new JavaProtocolException("generated protocol facts resource is missing");
+            }
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8));
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                if (++lineNumber > MAX_LINES) {
+                    throw new JavaProtocolException("generated protocol facts exceed " + MAX_LINES + " lines");
+                }
+                if (line.length() > MAX_LINE_CHARACTERS) {
+                    throw new JavaProtocolException("generated protocol facts line " + lineNumber
+                            + " exceeds " + MAX_LINE_CHARACTERS + " characters");
+                }
+                if (line.isEmpty() || line.charAt(0) == '#') {
+                    continue;
+                }
+                int space = line.indexOf(' ');
+                if (space <= 0) {
+                    throw new JavaProtocolException("malformed generated fact on line " + lineNumber);
+                }
+                String directive = line.substring(0, space);
+                String value = line.substring(space + 1);
+                switch (directive) {
+                    case "version" -> {
+                        requireFirst(version == null, "version", lineNumber);
+                        version = value;
+                    }
+                    case "protocol" -> {
+                        requireFirst(protocol < 0, "protocol", lineNumber);
+                        protocol = parseNonNegative(value, lineNumber);
+                    }
+                    case "registry" -> {
+                        if (registries.putIfAbsent(value, new ArrayList<>()) != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare registry " + value + " twice");
+                        }
+                        currentRegistry = value;
+                    }
+                    case "entry" -> {
+                        if (currentRegistry == null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare an entry before any registry");
+                        }
+                        registries.get(currentRegistry).add(new RegistryEntryRef(value));
+                    }
+                    case "block" -> {
+                        int at = value.lastIndexOf(' ');
+                        if (at <= 0) {
+                            throw new JavaProtocolException("malformed block fact on line " + lineNumber);
+                        }
+                        String blockId = value.substring(0, at);
+                        if (blocks.putIfAbsent(blockId, parseNonNegative(value.substring(at + 1), lineNumber))
+                                != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare block " + blockId + " twice");
+                        }
+                    }
+                    default -> throw new JavaProtocolException(
+                            "unknown generated fact '" + directive + "' on line " + lineNumber);
+                }
+            }
+        } catch (IOException exception) {
+            throw new JavaProtocolException("generated protocol facts could not be read", exception);
+        }
+
+        if (version == null || protocol < 0) {
+            throw new JavaProtocolException("generated protocol facts omit their version or protocol");
+        }
+        if (protocol != Java776ClientboundEncoder.PROTOCOL_VERSION
+                || !version.equals(Java776ClientboundEncoder.MINECRAFT_VERSION)) {
+            throw new JavaProtocolException("generated protocol facts describe " + version + "/" + protocol
+                    + " rather than " + Java776ClientboundEncoder.MINECRAFT_VERSION + "/"
+                    + Java776ClientboundEncoder.PROTOCOL_VERSION);
+        }
+
+        List<RegistryData> data = new ArrayList<>(registries.size());
+        for (Map.Entry<String, List<RegistryEntryRef>> registry : registries.entrySet()) {
+            if (registry.getValue().isEmpty()) {
+                throw new JavaProtocolException("generated registry " + registry.getKey() + " is empty");
+            }
+            data.add(new RegistryData(registry.getKey(), registry.getValue()));
+        }
+        Java776ConfigurationCatalog catalog;
+        try {
+            catalog = Java776ConfigurationCatalog.of(data, List.of());
+        } catch (IllegalArgumentException exception) {
+            throw new JavaProtocolException("generated registry catalog is invalid", exception);
+        }
+        if (!catalog.coversEveryCategory()) {
+            throw new JavaProtocolException("generated catalog carries " + data.size()
+                    + " registries rather than every declared dynamic category");
+        }
+        return new Java776Facts(version, protocol, catalog, blocks);
+    }
+
+    private static void requireFirst(boolean unset, String directive, int lineNumber)
+            throws JavaProtocolException {
+        if (!unset) {
+            throw new JavaProtocolException(
+                    "generated facts repeat '" + directive + "' on line " + lineNumber);
+        }
+    }
+
+    private static int parseNonNegative(String value, int lineNumber) throws JavaProtocolException {
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed < 0) {
+                throw new NumberFormatException("negative");
+            }
+            return parsed;
+        } catch (NumberFormatException exception) {
+            throw new JavaProtocolException(
+                    "generated facts carry a non-numeric value on line " + lineNumber, exception);
+        }
+    }
+}

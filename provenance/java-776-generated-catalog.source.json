@@ -1,0 +1,60 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-generated-catalog",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
+  "description": "Minimized Java 26.2 / protocol 776 facts: the namespaced entry identifiers of the 27 dynamic registries the configuration state offers, and the default block-state ids of the fourteen blocks named by the terrain encoder.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJava776Catalog.java",
+    "tool_revision": "generator:java-776-catalog-v1",
+    "command": "java tools/GenerateJava776Catalog.java --server-jar <server.jar> --blocks-report <generated/reports/blocks.json> --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
+    "environment": "JDK 21 single-file source launch; official server jar verified against its manifest SHA-1 before any value is read",
+    "steps": [
+      "Verify the input jar's SHA-1 against Mojang's published version manifest and refuse any other artifact.",
+      "Run the official server's own data generator locally with --reports to produce the block report; neither the jar nor the reports are committed.",
+      "List the vanilla datapack element filenames of the 27 dynamic registry directories and keep only the namespaced identifier of each element.",
+      "Sort every registry's entries so the emitted order is deterministic and independent of zip entry order.",
+      "Extract the default state id of each of the fourteen blocks a named terrain rule references, discarding property domains and every non-default state.",
+      "Emit a line-oriented UTF-8 file with LF endings and no timestamp, path, or environment value."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "99ef0f1b20ae64cee61a308294738d58aa6bc79780d8f55f8536a5db961698fd",
+    "size_bytes": 11842
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava generated-facts extraction review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The output carries only namespaced identifiers and numeric ids required by named codecs: registry entry names the client resolves from its own core pack, and fourteen block-state ids. It contains no NBT, prose, asset, language string, recipe, loot table, property domain, or report structure, and no Mojang source or schema was converted. MAINTAINER RATIFICATION IS STILL OUTSTANDING: this row records the engineering minimization review only, and the human distribution decision required by PROVENANCE_POLICY 'Factual and generated data' and RELEASE_GATES gate 0 has not been signed off by a maintainer yet. Do not treat a public release as cleared on the strength of this manifest alone."
+  }
+}

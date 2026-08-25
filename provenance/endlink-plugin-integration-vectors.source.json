@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "endlink-plugin-integration-vectors",
   "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
-  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, and the encrypted configuration-to-play boundary.",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, and movement/chat relay in both directions.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -49,13 +49,14 @@
       "Construct Java client frames, identities, profiles, timeouts, and socket races locally from the project protocol specification.",
       "Implement a minimal fake Endlink acceptor/connection against the pinned public host contract.",
       "Assert online-only admission, canonical identity replacement, prefix registration, reference release, and bounded teardown without a real account or backend.",
-      "Add the brand, tags, and both Finish Configuration packets to the encrypted/compressed loopback walkthrough, plus the play-state disconnect, its terminal-write assertion, and the unacknowledged-configuration deadline."
+      "Add the brand, tags, and both Finish Configuration packets to the encrypted/compressed loopback walkthrough, plus the play-state disconnect, its terminal-write assertion, and the unacknowledged-configuration deadline.",
+      "Walk the encrypted, compressed loopback client through Join Game, the chunk batch, the spawn teleport and the level-chunks-loaded event, then relay movement and chat to a fake backend and back."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "4950b1705ef4fe74118534bc716c7d127eaaf8f7c97d1a9c126a45ee6e74f293",
-    "size_bytes": 54264
+    "sha256": "208ad9896c85a7beff2b624a4342e6d9aabe7d3b29aa54b70169a12a84dc6887",
+    "size_bytes": 64992
   },
   "review": {
     "status": "approved",

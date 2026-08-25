@@ -22,6 +22,7 @@ import org.endstone.endlinkjava.auth.SessionVerifier;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
+import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.DecodedServerbound;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.EncryptionResponse;
@@ -65,17 +66,18 @@ import javax.crypto.SecretKey;
 final class JavaClientSession implements Runnable, AutoCloseable {
     private static final int PRE_AUTH_FRAME_BYTES = 8_192;
     private static final int FRAME_BYTES = 1_048_576;
-    private static final int UNCOMPRESSED_BYTES = 1_048_576;
-    private static final int EXPANSION_RATIO = 64;
+    static final int UNCOMPRESSED_BYTES = 1_048_576;
+    // Legitimate chunk data compresses far better than 64:1 - a column of uniform sections and
+    // constant sky light routinely exceeds 500:1 - so a ratio that low rejects real traffic. The
+    // bounds that actually cap work are the absolute decompressed size and the decoded-byte rate
+    // limiter, both checked before any allocation or inflate; this stays as a third, looser layer.
+    private static final int EXPANSION_RATIO = 1_024;
     private static final int FRAME_RATE = 200;
     private static final int FRAME_BURST = 400;
     private static final long BYTE_RATE = 2L * 1_024 * 1_024;
     private static final long BYTE_BURST = 4L * 1_024 * 1_024;
     private static final int MAX_CONFIGURATION_PACKETS = 16;
-    private static final String DEVELOPMENT_DISCONNECT =
-            "EndlinkJava authenticated successfully, but standalone terrain translation is not ready yet.";
-    private static final Java776ConfigurationCatalog CONFIGURATION_CATALOG =
-            Java776ConfigurationCatalog.pendingCore();
+    private static final String LEAVE_REASON = "Java connection closed";
 
     private final Socket socket;
     private final EndlinkJavaConfig config;
@@ -106,6 +108,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final AtomicReference<Thread> runnerThread = new AtomicReference<>();
 
     private volatile JavaPacketStream packets;
+    private volatile JavaPlaySession playSession;
     private FrontendConnection frontendConnection;
     private ScheduledFuture<?> deadlineTask;
     private long deadlineGeneration;
@@ -164,7 +167,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             } else {
                 state.selectLogin();
                 handleLogin(handshake);
-                closeReason = DEVELOPMENT_DISCONNECT;
+                closeReason = LEAVE_REASON;
             }
         } catch (SocketTimeoutException exception) {
             closeReason = "Java protocol timeout";
@@ -306,32 +309,76 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
 
         writePacket(encoder.enabledFeatures(List.of(Java776ClientboundEncoder.VANILLA_FEATURE)), FRAME_BYTES);
-        for (RegistryData registry : CONFIGURATION_CATALOG.registries()) {
+        Java776Facts facts = Java776Facts.load();
+        Java776ConfigurationCatalog catalog = facts.catalog();
+        for (RegistryData registry : catalog.registries()) {
             writePacket(encoder.registryData(registry), FRAME_BYTES);
         }
-        writePacket(encoder.tags(CONFIGURATION_CATALOG.tags()), FRAME_BYTES);
-        openFrontend(handshake, authenticated, settings);
+        writePacket(encoder.tags(catalog.tags()), FRAME_BYTES);
+        FrontendConnection connection = openFrontend(handshake, authenticated, settings);
 
-        // Both directions complete the configuration state, then the session fails closed in PLAY.
-        // Join Game is deliberately never sent: the vanilla registry catalog and the Bedrock
-        // block-state correlation it depends on are still pending provenance review, so an
-        // incoherent world must not be shown.
         sendFinishConfiguration();
         setStageDeadline(config.configurationTimeout());
         requirePacket(FinishConfiguration.class, readDecoded(FRAME_BYTES), "finish configuration");
         state.receivedFinishConfiguration();
-        sendPlayDisconnect(DEVELOPMENT_DISCONNECT);
+        handlePlay(facts, authenticated, connection);
     }
 
-    private void openFrontend(Handshake handshake, AuthenticatedProfile profile, ClientSettings settings)
-            throws JavaProtocolException {
+    private void handlePlay(
+            Java776Facts facts,
+            AuthenticatedProfile authenticated,
+            FrontendConnection connection
+    ) throws IOException {
+        JavaPlaySession play = new JavaPlaySession(
+                new SessionChannel(),
+                facts,
+                encoder,
+                authenticated,
+                connection,
+                config.maximumPlayers(),
+                logger
+        );
+        synchronized (lifecycleLock) {
+            if (closed.get()) {
+                throw new IOException("Java connection closed before its play state started");
+            }
+            playSession = play;
+        }
+        play.join();
+        play.run();
+    }
+
+    /** The Java socket operations the play state borrows, with this session's write serialization. */
+    private final class SessionChannel implements JavaPlaySession.Channel {
+        @Override
+        public void write(byte[] packet) throws IOException {
+            writePacket(packet, FRAME_BYTES);
+        }
+
+        @Override
+        public DecodedServerbound read() throws IOException {
+            return readDecoded(FRAME_BYTES);
+        }
+
+        @Override
+        public void readTimeout(long millis) throws IOException {
+            socket.setSoTimeout(Math.toIntExact(millis));
+            clearStageDeadline();
+        }
+    }
+
+    private FrontendConnection openFrontend(
+            Handshake handshake,
+            AuthenticatedProfile profile,
+            ClientSettings settings
+    ) throws JavaProtocolException {
         FrontendOpenRequest request = new FrontendOpenRequest(
                 new AuthenticatedFrontendIdentity(profile.profileId(), profile.username()),
                 remoteAddress(),
                 virtualHost(handshake),
                 settings.locale()
         );
-        FrontendOpenResult result = frontendAcceptor.open(request, new DiscardingFrontendTransport());
+        FrontendOpenResult result = frontendAcceptor.open(request, new RelayFrontendTransport());
         if (result instanceof FrontendOpenResult.Rejected rejected) {
             throw new JavaProtocolException("Endlink rejected the authenticated frontend: " + rejected.code());
         }
@@ -346,6 +393,23 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         if (!attached) {
             closeFrontend(connection, "Java connection closed during frontend admission");
             throw new JavaProtocolException("Java connection closed during frontend admission");
+        }
+        return connection;
+    }
+
+    /**
+     * Drops the absolute stage deadline when the connection reaches play. Play has no fixed length,
+     * so its liveness comes from keepalive echoes and the socket read timeout instead.
+     */
+    private void clearStageDeadline() {
+        ScheduledFuture<?> previous;
+        synchronized (lifecycleLock) {
+            previous = deadlineTask;
+            deadlineTask = null;
+            deadlineGeneration++;
+        }
+        if (previous != null) {
+            previous.cancel(false);
         }
     }
 
@@ -647,10 +711,24 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
     }
 
-    private final class DiscardingFrontendTransport implements FrontendTransport {
+    /**
+     * Hands canonical backend packets to the play state. Ownership arrives with the packet, so it is
+     * always released here, including when no play state exists yet.
+     */
+    private final class RelayFrontendTransport implements FrontendTransport {
         @Override
         public void sendToFrontend(BedrockPacket packet) {
-            ReferenceCountUtil.release(packet);
+            try {
+                JavaPlaySession play = playSession;
+                if (play != null && !closed.get()) {
+                    play.onBedrockPacket(packet);
+                }
+            } catch (RuntimeException exception) {
+                safeLog("Dropped one backend packet the Java relay could not handle: "
+                        + concise(exception));
+            } finally {
+                ReferenceCountUtil.release(packet);
+            }
         }
 
         @Override

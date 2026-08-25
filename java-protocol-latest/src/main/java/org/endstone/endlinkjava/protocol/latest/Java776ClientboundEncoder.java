@@ -19,9 +19,11 @@ import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatal
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTag;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTags;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.JoinGame;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.KnownPack;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
 
 /** Encodes the bounded clientbound packets needed by the protocol-776 foundation. */
 public final class Java776ClientboundEncoder {
@@ -225,6 +227,98 @@ public final class Java776ClientboundEncoder {
 
     public byte[] playKeepAlive(long id) throws JavaProtocolException {
         return packet(0x2c, output -> output.writeLong(id));
+    }
+
+    /** Join Game {@code 0x31} ({@code PLAY-021}, {@code PLAY-022}). */
+    public byte[] joinGame(JoinGame join) throws JavaProtocolException {
+        Objects.requireNonNull(join, "join");
+        SpawnInfo spawn = join.spawnInfo();
+        return packet(0x31, output -> {
+            output.writeInt(join.entityId())
+                    .writeBoolean(join.hardcore())
+                    .writeVarInt(join.worlds().size());
+            for (String world : join.worlds()) {
+                output.writeString(world, MAX_IDENTIFIER_CHARACTERS);
+            }
+            output.writeVarInt(join.maximumPlayers())
+                    .writeVarInt(join.viewDistance())
+                    .writeVarInt(join.simulationDistance())
+                    .writeBoolean(join.reducedDebugInfo())
+                    .writeBoolean(join.enableRespawnScreen())
+                    .writeBoolean(join.limitedCrafting())
+                    .writeVarInt(spawn.dimensionTypeId())
+                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeLong(spawn.hashedSeed())
+                    .writeByte(spawn.gameMode())
+                    .writeByte(spawn.previousGameMode())
+                    .writeBoolean(spawn.debug())
+                    .writeBoolean(spawn.flat())
+                    .writeBoolean(false) // No death location (PLAY-024).
+                    .writeVarInt(spawn.portalCooldown())
+                    .writeVarInt(spawn.seaLevel())
+                    .writeBoolean(join.onlineMode())
+                    .writeBoolean(join.enforcesSecureChat());
+        });
+    }
+
+    /** Difficulty {@code 0x0A} ({@code PLAY-006}). */
+    public byte[] changeDifficulty(int difficulty, boolean locked) throws JavaProtocolException {
+        if (difficulty < 0 || difficulty > 3) {
+            throw new IllegalArgumentException("difficulty is outside 0..3");
+        }
+        return packet(0x0a, output -> output.writeVarInt(difficulty).writeBoolean(locked));
+    }
+
+    /** Change Game State {@code 0x26} ({@code PLAY-010}). */
+    public byte[] gameEvent(int reason, float value) throws JavaProtocolException {
+        if (reason < 0 || reason > 255) {
+            throw new IllegalArgumentException("reason is outside 0..255");
+        }
+        requireFinite(value, "value");
+        return packet(0x26, output -> output.writeVarInt(reason).writeFloat(value));
+    }
+
+    /** View Position {@code 0x5E} ({@code PLAY-017}). */
+    public byte[] setChunkCacheCenter(int chunkX, int chunkZ) throws JavaProtocolException {
+        return packet(0x5e, output -> output.writeVarInt(chunkX).writeVarInt(chunkZ));
+    }
+
+    /** View Distance {@code 0x5F} ({@code PLAY-018}). */
+    public byte[] setChunkCacheRadius(int chunks) throws JavaProtocolException {
+        return packet(0x5f, output -> output.writeVarInt(requireDistance(chunks)));
+    }
+
+    /** Simulation Distance {@code 0x6F} ({@code PLAY-019}). */
+    public byte[] setSimulationDistance(int chunks) throws JavaProtocolException {
+        return packet(0x6f, output -> output.writeVarInt(requireDistance(chunks)));
+    }
+
+    /** Chunk Batch Start {@code 0x0C} ({@code PLAY-008}). */
+    public byte[] chunkBatchStart() throws JavaProtocolException {
+        return packet(0x0c, ignored -> { });
+    }
+
+    /** Chunk Batch Finished {@code 0x0B} ({@code PLAY-007}, {@code CHUNK-018}). */
+    public byte[] chunkBatchFinished(int batchSize) throws JavaProtocolException {
+        if (batchSize < 0) {
+            throw new IllegalArgumentException("batchSize cannot be negative");
+        }
+        return packet(0x0b, output -> output.writeVarInt(batchSize));
+    }
+
+    /**
+     * System Chat {@code 0x79} ({@code CHAT-008}, {@code CHAT-016}). The MVP routes every message
+     * through this packet so it never has to manufacture a signed player-chat chain.
+     */
+    public byte[] systemChat(String message, boolean overlay) throws JavaProtocolException {
+        return packet(0x79, output -> output.writeBytes(plainTextNbt(message)).writeBoolean(overlay));
+    }
+
+    private static int requireDistance(int chunks) {
+        if (chunks < 2 || chunks > 32) {
+            throw new IllegalArgumentException("distance is outside 2..32 chunks");
+        }
+        return chunks;
     }
 
     public byte[] positionAndLook(

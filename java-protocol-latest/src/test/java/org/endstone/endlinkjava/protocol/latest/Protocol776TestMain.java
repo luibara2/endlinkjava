@@ -14,6 +14,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.JoinGame;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.Category;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
@@ -51,6 +53,10 @@ public final class Protocol776TestMain {
         test("registry data and tags vectors", this::registryAndTagVectors);
         test("configuration catalog order and bounds", this::configurationCatalog);
         test("play disconnect component", this::playDisconnect);
+        test("generated catalog loads and numbers entries", this::generatedFacts);
+        test("join game field order", this::joinGameVector);
+        test("chunk data and light structure", this::chunkVector);
+        test("packed palette values pack low bits first", this::packedValues);
         test("position correction fields", this::positionCorrection);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
@@ -547,6 +553,138 @@ public final class Protocol776TestMain {
         JavaPacketReader disconnect = new JavaPacketReader(encoder.playDisconnect("not ready"));
         equal(0x20, disconnect.readVarInt(), "play disconnect id");
         equal("not ready", readPlainNbtText(disconnect.readRemaining()), "play disconnect reason");
+    }
+
+    private void generatedFacts() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        equal("26.2", facts.minecraftVersion(), "generated facts version");
+        equal(776, facts.protocolVersion(), "generated facts protocol");
+        check(facts.catalog().coversEveryCategory(), "generated catalog covers every dynamic registry");
+        equal(27, facts.catalog().registries().size(), "generated registry count");
+        equal(List.of(), facts.catalog().tags(), "no tag group is generated yet");
+
+        // An entry id is its position in the Registry Data packet, so it must be stable and dense.
+        int overworld = facts.catalog()
+                .entryIndex("minecraft:dimension_type", "minecraft:overworld").orElseThrow();
+        check(overworld >= 0, "overworld has a dimension id");
+        int biomes = facts.catalog().entryCount("minecraft:worldgen/biome").orElseThrow();
+        int plains = facts.catalog()
+                .entryIndex("minecraft:worldgen/biome", "minecraft:plains").orElseThrow();
+        check(plains >= 0 && plains < biomes, "plains is inside the biome registry");
+        check(facts.catalog().entryIndex("minecraft:worldgen/biome", "minecraft:nope").isEmpty(),
+                "an absent biome has no id");
+
+        equal(0, facts.requireBlockStateId("minecraft:air"), "air is state zero");
+        check(facts.requireBlockStateId("minecraft:stone") != 0, "stone is not air");
+        expectProtocol(() -> facts.requireBlockStateId("minecraft:not_a_block"),
+                "an unextracted block has no state id");
+    }
+
+    private void joinGameVector() throws Exception {
+        SpawnInfo spawn = new SpawnInfo(
+                7, "minecraft:overworld", 0x0102_0304_0506_0708L, 0, -1, false, true, 0, 63);
+        JoinGame join = new JoinGame(
+                11, false, List.of("minecraft:overworld"), 80, 8, 8, false, true, false, spawn, true, false);
+        JavaPacketReader input = new JavaPacketReader(new Java776ClientboundEncoder(4096).joinGame(join));
+        equal(0x31, input.readVarInt(), "join game id");
+        equal(11, input.readInt(), "entity id");
+        check(!input.readBoolean(), "hardcore flag");
+        equal(1, input.readVarInt(), "world count");
+        equal("minecraft:overworld", input.readString(256), "world name");
+        equal(80, input.readVarInt(), "max players");
+        equal(8, input.readVarInt(), "view distance");
+        equal(8, input.readVarInt(), "simulation distance");
+        check(!input.readBoolean(), "reduced debug");
+        check(input.readBoolean(), "respawn screen");
+        check(!input.readBoolean(), "limited crafting");
+        equal(7, input.readVarInt(), "dimension type id");
+        equal("minecraft:overworld", input.readString(256), "spawn world");
+        equal(0x0102_0304_0506_0708L, input.readLong(), "hashed seed");
+        equal(0, (int) input.readByte(), "game mode");
+        equal(-1, (int) input.readByte(), "previous game mode");
+        check(!input.readBoolean(), "debug world");
+        check(input.readBoolean(), "flat world");
+        check(!input.readBoolean(), "no death location");
+        equal(0, input.readVarInt(), "portal cooldown");
+        equal(63, input.readVarInt(), "sea level");
+        check(input.readBoolean(), "online mode");
+        check(!input.readBoolean(), "secure chat enforcement");
+        input.requireFullyRead();
+
+        expectIllegalArgument(
+                () -> new JoinGame(1, false, List.of(), 1, 8, 8, false, true, false, spawn, false, false),
+                "offline mode is rejected");
+        expectIllegalArgument(
+                () -> new JoinGame(1, false, List.of(), 1, 8, 8, false, true, false, spawn, true, true),
+                "secure chat enforcement is rejected");
+    }
+
+    private void chunkVector() throws Exception {
+        int[] states = new int[Java776Chunk.SECTION_BLOCKS];
+        for (int index = 0; index < states.length; index++) {
+            states[index] = index % 2 == 0 ? 0 : 5;
+        }
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                -2, 3, 0, List.of(new Java776Chunk.Dense(states, 4)));
+        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66).levelChunkWithLight(column);
+
+        JavaPacketReader input = new JavaPacketReader(packet);
+        equal(0x2d, input.readVarInt(), "chunk data id");
+        equal(-2, input.readInt(), "chunk X");
+        equal(3, input.readInt(), "chunk Z");
+
+        equal(2, input.readVarInt(), "heightmap count");
+        for (int index = 0; index < 2; index++) {
+            input.readVarInt();
+            int longs = input.readVarInt();
+            // 256 nine-bit values, seven per long, none crossing a boundary (CHUNK-013).
+            equal(37, longs, "heightmap long count");
+            for (int word = 0; word < longs; word++) {
+                input.readLong();
+            }
+        }
+
+        JavaPacketReader sections = new JavaPacketReader(input.readByteArray(1 << 20));
+        equal(2048, (int) sections.readShort(), "non-air block count");
+        equal(0, (int) sections.readShort(), "liquid count");
+        equal(4, sections.readUnsignedByte(), "indirect palettes start at four bits");
+        equal(2, sections.readVarInt(), "palette length");
+        equal(0, sections.readVarInt(), "first palette entry is air");
+        equal(5, sections.readVarInt(), "second palette entry");
+        // 4096 entries at 4 bits is 16 per long, and the long count is never prefixed (CHUNK-008).
+        for (int word = 0; word < 256; word++) {
+            sections.readLong();
+        }
+        equal(0, sections.readUnsignedByte(), "biome palette is single valued");
+        equal(4, sections.readVarInt(), "biome id");
+        sections.requireFullyRead();
+
+        equal(0, input.readVarInt(), "block entity count");
+
+        // One real section plus the outer sections below and above (CHUNK-016).
+        equal(1, input.readVarInt(), "sky mask words");
+        equal(0b100L, input.readLong(), "only the section above the column sees sky");
+        equal(0, input.readVarInt(), "block mask words");
+        equal(1, input.readVarInt(), "empty sky mask words");
+        equal(0b011L, input.readLong(), "the column and the section below it are dark");
+        equal(0, input.readVarInt(), "empty block mask words");
+        equal(1, input.readVarInt(), "sky light array count");
+        equal(2048, input.readByteArray(4096).length, "sky light arrays are 2048 bytes");
+        equal(0, input.readVarInt(), "block light array count");
+        input.requireFullyRead();
+    }
+
+    private void packedValues() throws Exception {
+        JavaPacketWriter output = new JavaPacketWriter(64);
+        Java776ChunkEncoder.writePackedValues(output, new int[] {1, 2, 3}, 4);
+        JavaPacketReader input = new JavaPacketReader(output.toByteArray());
+        // Values occupy low bits first: 1, then 2 at bit 4, then 3 at bit 8.
+        equal(0x321L, input.readLong(), "values pack low bits first");
+        input.requireFullyRead();
+
+        equal(1, Java776ChunkEncoder.bitsFor(2), "two values need one bit");
+        equal(4, Java776ChunkEncoder.bitsFor(16), "sixteen values need four bits");
+        equal(5, Java776ChunkEncoder.bitsFor(17), "seventeen values need five bits");
     }
 
     private void positionCorrection() throws Exception {

@@ -64,7 +64,21 @@ def manifestedTestArtifactTrees = rootProject.subprojects.collect { candidatePro
         include("resources/**")
     }
 }
-def manifestedTestArtifacts = files(manifestedTestArtifactTrees)
+// A packaged resource is data rather than authored code, so it needs a provenance manifest before it
+// can enter the jar. Generated protocol facts are exactly what this rule exists to catch. The two
+// exclusions are project-authored plugin metadata and a commented example config, neither of which
+// carries an external value; add to this list only after confirming a file is authored, not derived.
+def authoredMainResources = [
+        "endlink-plugin.properties",
+        "endlinkjava.example.properties"
+]
+def manifestedMainResourceTrees = rootProject.subprojects.collect { candidateProject ->
+    fileTree(candidateProject.file("src/main/resources")) {
+        include("**")
+        authoredMainResources.each { authored -> exclude(authored) }
+    }
+}
+def manifestedTestArtifacts = files(manifestedTestArtifactTrees + manifestedMainResourceTrees)
 
 def jsonTypeMatches = { Object value, String expected ->
     switch (expected) {
@@ -380,7 +394,7 @@ tasks.register("verifySourceManifests") {
                 } as Set
         Set<String> missingPaths = requiredPaths - manifestedPaths
         if (!missingPaths.isEmpty()) {
-            throw new GradleException("Test vector artifacts have no source manifest: ${missingPaths.sort()}")
+            throw new GradleException("Artifacts have no source manifest: ${missingPaths.sort()}")
         }
     }
 }

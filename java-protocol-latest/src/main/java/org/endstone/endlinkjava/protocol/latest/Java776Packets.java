@@ -350,6 +350,90 @@ public final class Java776Packets {
         }
     }
 
+    /** Game modes, with {@code -1} meaning "no previous mode" ({@code PLAY-023}). */
+    public static final int GAME_MODE_SURVIVAL = 0;
+    public static final int GAME_MODE_CREATIVE = 1;
+    public static final int GAME_MODE_ADVENTURE = 2;
+    public static final int GAME_MODE_SPECTATOR = 3;
+    public static final int GAME_MODE_ABSENT = -1;
+
+    /** Change Game State reason that ends the client's terrain-loading screen ({@code PLAY-027}). */
+    public static final int GAME_EVENT_LEVEL_CHUNKS_LOADED = 13;
+
+    /** Spawn info carried inside Join Game ({@code PLAY-022}). */
+    public record SpawnInfo(
+            int dimensionTypeId,
+            String world,
+            long hashedSeed,
+            int gameMode,
+            int previousGameMode,
+            boolean debug,
+            boolean flat,
+            int portalCooldown,
+            int seaLevel
+    ) {
+        public SpawnInfo {
+            Objects.requireNonNull(world, "world");
+            if (dimensionTypeId < 0) {
+                throw new IllegalArgumentException("dimensionTypeId cannot be negative");
+            }
+            if (gameMode < GAME_MODE_SURVIVAL || gameMode > GAME_MODE_SPECTATOR) {
+                throw new IllegalArgumentException("gameMode is outside 0..3");
+            }
+            if (previousGameMode < GAME_MODE_ABSENT || previousGameMode > GAME_MODE_SPECTATOR) {
+                throw new IllegalArgumentException("previousGameMode is outside -1..3");
+            }
+            if (portalCooldown < 0) {
+                throw new IllegalArgumentException("portalCooldown cannot be negative");
+            }
+        }
+    }
+
+    /**
+     * Join Game ({@code PLAY-021}). Online mode must be true and secure-chat enforcement stays false
+     * until the full signature protocol is validated ({@code PLAY-026}, {@code GATE-JAVA-776-008}).
+     */
+    public record JoinGame(
+            int entityId,
+            boolean hardcore,
+            List<String> worlds,
+            int maximumPlayers,
+            int viewDistance,
+            int simulationDistance,
+            boolean reducedDebugInfo,
+            boolean enableRespawnScreen,
+            boolean limitedCrafting,
+            SpawnInfo spawnInfo,
+            boolean onlineMode,
+            boolean enforcesSecureChat
+    ) {
+        /** EndlinkJava policy cap, far below the verified 32,767 protocol maximum ({@code PLAY-025}). */
+        public static final int MAX_WORLDS = 16;
+
+        public JoinGame {
+            worlds = List.copyOf(worlds);
+            if (worlds.size() > MAX_WORLDS) {
+                throw new IllegalArgumentException("worlds cannot exceed " + MAX_WORLDS + " entries");
+            }
+            Objects.requireNonNull(spawnInfo, "spawnInfo");
+            if (maximumPlayers < 0) {
+                throw new IllegalArgumentException("maximumPlayers cannot be negative");
+            }
+            if (viewDistance < 2 || viewDistance > 32) {
+                throw new IllegalArgumentException("viewDistance is outside 2..32");
+            }
+            if (simulationDistance < 2 || simulationDistance > 32) {
+                throw new IllegalArgumentException("simulationDistance is outside 2..32");
+            }
+            if (!onlineMode) {
+                throw new IllegalArgumentException("EndlinkJava is always online mode");
+            }
+            if (enforcesSecureChat) {
+                throw new IllegalArgumentException("secure chat enforcement is not implemented");
+            }
+        }
+    }
+
     public record LoginProfile(
             UUID profileId,
             String profileName,

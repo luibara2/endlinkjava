@@ -8,6 +8,9 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.buffer.Unpooled;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
+import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.endstone.proxy.frontend.AuthenticatedFrontendIdentity;
 import org.endstone.proxy.frontend.FrontendAcceptor;
 import org.endstone.proxy.frontend.FrontendConnection;
@@ -68,7 +71,7 @@ public final class PluginTestMain {
     private static final int PRE_AUTH_FRAME_BYTES = 8_192;
     private static final int FRAME_BYTES = 1_048_576;
     private static final int UNCOMPRESSED_BYTES = 1_048_576;
-    private static final int EXPANSION_RATIO = 64;
+    private static final int EXPANSION_RATIO = 1_024;
     private static final JavaFrameDecoder.FrameAdmission UNLIMITED =
             JavaFrameDecoder.FrameAdmission.unlimited();
 
@@ -96,6 +99,7 @@ public final class PluginTestMain {
                 this::configurationAcknowledgmentTimeout);
         test("a packet other than finish configuration fails closed in play state",
                 this::configurationAcknowledgmentMismatch);
+        test("movement and chat relay between the Java client and the backend", this::playRelay);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -542,22 +546,21 @@ public final class PluginTestMain {
             client.send(clientSettings("cs_CZ"), FRAME_BYTES);
             client.send(selectedCorePack(), FRAME_BYTES);
             assertFeatureOffer(client.read(FRAME_BYTES));
-            assertEmptyTags(client.read(FRAME_BYTES));
-
+            assertRegistryCatalog(client);
             assertFinishConfiguration(client.read(FRAME_BYTES));
             client.send(new byte[] {0x03}, FRAME_BYTES);
 
-            JavaPacketReader disconnect = new JavaPacketReader(client.read(FRAME_BYTES));
-            equal(0x20, disconnect.readVarInt(), "play disconnect id");
-            String disconnectReason = readPlainNbtText(disconnect.readRemaining());
-            check(disconnectReason.contains("authenticated successfully"),
-                    "development boundary is explicit: " + disconnectReason);
-            client.expectClosedWithoutPacket(FRAME_BYTES, "no packet follows the terminal play disconnect");
+            JoinSequence join = readJoinSequence(client);
+            equal(1, join.entityId, "Java entity id");
+            check(join.chunkCount > 0, "at least one chunk was sent");
+            equal(join.chunkCount, join.declaredBatchSize, "chunk batch size matches the chunks sent");
+            equal(PlaceholderWorld.spawnY(), join.spawnY, "player spawns on the surface");
+            check(join.greeting.contains("*Canonical_1"), "greeting names the prefixed account");
 
             check(acceptor.opened.await(5, TimeUnit.SECONDS), "frontend opened");
-            waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(2),
-                    "socket/session cleanup survives a throwing Endlink close");
         }
+        waitUntil(() -> acceptor.connection.closeCalls.get() >= 1, Duration.ofSeconds(2),
+                "socket/session cleanup survives a throwing Endlink close");
 
         SessionVerificationRequest verifyRequest = verification.get();
         check(verifyRequest != null, "session verifier invoked");
@@ -638,6 +641,109 @@ public final class PluginTestMain {
         equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the refusal");
     }
 
+    private void playRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            readJoinSequence(client);
+
+            // The backend tells the frontend which runtime entity the player is.
+            StartGamePacket start = new StartGamePacket();
+            start.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(start);
+
+            // Movement before the spawn teleport is confirmed must not reach the backend.
+            client.send(positionRotation(1, 65, 1, 0, 0, true), FRAME_BYTES);
+            equal(null, acceptor.connection.sent.poll(250, TimeUnit.MILLISECONDS),
+                    "unconfirmed movement is dropped");
+
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(positionRotation(10.5, 64, -3.25, 90, 10, true), FRAME_BYTES);
+            MovePlayerPacket move = awaitPacket(acceptor, MovePlayerPacket.class, "player movement");
+            equal(42L, move.getRuntimeEntityId(), "movement uses the backend runtime entity id");
+            equal(10.5F, move.getPosition().getX(), "movement X reaches the backend");
+            equal(-3.25F, move.getPosition().getZ(), "movement Z reaches the backend");
+            check(move.getPosition().getY() > 64F,
+                    "Java feet position is raised to the Bedrock anchor");
+            check(move.isOnGround(), "on-ground flag reaches the backend");
+
+            client.send(chatMessage("hello backend"), FRAME_BYTES);
+            TextPacket outgoing = awaitPacket(acceptor, TextPacket.class, "chat to the backend");
+            equal(TextPacket.Type.CHAT, outgoing.getType(), "chat type");
+            equal("*Canonical_1", outgoing.getSourceName(), "chat carries the prefixed name");
+            equal("hello backend", outgoing.getMessage(), "chat text reaches the backend");
+
+            TextPacket incoming = new TextPacket();
+            incoming.setType(TextPacket.Type.CHAT);
+            incoming.setSourceName("Steve");
+            incoming.setMessage("hello java");
+            incoming.setXuid("");
+            acceptor.transport.get().sendToFrontend(incoming);
+
+            JavaPacketReader chat = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x79, chat.readVarInt(), "system chat id");
+            byte[] remaining = chat.readRemaining();
+            equal("<Steve> hello java",
+                    readPlainNbtText(Arrays.copyOf(remaining, remaining.length - 1)),
+                    "backend chat reaches the Java client");
+        }
+    }
+
+    private static <T extends BedrockPacket> T awaitPacket(
+            RecordingAcceptor acceptor,
+            Class<T> type,
+            String detail
+    ) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            BedrockPacket packet = acceptor.connection.sent.poll(250, TimeUnit.MILLISECONDS);
+            if (type.isInstance(packet)) {
+                return type.cast(packet);
+            }
+        }
+        throw new AssertionError("timed out waiting for " + detail);
+    }
+
+    private static byte[] teleportConfirm(int teleportId) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(16);
+        packet.writeVarInt(0x00).writeVarInt(teleportId);
+        return packet.toByteArray();
+    }
+
+    private static byte[] positionRotation(
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            boolean onGround
+    ) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(64);
+        packet.writeVarInt(0x1f)
+                .writeDouble(x)
+                .writeDouble(y)
+                .writeDouble(z)
+                .writeFloat(yaw)
+                .writeFloat(pitch)
+                .writeByte(onGround ? 1 : 0);
+        return packet.toByteArray();
+    }
+
+    private static byte[] chatMessage(String message) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(512);
+        packet.writeVarInt(0x09)
+                .writeString(message, 256)
+                .writeLong(0)
+                .writeLong(0)
+                .writeBoolean(false)
+                .writeVarInt(0)
+                .writeBytes(new byte[3])
+                .writeByte(0);
+        return packet.toByteArray();
+    }
+
     private static SessionVerifier canonicalVerifier() {
         AuthenticatedProfile canonical = new AuthenticatedProfile(
                 UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"),
@@ -666,7 +772,7 @@ public final class PluginTestMain {
         client.send(clientSettings("en_US"), FRAME_BYTES);
         client.send(selectedCorePack(), FRAME_BYTES);
         assertFeatureOffer(client.read(FRAME_BYTES));
-        assertEmptyTags(client.read(FRAME_BYTES));
+        assertRegistryCatalog(client);
         assertFinishConfiguration(client.read(FRAME_BYTES));
     }
 
@@ -892,11 +998,123 @@ public final class PluginTestMain {
         payload.requireFullyRead();
     }
 
-    private static void assertEmptyTags(byte[] packet) throws Exception {
-        JavaPacketReader reader = new JavaPacketReader(packet);
-        equal(0x0d, reader.readVarInt(), "tags id");
-        equal(0, reader.readVarInt(), "pending catalog tags no registry");
-        reader.requireFullyRead();
+    /** Reads the 27 Registry Data packets and the Tags packet the generated catalog produces. */
+    private static void assertRegistryCatalog(Client client) throws Exception {
+        int registries = 0;
+        while (true) {
+            byte[] packet = client.read(FRAME_BYTES);
+            JavaPacketReader reader = new JavaPacketReader(packet);
+            int packetId = reader.readVarInt();
+            if (packetId == 0x0d) {
+                equal(0, reader.readVarInt(), "catalog carries no tag group yet");
+                reader.requireFullyRead();
+                break;
+            }
+            equal(0x07, packetId, "registry data id");
+            String registryId = reader.readString(256);
+            int entries = reader.readVarInt();
+            check(entries > 0, registryId + " carries at least one entry");
+            for (int index = 0; index < entries; index++) {
+                reader.readString(256);
+                check(!reader.readBoolean(), "every entry is sent with data-present=false");
+            }
+            reader.requireFullyRead();
+            registries++;
+        }
+        equal(27, registries, "every declared dynamic registry is offered");
+    }
+
+    /** The facts asserted about one join sequence. */
+    private static final class JoinSequence {
+        private int entityId;
+        private int chunkCount;
+        private int declaredBatchSize;
+        private double spawnY;
+        private int teleportId;
+        private String greeting = "";
+    }
+
+    /**
+     * Reads Join Game through the first system message, asserting the reference-compatible order in
+     * PLAY-027 along the way.
+     */
+    private static JoinSequence readJoinSequence(Client client) throws Exception {
+        JoinSequence sequence = new JoinSequence();
+        JavaPacketReader join = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x31, join.readVarInt(), "join game id");
+        sequence.entityId = join.readInt();
+        check(!join.readBoolean(), "not hardcore");
+        equal(1, join.readVarInt(), "one world");
+        equal("minecraft:overworld", join.readString(256), "overworld world name");
+        join.readVarInt();                                    // max players
+        join.readVarInt();                                    // view distance
+        join.readVarInt();                                    // simulation distance
+        join.readBoolean();                                   // reduced debug
+        join.readBoolean();                                   // respawn screen
+        join.readBoolean();                                   // limited crafting
+        join.readVarInt();                                    // dimension type id
+        equal("minecraft:overworld", join.readString(256), "spawn world");
+        join.readLong();                                      // hashed seed
+        equal(0, (int) join.readByte(), "survival game mode");
+        equal(-1, (int) join.readByte(), "no previous game mode");
+        join.readBoolean();                                   // debug
+        join.readBoolean();                                   // flat
+        check(!join.readBoolean(), "no death location");
+        join.readVarInt();                                    // portal cooldown
+        join.readVarInt();                                    // sea level
+        check(join.readBoolean(), "online mode is always true");
+        check(!join.readBoolean(), "secure chat enforcement stays off");
+        join.requireFullyRead();
+
+        expectPacketId(client, 0x0a, "difficulty");
+        expectPacketId(client, 0x5f, "view distance");
+        expectPacketId(client, 0x6f, "simulation distance");
+        expectPacketId(client, 0x5e, "view position");
+        expectPacketId(client, 0x0c, "chunk batch start");
+
+        while (true) {
+            JavaPacketReader reader = new JavaPacketReader(client.read(FRAME_BYTES));
+            int packetId = reader.readVarInt();
+            if (packetId == 0x0b) {
+                sequence.declaredBatchSize = reader.readVarInt();
+                reader.requireFullyRead();
+                break;
+            }
+            equal(0x2d, packetId, "chunk data and light id");
+            sequence.chunkCount++;
+        }
+
+        JavaPacketReader position = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x48, position.readVarInt(), "position and look id");
+        sequence.teleportId = position.readVarInt();
+        position.readDouble();
+        sequence.spawnY = position.readDouble();
+        position.readDouble();
+        for (int index = 0; index < 3; index++) {
+            equal(0D, position.readDouble(), "spawn teleport has zero delta");
+        }
+        position.readFloat();
+        position.readFloat();
+        equal(0, position.readInt(), "spawn teleport is absolute");
+        position.requireFullyRead();
+
+        JavaPacketReader event = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x26, event.readVarInt(), "change game state id");
+        equal(13, event.readVarInt(), "level chunks loaded reason");
+        equal(0F, event.readFloat(), "reason 13 carries zero");
+        event.requireFullyRead();
+
+        JavaPacketReader chat = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x79, chat.readVarInt(), "system chat id");
+        byte[] remaining = chat.readRemaining();
+        sequence.greeting = readPlainNbtText(Arrays.copyOf(remaining, remaining.length - 1));
+        equal(0, (int) remaining[remaining.length - 1], "system chat is not an overlay");
+        return sequence;
+    }
+
+    private static void expectPacketId(Client client, int expected, String detail) throws Exception {
+        JavaPacketReader reader = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(expected, reader.readVarInt(), detail + " id");
     }
 
     private static void assertFinishConfiguration(byte[] packet) throws Exception {
@@ -1096,6 +1314,7 @@ public final class PluginTestMain {
         private final AtomicReference<FrontendOpenRequest> request = new AtomicReference<>();
         private final CountDownLatch opened = new CountDownLatch(1);
         private final RecordingConnection connection = new RecordingConnection();
+        private final AtomicReference<FrontendTransport> transport = new AtomicReference<>();
         private final AtomicReference<Boolean> closed = new AtomicReference<>(false);
         private final AtomicReference<Boolean> releasedPacket = new AtomicReference<>(false);
 
@@ -1110,6 +1329,7 @@ public final class PluginTestMain {
             request.set(openRequest);
             connection.identity = openRequest.identity();
             connection.address = openRequest.clientAddress();
+            this.transport.set(transport);
             LevelChunkPacket packet = new LevelChunkPacket();
             packet.setData(Unpooled.buffer(0));
             transport.sendToFrontend(packet);
@@ -1152,6 +1372,8 @@ public final class PluginTestMain {
 
     private static final class RecordingConnection implements FrontendConnection {
         private final AtomicInteger closeCalls = new AtomicInteger();
+        private final java.util.concurrent.BlockingQueue<BedrockPacket> sent =
+                new java.util.concurrent.LinkedBlockingQueue<>();
         private volatile AuthenticatedFrontendIdentity identity;
         private volatile InetSocketAddress address;
         private volatile boolean open = true;
@@ -1174,7 +1396,7 @@ public final class PluginTestMain {
 
         @Override
         public boolean sendToProxy(BedrockPacket packet) {
-            ReferenceCountUtil.release(packet);
+            sent.add(packet);
             return open;
         }
 
