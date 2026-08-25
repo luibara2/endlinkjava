@@ -35,6 +35,8 @@ public final class Java776ChunkEncoder {
     private static final int HEIGHTMAP_BITS = 9;
     private static final int HEIGHTMAP_COLUMNS = 256;
     private static final int LIGHT_ARRAY_BYTES = 2_048;
+    /** Full daylight, and the largest value a light nibble can hold. */
+    private static final byte MAX_LIGHT = 15;
     private static final int MINIMUM_INDIRECT_BLOCK_BITS = 4;
     private static final int MAXIMUM_INDIRECT_BLOCK_BITS = 8;
     private static final int DIRECT_BLOCK_BITS = 15;
@@ -193,38 +195,26 @@ public final class Java776ChunkEncoder {
      * Writes sky light for the column, computed here because the other edition never sends any.
      *
      * <p>A Bedrock server transmits no light at all: its client works light out locally. A Java
-     * client does not, so anything this leaves out renders black. Light is therefore per block, not
-     * per section - the old per-section rule lit a section only when every section above it was pure
-     * air, which is true of an empty world and false of every real one, so a world with terrain in it
-     * came out uniformly pitch dark under a lit sky.
+     * client does not, so anything this leaves out renders black.
      *
-     * <p>What is computed is direct sunlight: a block sees the sky when nothing in its column is
-     * above it. Shadow cast sideways under an overhang needs propagation between columns and is not
-     * done, so an overhang has a hard edge rather than a gradient. Block light is still absent
-     * entirely, so a roofed room is dark no matter what torches are in it.
+     * <p>Direct sunlight alone is not enough. It lights the top of every block that can see the sky
+     * and leaves everything else at zero, which puts a hard edge under every overhang, turns the
+     * face of every building black, and stripes a floor under a tree light-dark-light by column. Sky
+     * light therefore spreads sideways from where it lands, one level per block, the way it does on
+     * both editions. Only air carries it; anything else stops it, so a wall still casts a shadow.
+     *
+     * <p>The spread stops at the column's own walls, because a neighbouring column is not available
+     * here. That leaves a seam at a chunk boundary under an overhang and nowhere else. Block light -
+     * torches, lanterns, glowstone - is still not translated at all, so an enclosed room is dark
+     * however well lit it is.
      */
     private void writeLight(JavaPacketWriter output, Column column) throws JavaProtocolException {
         // Masks cover one section below and one above the column, so real section i is bit i + 1
         // (CHUNK-016).
         int sectionCount = column.sections().size();
         int lightSections = sectionCount + 2;
-        int topY = column.minimumY() + sectionCount * 16 - 1;
-
-        // The highest block in each of the column's 256 vertical strips, or one below the world when
-        // the strip is empty. Everything above it is open sky.
-        int[] highest = new int[HEIGHTMAP_COLUMNS];
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
-                int found = column.minimumY() - 1;
-                for (int y = topY; y >= column.minimumY(); y--) {
-                    if (column.blockStateIdAt(x, y, z) != airStateId) {
-                        found = y;
-                        break;
-                    }
-                }
-                highest[(z << 4) | x] = found;
-            }
-        }
+        int height = sectionCount * 16;
+        byte[] sky = skyLight(column, height);
 
         long[] skyMask = new long[(lightSections + 63) / 64];
         for (int index = 0; index < lightSections; index++) {
@@ -239,28 +229,94 @@ public final class Java776ChunkEncoder {
         output.writeVarInt(lightSections);
         byte[] nibbles = new byte[LIGHT_ARRAY_BYTES];
         for (int index = 0; index < lightSections; index++) {
-            int baseY = column.minimumY() + (index - 1) * 16;
-            fillSkyLight(nibbles, baseY, highest);
+            packSkyLight(nibbles, sky, (index - 1) * 16, height);
             output.writeByteArray(nibbles, LIGHT_ARRAY_BYTES);
         }
         output.writeVarInt(0);
     }
 
     /**
-     * Fills one section's sky-light nibbles. A light array is indexed the way Java indexes blocks -
-     * {@code (y << 8) | (z << 4) | x} - at four bits per block, low nibble first.
+     * One sky-light level per block in the column, indexed {@code (y * 16 + z) * 16 + x} with y
+     * measured from the bottom of the column.
      */
-    private static void fillSkyLight(byte[] nibbles, int baseY, int[] highest) {
+    private byte[] skyLight(Column column, int height) {
+        byte[] sky = new byte[height * HEIGHTMAP_COLUMNS];
+        int[] queue = new int[sky.length];
+        int tail = 0;
+
+        // Sunlight falls straight down each strip until something stops it, losing nothing on the
+        // way. Only the lowest lit block of a strip needs to seed the spread: everything above it is
+        // already at full strength and can light nothing brighter.
+        for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
+            int x = strip & 15;
+            int z = strip >> 4;
+            for (int y = height - 1; y >= 0; y--) {
+                if (column.blockStateIdAt(x, column.minimumY() + y, z) != airStateId) {
+                    break;
+                }
+                int at = y * HEIGHTMAP_COLUMNS + strip;
+                sky[at] = MAX_LIGHT;
+                queue[tail++] = at;
+            }
+        }
+
+        for (int head = 0; head < tail; head++) {
+            int at = queue[head];
+            int level = sky[at];
+            if (level <= 1) {
+                continue;
+            }
+            int strip = at % HEIGHTMAP_COLUMNS;
+            int y = at / HEIGHTMAP_COLUMNS;
+            int x = strip & 15;
+            int z = strip >> 4;
+            for (int side = 0; side < 6; side++) {
+                int nextX = x + (side == 0 ? -1 : side == 1 ? 1 : 0);
+                int nextZ = z + (side == 2 ? -1 : side == 3 ? 1 : 0);
+                int nextY = y + (side == 4 ? -1 : side == 5 ? 1 : 0);
+                if (nextX < 0 || nextX > 15 || nextZ < 0 || nextZ > 15
+                        || nextY < 0 || nextY >= height) {
+                    continue;
+                }
+                int next = nextY * HEIGHTMAP_COLUMNS + (nextZ << 4) + nextX;
+                if (sky[next] >= level - 1
+                        || column.blockStateIdAt(nextX, column.minimumY() + nextY, nextZ) != airStateId) {
+                    continue;
+                }
+                sky[next] = (byte) (level - 1);
+                queue[tail++] = next;
+            }
+        }
+        return sky;
+    }
+
+    /**
+     * Packs one section of the computed light into nibbles. A light array is indexed the way Java
+     * indexes blocks - {@code (y << 8) | (z << 4) | x} - at four bits per block, low nibble first.
+     *
+     * <p>{@code baseY} is measured from the bottom of the column, so the section below it is
+     * negative and the one above it runs past the top; both are outside the world and stay dark
+     * below and fully lit above.
+     */
+    private static void packSkyLight(byte[] nibbles, byte[] sky, int baseY, int height) {
         Arrays.fill(nibbles, (byte) 0);
         for (int y = 0; y < 16; y++) {
-            int worldY = baseY + y;
+            int columnY = baseY + y;
             for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
-                if (worldY <= highest[strip]) {
+                int level;
+                if (columnY >= height) {
+                    level = MAX_LIGHT;
+                } else if (columnY < 0) {
+                    level = 0;
+                } else {
+                    level = sky[columnY * HEIGHTMAP_COLUMNS + strip];
+                }
+                if (level == 0) {
                     continue;
                 }
                 int index = (y << 8) | strip;
                 int at = index >> 1;
-                nibbles[at] |= (byte) ((index & 1) == 0 ? 0x0f : 0xf0);
+                nibbles[at] |= (byte) ((index & 1) == 0 ? level : level << 4);
             }
         }
     }

@@ -314,6 +314,12 @@ public final class Java776ClientboundEncoder {
         return packet(0x79, output -> output.writeBytes(plainTextNbt(message)).writeBoolean(overlay));
     }
 
+    /** System chat carrying a styled or translated component rather than one flat string. */
+    public byte[] systemChat(Java776Text message, boolean overlay) throws JavaProtocolException {
+        byte[] component = message.toNbt();
+        return packet(0x79, output -> output.writeBytes(component).writeBoolean(overlay));
+    }
+
     private static int requireDistance(int chunks) {
         if (chunks < 2 || chunks > 32) {
             throw new IllegalArgumentException("distance is outside 2..32 chunks");
