@@ -9,6 +9,11 @@ import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector3f;
+import org.cloudburstmc.math.vector.Vector3i;
+import org.cloudburstmc.protocol.bedrock.data.SubChunkData;
+import org.cloudburstmc.protocol.bedrock.data.SubChunkRequestResult;
+import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
@@ -50,8 +55,12 @@ import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -75,6 +84,14 @@ final class JavaPlaySession {
     private static final long KEEP_ALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
     private static final long KEEP_ALIVE_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(15);
     private static final int MAX_QUEUED_BEDROCK_PACKETS = 256;
+    /** Blocks of height in one section, on both editions. */
+    private static final int SECTION_HEIGHT = 16;
+    /**
+     * How many columns may be waiting on their sections at once. A view distance of
+     * {@code VIEW_DISTANCE} needs a fraction of this; the headroom is for a backend that streams
+     * ahead, and the cap is what stops one that never answers from growing this without limit.
+     */
+    private static final int MAX_PENDING_COLUMNS = 512;
     private static final long BACKEND_START_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(20);
     private static final String DIMENSION_TYPE_REGISTRY = "minecraft:dimension_type";
     private static final String BIOME_REGISTRY = "minecraft:worldgen/biome";
@@ -116,6 +133,11 @@ final class JavaPlaySession {
     private volatile long bedrockRuntimeEntityId;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
+    /**
+     * Columns whose block data has been asked for but not yet delivered, keyed by packed chunk
+     * coordinate. Bounded because the entries are created by the backend, not by this session.
+     */
+    private final Map<Long, PendingColumn> pendingColumns = new LinkedHashMap<>();
 
     private boolean teleportAcknowledged;
     private double x;
@@ -238,6 +260,15 @@ final class JavaPlaySession {
             logUnhandled("blob-cached chunk, which carries no inline block data");
             return;
         }
+        if (packet.isRequestSubChunks()) {
+            // Modern Bedrock does not put block data in this packet at all: it carries the biomes and
+            // a height map, and the client is expected to ask for the sections it wants. A proxy that
+            // reads only the inline sections therefore renders an empty world - a sky, a hotbar and
+            // nothing to stand on - which looks like a broken chunk encoder rather than a request
+            // that was never sent.
+            requestSubChunks(packet.getChunkX(), packet.getChunkZ(), bedrockDimension);
+            return;
+        }
         try {
             ByteBuf data = packet.getData().slice();
             BedrockChunkReader.Column decoded = chunkReader().read(
@@ -267,6 +298,135 @@ final class JavaPlaySession {
             releaseLoadingScreen(packet.getChunkX(), packet.getChunkZ());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
+        }
+    }
+
+    /**
+     * Asks the backend for every section of one column.
+     *
+     * <p>The whole dimension range is requested rather than the {@code subChunkLimit} the column
+     * advertises: a section the backend does not have comes back with a result saying so, one entry
+     * in a reply that is already being sent, while guessing that limit wrong costs terrain that
+     * silently never appears.
+     */
+    private void requestSubChunks(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
+        PendingColumn pending =
+                new PendingColumn(new int[bedrockDimension.sections()][], bedrockDimension.sections());
+        synchronized (pendingColumns) {
+            // The backend decides how many columns are in flight, so the bound is applied here.
+            // Dropping the oldest keeps the ones nearest the player, which are the ones still being
+            // delivered; a dropped column simply never renders.
+            if (pendingColumns.size() >= MAX_PENDING_COLUMNS) {
+                Iterator<Long> oldest = pendingColumns.keySet().iterator();
+                oldest.next();
+                oldest.remove();
+            }
+            pendingColumns.put(columnKey(chunkX, chunkZ), pending);
+        }
+
+        SubChunkRequestPacket request = new SubChunkRequestPacket();
+        request.setDimension(bedrockDimension.bedrockId());
+        request.setSubChunkPosition(Vector3i.from(chunkX, 0, chunkZ));
+        List<Vector3i> offsets = new ArrayList<>(bedrockDimension.sections());
+        for (int index = 0; index < bedrockDimension.sections(); index++) {
+            offsets.add(Vector3i.from(0, lowestSection + index, 0));
+        }
+        request.setPositionOffsets(offsets);
+        frontend.sendToProxy(request);
+    }
+
+    /** Files one batch of sections into its column, and renders the column once they have all landed. */
+    private void onSubChunk(SubChunkPacket packet) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null || packet.getCenterPosition() == null) {
+            return;
+        }
+        if (packet.isCacheEnabled()) {
+            logUnhandled("blob-cached sub-chunk, which carries no inline block data");
+            return;
+        }
+        int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
+        // The reply carries the column in its centre and the absolute section index in each entry's
+        // offset, with the centre's own Y at zero. Verified against BDS 1.26.44, which answers one
+        // entry per requested section: SUCCESS with data, or SUCCESS_ALL_AIR for a section it has
+        // nothing in.
+        Vector3i center = packet.getCenterPosition();
+        for (SubChunkData entry : packet.getSubChunks()) {
+            Vector3i offset = entry.getPosition();
+            if (offset == null) {
+                continue;
+            }
+            int chunkX = center.getX() + offset.getX();
+            int chunkZ = center.getZ() + offset.getZ();
+            int sectionIndex = center.getY() + offset.getY() - lowestSection;
+            long key = columnKey(chunkX, chunkZ);
+            PendingColumn pending;
+            synchronized (pendingColumns) {
+                pending = pendingColumns.get(key);
+            }
+            if (pending == null || sectionIndex < 0 || sectionIndex >= pending.sections.length) {
+                continue;
+            }
+            // Anything that is not a delivered section stays air: the backend is saying it has
+            // nothing there, or nothing it will hand over, and either way there is no block to draw.
+            if (entry.getResult() == SubChunkRequestResult.SUCCESS && entry.getData() != null) {
+                try {
+                    BedrockChunkReader.Column decoded =
+                            chunkReader().read(entry.getData().slice(), 1, airStateId);
+                    pending.sections[sectionIndex] = decoded.sections()[0];
+                    if (decoded.unmapped() > 0) {
+                        logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
+                    }
+                } catch (JavaProtocolException | RuntimeException exception) {
+                    safeLog("Could not translate a backend sub-chunk: " + exception);
+                }
+            }
+            if (--pending.outstanding > 0) {
+                continue;
+            }
+            synchronized (pendingColumns) {
+                pendingColumns.remove(key);
+            }
+            sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections);
+        }
+    }
+
+    /** Encodes one assembled column and hands it to the Java client. */
+    private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded) {
+        try {
+            List<Section> sections = new ArrayList<>(bedrockDimension.sections());
+            for (int index = 0; index < bedrockDimension.sections(); index++) {
+                int[] blocks = index < decoded.length ? decoded[index] : null;
+                sections.add(blocks == null
+                        ? new Uniform(airStateId, biomeId)
+                        : new Dense(blocks, biomeId));
+            }
+            Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections);
+            channel.write(encoder.chunkBatchStart());
+            channel.write(chunkEncoder.levelChunkWithLight(column));
+            channel.write(encoder.chunkBatchFinished(1));
+            releaseLoadingScreen(chunkX, chunkZ);
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not translate a backend chunk: " + exception);
+        }
+    }
+
+    private static long columnKey(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    /** One column of sections while the backend is still delivering them. */
+    private static final class PendingColumn {
+        private final int[][] sections;
+        private int outstanding;
+
+        private PendingColumn(int[][] sections, int outstanding) {
+            this.sections = sections;
+            this.outstanding = outstanding;
         }
     }
 
@@ -455,6 +615,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof LevelChunkPacket chunk) {
             onLevelChunk(chunk);
+            return;
+        }
+        if (packet instanceof SubChunkPacket subChunk) {
+            onSubChunk(subChunk);
             return;
         }
         if (packet instanceof TextPacket text) {

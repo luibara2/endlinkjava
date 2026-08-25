@@ -37,6 +37,20 @@ enum BedrockDimension {
         };
     }
 
+    /**
+     * The id this dimension travels under on the Bedrock wire.
+     *
+     * <p>Needed because a sub-chunk request has to name the dimension it is about, and the request
+     * goes back out to the backend rather than staying on the Java side.
+     */
+    int bedrockId() {
+        return switch (this) {
+            case NETHER -> 1;
+            case END -> 2;
+            default -> 0;
+        };
+    }
+
     String javaDimensionType() {
         return javaDimensionType;
     }

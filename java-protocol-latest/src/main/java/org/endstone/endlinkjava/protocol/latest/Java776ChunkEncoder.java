@@ -189,45 +189,80 @@ public final class Java776ChunkEncoder {
         writePackedValues(output, values, HEIGHTMAP_BITS);
     }
 
+    /**
+     * Writes sky light for the column, computed here because the other edition never sends any.
+     *
+     * <p>A Bedrock server transmits no light at all: its client works light out locally. A Java
+     * client does not, so anything this leaves out renders black. Light is therefore per block, not
+     * per section - the old per-section rule lit a section only when every section above it was pure
+     * air, which is true of an empty world and false of every real one, so a world with terrain in it
+     * came out uniformly pitch dark under a lit sky.
+     *
+     * <p>What is computed is direct sunlight: a block sees the sky when nothing in its column is
+     * above it. Shadow cast sideways under an overhang needs propagation between columns and is not
+     * done, so an overhang has a hard edge rather than a gradient. Block light is still absent
+     * entirely, so a roofed room is dark no matter what torches are in it.
+     */
     private void writeLight(JavaPacketWriter output, Column column) throws JavaProtocolException {
-        // Masks cover one section below and one above the column (CHUNK-016).
         // Masks cover one section below and one above the column, so real section i is bit i + 1
         // (CHUNK-016).
         int sectionCount = column.sections().size();
         int lightSections = sectionCount + 2;
-        boolean[] lit = new boolean[lightSections];
-        boolean openToSky = true;
-        for (int index = sectionCount - 1; index >= 0; index--) {
-            Section section = column.sections().get(index);
-            openToSky &= section instanceof Uniform uniform && uniform.blockStateId() == airStateId;
-            lit[index + 1] = openToSky;
+        int topY = column.minimumY() + sectionCount * 16 - 1;
+
+        // The highest block in each of the column's 256 vertical strips, or one below the world when
+        // the strip is empty. Everything above it is open sky.
+        int[] highest = new int[HEIGHTMAP_COLUMNS];
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                int found = column.minimumY() - 1;
+                for (int y = topY; y >= column.minimumY(); y--) {
+                    if (column.blockStateIdAt(x, y, z) != airStateId) {
+                        found = y;
+                        break;
+                    }
+                }
+                highest[(z << 4) | x] = found;
+            }
         }
-        lit[lightSections - 1] = true;  // The section above the column always sees the sky.
 
         long[] skyMask = new long[(lightSections + 63) / 64];
-        long[] emptySkyMask = new long[skyMask.length];
-        int populated = 0;
         for (int index = 0; index < lightSections; index++) {
-            if (lit[index]) {
-                skyMask[index >> 6] |= 1L << (index & 63);
-                populated++;
-            } else {
-                emptySkyMask[index >> 6] |= 1L << (index & 63);
-            }
+            skyMask[index >> 6] |= 1L << (index & 63);
         }
 
         writeBitSet(output, skyMask);
         writeBitSet(output, new long[0]);   // No block light is translated yet.
-        writeBitSet(output, emptySkyMask);
+        writeBitSet(output, new long[0]);   // Every sky section carries values, so none is empty.
         writeBitSet(output, new long[0]);
 
-        byte[] full = new byte[LIGHT_ARRAY_BYTES];
-        Arrays.fill(full, (byte) 0xff);
-        output.writeVarInt(populated);
-        for (int index = 0; index < populated; index++) {
-            output.writeByteArray(full, LIGHT_ARRAY_BYTES);
+        output.writeVarInt(lightSections);
+        byte[] nibbles = new byte[LIGHT_ARRAY_BYTES];
+        for (int index = 0; index < lightSections; index++) {
+            int baseY = column.minimumY() + (index - 1) * 16;
+            fillSkyLight(nibbles, baseY, highest);
+            output.writeByteArray(nibbles, LIGHT_ARRAY_BYTES);
         }
         output.writeVarInt(0);
+    }
+
+    /**
+     * Fills one section's sky-light nibbles. A light array is indexed the way Java indexes blocks -
+     * {@code (y << 8) | (z << 4) | x} - at four bits per block, low nibble first.
+     */
+    private static void fillSkyLight(byte[] nibbles, int baseY, int[] highest) {
+        Arrays.fill(nibbles, (byte) 0);
+        for (int y = 0; y < 16; y++) {
+            int worldY = baseY + y;
+            for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
+                if (worldY <= highest[strip]) {
+                    continue;
+                }
+                int index = (y << 8) | strip;
+                int at = index >> 1;
+                nibbles[at] |= (byte) ((index & 1) == 0 ? 0x0f : 0xf0);
+            }
+        }
     }
 
     private static void writeBitSet(JavaPacketWriter output, long[] words) throws JavaProtocolException {

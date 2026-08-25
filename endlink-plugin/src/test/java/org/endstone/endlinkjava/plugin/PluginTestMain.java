@@ -117,6 +117,7 @@ public final class PluginTestMain {
                 this::bedrockClientHandshake);
         test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
+        test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -871,6 +872,48 @@ public final class PluginTestMain {
             equal(mapping.javaStateForPaletteIndex(second), states[256], "Y-fastest order transposed");
             equal(mapping.javaStateForPaletteIndex(first), states[1], "the neighbour along X is unchanged");
             equal(0, column.unmapped(), "both palette entries resolved");
+        } finally {
+            data.release();
+        }
+    }
+
+    /**
+     * A modern backend puts no block data in the chunk packet at all and answers a sub-chunk request
+     * instead, one section per reply entry. Those sections are version 9, which carries its own
+     * signed Y index - and that index, not the entry order, is what says where the section belongs.
+     * Reading it as a plain column would stack every section at the bottom of the world.
+     */
+    private void bedrockSubChunkDecode() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        int entry = -1;
+        for (int index = 0; index < mapping.size() && entry < 0; index++) {
+            if (mapping.javaStateForPaletteIndex(index) != BedrockBlockMapping.UNMAPPED) {
+                entry = index;
+            }
+        }
+        check(entry >= 0, "a resolvable palette entry exists");
+
+        ByteBuf data = Unpooled.buffer();
+        try {
+            data.writeByte(9);      // sub-chunk version carrying its own Y index
+            data.writeByte(1);      // one storage
+            data.writeByte(-3);     // section Y index, below zero as the overworld requires
+            data.writeByte((1 << 1) | 1);   // one bit per block, runtime ids
+            int[] words = new int[(4096 + 31) / 32];
+            for (int word : words) {
+                data.writeIntLE(word);
+            }
+            writeBedrockVarInt(data, 1);
+            writeBedrockVarInt(data, entry);
+
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false);
+            BedrockChunkReader.Column column = reader.read(data, 1, 0);
+            equal(1, column.sections().length, "one section decoded");
+            equal(-3, column.lowestIndex(), "the section reports the Y index it was sent with");
+            check(column.sections()[0] != null, "the section carries block states");
+            equal(mapping.javaStateForPaletteIndex(entry), column.sections()[0][0],
+                    "the single palette entry fills the section");
+            equal(0, column.unmapped(), "the palette entry resolved");
         } finally {
             data.release();
         }

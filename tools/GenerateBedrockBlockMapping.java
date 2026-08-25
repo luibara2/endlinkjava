@@ -69,6 +69,7 @@ public final class GenerateBedrockBlockMapping {
         List<Map<String, Object>> palette = readPalette(palettePath);
         List<Map<String, Object>> javaToBedrock = readJavaToBedrock(mappingPath);
         Map<Integer, String> javaStateOwners = readJavaStateOwners(blocksReport);
+        Map<Integer, Integer> javaDefaultAffinity = readJavaDefaultAffinity(blocksReport);
 
         // Key every Bedrock palette entry by identifier plus its exact state set.
         Map<String, Integer> paletteIndex = new LinkedHashMap<>();
@@ -77,7 +78,10 @@ public final class GenerateBedrockBlockMapping {
         }
 
         // Resolve each Java state to a palette entry. Several Java states legitimately collapse onto
-        // one Bedrock state, so the lowest Java state id wins and the choice stays deterministic.
+        // one Bedrock state, because Bedrock does not carry every property Java has. Which of them
+        // is kept decides what the block looks like: see readJavaDefaultStates for why the lowest
+        // id is the wrong answer and the block default is the right one. The lowest id is still the
+        // tie-break among non-default states, so the choice stays deterministic either way.
         int[] javaForPalette = new int[palette.size()];
         java.util.Arrays.fill(javaForPalette, -1);
         int resolved = 0;
@@ -94,7 +98,10 @@ public final class GenerateBedrockBlockMapping {
                         + ") has no Bedrock palette entry for " + name + " " + states);
             }
             resolved++;
-            if (javaForPalette[index] < 0) {
+            int chosen = javaForPalette[index];
+            if (chosen < 0
+                    || javaDefaultAffinity.getOrDefault(javaState, 0)
+                            > javaDefaultAffinity.getOrDefault(chosen, 0)) {
                 javaForPalette[index] = javaState;
             }
         }
@@ -163,6 +170,94 @@ public final class GenerateBedrockBlockMapping {
     }
 
     /** Maps each Java block-state id to the identifier of the block that owns it. */
+    /**
+     * How many of each Java state's properties match its own block's default state.
+     *
+     * <p>Bedrock does not carry every property Java has, so several Java states collapse onto one
+     * Bedrock state and one of them has to be kept. Which one is not a free choice. Java orders a
+     * boolean property {@code true} before {@code false}, so the lowest colliding state id is the
+     * one with {@code waterlogged=true}, and for stairs it is also {@code shape=straight}: keeping
+     * it turns every stair, fence, wall and pane in the world waterlogged and squares off every
+     * corner stair.
+     *
+     * <p>Within one collapsed group the properties Bedrock <em>does</em> carry - a stair's facing,
+     * its half - are identical across every member, so they contribute the same amount to every
+     * score. Only the properties Bedrock leaves out can differ, and preferring agreement with the
+     * block default picks {@code waterlogged=false} and {@code shape=straight} for them, which is
+     * what a block with no neighbours and no water in it looks like.
+     */
+    private static Map<Integer, Integer> readJavaDefaultAffinity(Path blocksReport) throws IOException {
+        String json = Files.readString(blocksReport, StandardCharsets.UTF_8);
+        Map<Integer, Integer> affinity = new LinkedHashMap<>();
+        int cursor = 0;
+        while (true) {
+            int keyStart = json.indexOf("\n  \"minecraft:", cursor);
+            if (keyStart < 0) {
+                break;
+            }
+            int nameEnd = json.indexOf('"', json.indexOf('"', keyStart) + 1);
+            int objectStart = json.indexOf('{', nameEnd);
+            int objectEnd = matching(json, objectStart, '{', '}');
+            String body = json.substring(objectStart, objectEnd + 1);
+            int arrayStart = body.indexOf('[', body.indexOf("\"states\""));
+            int arrayEnd = matching(body, arrayStart, '[', ']');
+            String states = body.substring(arrayStart + 1, arrayEnd);
+
+            List<String> stateBodies = new ArrayList<>();
+            Map<String, String> defaults = new LinkedHashMap<>();
+            int stateCursor = 0;
+            while (true) {
+                int stateStart = states.indexOf('{', stateCursor);
+                if (stateStart < 0) {
+                    break;
+                }
+                int stateEnd = matching(states, stateStart, '{', '}');
+                String state = states.substring(stateStart, stateEnd + 1);
+                stateBodies.add(state);
+                if (state.contains("\"default\"")) {
+                    defaults.putAll(readProperties(state));
+                }
+                stateCursor = stateEnd + 1;
+            }
+            for (String state : stateBodies) {
+                int score = 0;
+                for (Map.Entry<String, String> property : readProperties(state).entrySet()) {
+                    if (property.getValue().equals(defaults.get(property.getKey()))) {
+                        score++;
+                    }
+                }
+                affinity.put(readIntField(state, "\"id\""), score);
+            }
+            cursor = objectEnd;
+        }
+        return affinity;
+    }
+
+    /** The {@code properties} object of one state in the block report, or empty when it has none. */
+    private static Map<String, String> readProperties(String state) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        int at = state.indexOf("\"properties\"");
+        if (at < 0) {
+            return properties;
+        }
+        int objectStart = state.indexOf('{', at);
+        int objectEnd = matching(state, objectStart, '{', '}');
+        String body = state.substring(objectStart + 1, objectEnd);
+        int cursor = 0;
+        while (true) {
+            int keyStart = body.indexOf('"', cursor);
+            if (keyStart < 0) {
+                break;
+            }
+            int keyEnd = body.indexOf('"', keyStart + 1);
+            int valueStart = body.indexOf('"', body.indexOf(':', keyEnd));
+            int valueEnd = body.indexOf('"', valueStart + 1);
+            properties.put(body.substring(keyStart + 1, keyEnd), body.substring(valueStart + 1, valueEnd));
+            cursor = valueEnd + 1;
+        }
+        return properties;
+    }
+
     private static Map<Integer, String> readJavaStateOwners(Path blocksReport) throws IOException {
         String json = Files.readString(blocksReport, StandardCharsets.UTF_8);
         Map<Integer, String> owners = new LinkedHashMap<>();

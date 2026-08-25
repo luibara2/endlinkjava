@@ -691,17 +691,41 @@ public final class Protocol776TestMain {
 
         equal(0, input.readVarInt(), "block entity count");
 
-        // One real section plus the outer sections below and above (CHUNK-016).
+        // One real section plus the outer sections below and above (CHUNK-016). Sky light is per
+        // block rather than per section, so every section carries an array: the test column is solid
+        // in the strips where x is odd and empty where it is even, and the light has to follow that
+        // rather than darkening the whole section because something in it is not air.
         equal(1, input.readVarInt(), "sky mask words");
-        equal(0b100L, input.readLong(), "only the section above the column sees sky");
+        equal(0b111L, input.readLong(), "every section carries sky light values");
         equal(0, input.readVarInt(), "block mask words");
-        equal(1, input.readVarInt(), "empty sky mask words");
-        equal(0b011L, input.readLong(), "the column and the section below it are dark");
+        equal(0, input.readVarInt(), "empty sky mask words");
         equal(0, input.readVarInt(), "empty block mask words");
-        equal(1, input.readVarInt(), "sky light array count");
-        equal(2048, input.readByteArray(4096).length, "sky light arrays are 2048 bytes");
+        equal(3, input.readVarInt(), "sky light array count");
+
+        byte[] below = input.readByteArray(4096);
+        equal(2048, below.length, "sky light arrays are 2048 bytes");
+        check(allBytes(below, (byte) 0x00), "the section below the world sees no sky");
+
+        byte[] inside = input.readByteArray(4096);
+        // A nibble pair is one even index and one odd index, and the index is (y<<8)|(z<<4)|x, so
+        // the low nibble is an x-even block - open to the sky - and the high nibble an x-odd one,
+        // which has solid blocks above it all the way up.
+        check(allBytes(inside, (byte) 0x0f), "only the open strips of the column are lit");
+
+        byte[] above = input.readByteArray(4096);
+        check(allBytes(above, (byte) 0xff), "the section above the column is fully lit");
+
         equal(0, input.readVarInt(), "block light array count");
         input.requireFullyRead();
+    }
+
+    private static boolean allBytes(byte[] values, byte expected) {
+        for (byte value : values) {
+            if (value != expected) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void packedValues() throws Exception {
