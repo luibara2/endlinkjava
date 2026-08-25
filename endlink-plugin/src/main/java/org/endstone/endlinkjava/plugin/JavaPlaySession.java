@@ -21,6 +21,8 @@ import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.endstone.proxy.frontend.FrontendConnection;
 import org.endstone.endlinkjava.auth.AuthenticatedProfile;
+import org.cloudburstmc.nbt.NbtMap;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk.BlockEntity;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Column;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Dense;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Section;
@@ -63,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -135,6 +138,7 @@ final class JavaPlaySession {
     private volatile long bedrockRuntimeEntityId;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
+    private final BedrockBlockEntities blockEntities;
     /**
      * Columns whose block data has been asked for but not yet delivered, keyed by packed chunk
      * coordinate. Bounded because the entries are created by the backend, not by this session.
@@ -180,6 +184,7 @@ final class JavaPlaySession {
         this.airStateId = facts.requireBlockStateId("minecraft:air");
         this.waterStateId = facts.requireBlockStateId("minecraft:water");
         this.blockMapping = BedrockBlockMapping.load();
+        this.blockEntities = new BedrockBlockEntities(facts);
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
                 airStateId,
@@ -274,10 +279,13 @@ final class JavaPlaySession {
         }
         try {
             ByteBuf data = packet.getData().slice();
+            // Biomes and border blocks follow the sections in this payload, so what comes after
+            // them is not block entity NBT and is not read as any.
             BedrockChunkReader.Column decoded = chunkReader().read(
                     data,
                     Math.min(packet.getSubChunksLength(), bedrockDimension.sections()),
-                    airStateId);
+                    airStateId,
+                    false);
 
             List<Section> sections = new java.util.ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
@@ -319,6 +327,7 @@ final class JavaPlaySession {
         int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
         PendingColumn pending =
                 new PendingColumn(new int[bedrockDimension.sections()][], bedrockDimension.sections());
+
         synchronized (pendingColumns) {
             // The backend decides how many columns are in flight, so the bound is applied here.
             // Dropping the oldest keeps the ones nearest the player, which are the ones still being
@@ -379,8 +388,9 @@ final class JavaPlaySession {
             if (entry.getResult() == SubChunkRequestResult.SUCCESS && entry.getData() != null) {
                 try {
                     BedrockChunkReader.Column decoded =
-                            chunkReader().read(entry.getData().slice(), 1, airStateId);
+                            chunkReader().read(entry.getData().slice(), 1, airStateId, true);
                     pending.sections[sectionIndex] = decoded.sections()[0];
+                    pending.blockEntities.addAll(decoded.blockEntities());
                     if (decoded.unmapped() > 0) {
                         logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
                     }
@@ -394,12 +404,18 @@ final class JavaPlaySession {
             synchronized (pendingColumns) {
                 pendingColumns.remove(key);
             }
-            sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections);
+            sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections, pending.blockEntities);
         }
     }
 
     /** Encodes one assembled column and hands it to the Java client. */
-    private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded) {
+    private void sendColumn(
+            int chunkX,
+            int chunkZ,
+            BedrockDimension bedrockDimension,
+            int[][] decoded,
+            List<NbtMap> bedrockBlockEntities
+    ) {
         try {
             // Bedrock decides a stair's corner on its own client from the stairs around it, every
             // time it draws. A Java client draws the state it is sent, so the same decision has to
@@ -412,7 +428,8 @@ final class JavaPlaySession {
                         ? new Uniform(airStateId, biomeId)
                         : new Dense(blocks, biomeId));
             }
-            Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections);
+            Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections,
+                    translateBlockEntities(bedrockBlockEntities));
             channel.write(encoder.chunkBatchStart());
             channel.write(chunkEncoder.levelChunkWithLight(column));
             channel.write(encoder.chunkBatchFinished(1));
@@ -429,12 +446,44 @@ final class JavaPlaySession {
     /** One column of sections while the backend is still delivering them. */
     private static final class PendingColumn {
         private final int[][] sections;
+        /** Every section's block entities, gathered as the sections land. */
+        private final List<NbtMap> blockEntities = new ArrayList<>();
         private int outstanding;
 
         private PendingColumn(int[][] sections, int outstanding) {
             this.sections = sections;
             this.outstanding = outstanding;
         }
+    }
+
+    /**
+     * Translates the column's block entities, keeping the ones Java draws with a renderer of its own.
+     *
+     * <p>A block entity that cannot be translated is left out rather than guessed at: the block
+     * itself still renders from its state, and naming a type the client cannot resolve would cost
+     * the whole column.
+     */
+    private List<BlockEntity> translateBlockEntities(List<NbtMap> tags) {
+        if (tags.isEmpty()) {
+            return List.of();
+        }
+        List<BlockEntity> translated = new ArrayList<>(tags.size());
+        for (NbtMap tag : tags) {
+            try {
+                Optional<BlockEntity> entity = blockEntities.translate(tag);
+                if (entity.isPresent()) {
+                    translated.add(entity.get());
+                } else {
+                    // Naming the id is what makes the next invisible block a five-minute problem
+                    // rather than a hunt: it is either a block entity Java draws from its model, or
+                    // one nothing here knows about yet.
+                    logUnhandled("Bedrock block entity " + tag.getString("id", "with no id"));
+                }
+            } catch (JavaProtocolException | RuntimeException exception) {
+                logUnhandled("Bedrock block entity that would not translate: " + exception);
+            }
+        }
+        return translated;
     }
 
     /** Ends the Java client's loading screen once the column it spawned in has been delivered. */
@@ -630,8 +679,28 @@ final class JavaPlaySession {
             return;
         }
         if (packet instanceof TextPacket text) {
-            deliverSystemMessage(BedrockChatText.convert(text.getMessage(), text.getSourceName()));
+            // A message the backend marks for translation carries a key, not a sentence. Passing it
+            // through unresolved puts "%multiplayer.player.joined" in the chat where the sentence
+            // belongs, because a Java client substitutes nothing of its own.
+            deliverSystemMessage(localised(text)
+                    ? BedrockChatText.convert(text.getMessage(), text.getSourceName(),
+                            text.getParameters() == null ? List.of() : text.getParameters())
+                    : BedrockChatText.convert(text.getMessage(), text.getSourceName()));
         }
+    }
+
+    /**
+     * Whether the receiving client is meant to localise this message rather than print it.
+     *
+     * <p>The flag is the packet's own answer, but a backend that sets the type and leaves the flag
+     * alone still means it: the types below carry a key, never a sentence, so trusting the flag by
+     * itself puts "%multiplayer.player.joined" in the chat.
+     */
+    private static boolean localised(TextPacket text) {
+        return text.isNeedsTranslation()
+                || text.getType() == TextPacket.Type.TRANSLATION
+                || text.getType() == TextPacket.Type.POPUP
+                || text.getType() == TextPacket.Type.JUKEBOX_POPUP;
     }
 
     private void onBackendTeleport(MovePlayerPacket move) {

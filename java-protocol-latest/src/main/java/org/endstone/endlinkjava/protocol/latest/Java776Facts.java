@@ -25,7 +25,8 @@ import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatal
 
 /**
  * The generated Java 26.2 / protocol 776 facts: the dynamic registry entry identifiers the
- * configuration state offers, and the default block-state ids named terrain rules use.
+ * configuration state offers, the default block-state ids named terrain rules use, and the numeric
+ * type of every block entity.
  *
  * <p>The backing resource is produced by {@code tools/GenerateJava776Catalog.java} from the exact
  * hash-pinned official server artifact and is recorded in
@@ -46,6 +47,7 @@ public final class Java776Facts {
     private final int protocolVersion;
     private final Java776ConfigurationCatalog catalog;
     private final Map<String, Integer> blockStateIds;
+    private final Map<String, Integer> blockEntityTypeIds;
     private final Java776BlockStates blockStates;
 
     private Java776Facts(
@@ -53,12 +55,14 @@ public final class Java776Facts {
             int protocolVersion,
             Java776ConfigurationCatalog catalog,
             Map<String, Integer> blockStateIds,
+            Map<String, Integer> blockEntityTypeIds,
             Java776BlockStates blockStates
     ) {
         this.minecraftVersion = minecraftVersion;
         this.protocolVersion = protocolVersion;
         this.catalog = catalog;
         this.blockStateIds = Map.copyOf(blockStateIds);
+        this.blockEntityTypeIds = Map.copyOf(blockEntityTypeIds);
         this.blockStates = blockStates;
     }
 
@@ -114,6 +118,18 @@ public final class Java776Facts {
         return id == null ? OptionalInt.empty() : OptionalInt.of(id);
     }
 
+    /**
+     * The numeric type of a block entity, or empty when the id is not a Java block entity.
+     *
+     * <p>A chest, a sign or a shulker box is drawn by a renderer keyed on this id. The block model
+     * alone draws nothing, so a block entity the chunk does not name is a block the player cannot
+     * see.
+     */
+    public OptionalInt blockEntityTypeId(String blockEntityId) {
+        Integer id = blockEntityTypeIds.get(Objects.requireNonNull(blockEntityId, "blockEntityId"));
+        return id == null ? OptionalInt.empty() : OptionalInt.of(id);
+    }
+
     /** The default block-state id of a block a codec requires. */
     public int requireBlockStateId(String blockId) throws JavaProtocolException {
         OptionalInt id = blockStateId(blockId);
@@ -128,6 +144,7 @@ public final class Java776Facts {
         int protocol = -1;
         Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
         Map<String, Integer> blocks = new LinkedHashMap<>();
+        Map<String, Integer> blockEntityTypes = new LinkedHashMap<>();
         List<int[]> stairs = new ArrayList<>();
         List<int[]> waterloggable = new ArrayList<>();
         Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
@@ -217,6 +234,19 @@ public final class Java776Facts {
                                     "generated facts declare block " + blockId + " twice");
                         }
                     }
+                    case "blockentity" -> {
+                        int at = value.lastIndexOf(' ');
+                        if (at <= 0) {
+                            throw new JavaProtocolException(
+                                    "malformed block entity fact on line " + lineNumber);
+                        }
+                        String typeId = value.substring(0, at);
+                        if (blockEntityTypes.putIfAbsent(
+                                typeId, parseNonNegative(value.substring(at + 1), lineNumber)) != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare block entity " + typeId + " twice");
+                        }
+                    }
                     case "stairs" -> stairs.add(parseFields(value, 4, lineNumber));
                     case "waterloggable" -> waterloggable.add(parseFields(value, 3, lineNumber));
                     default -> throw new JavaProtocolException(
@@ -262,7 +292,10 @@ public final class Java776Facts {
             throw new JavaProtocolException("generated catalog carries " + data.size()
                     + " registries rather than every declared dynamic category");
         }
-        return new Java776Facts(version, protocol, catalog, blocks,
+        if (blockEntityTypes.isEmpty()) {
+            throw new JavaProtocolException("generated protocol facts carry no block entity types");
+        }
+        return new Java776Facts(version, protocol, catalog, blocks, blockEntityTypes,
                 Java776BlockStates.of(stairs, waterloggable));
     }
 

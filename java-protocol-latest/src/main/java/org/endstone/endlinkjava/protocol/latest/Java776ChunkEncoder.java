@@ -13,6 +13,7 @@ import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -81,9 +82,32 @@ public final class Java776ChunkEncoder {
         }
         output.writeByteArray(sections.toByteArray(), maxPacketBytes);
 
-        output.writeVarInt(0); // No block entities in a translated column yet (CHUNK-011).
+        writeBlockEntities(output, column);
         writeLight(output, column);
         return output.toByteArray();
+    }
+
+    /**
+     * Writes the column's block entities ({@code CHUNK-011}).
+     *
+     * <p>A chest, a sign, a shulker box or a banner has an empty block model and is drawn by a
+     * renderer that only runs where a block entity says it should. Leaving these out does not make
+     * the block plain: it makes it invisible, while still solid to walk into.
+     *
+     * <p>An entry is the two positions packed into one byte, the absolute Y as a short, the type's
+     * numeric id, and the entity's data. The data is a whole NBT root, so a block entity that needs
+     * none is a single {@code TAG_End} byte rather than an empty compound.
+     */
+    private void writeBlockEntities(JavaPacketWriter output, Column column)
+            throws JavaProtocolException {
+        List<Java776Chunk.BlockEntity> blockEntities = column.blockEntities();
+        output.writeVarInt(blockEntities.size());
+        for (Java776Chunk.BlockEntity blockEntity : blockEntities) {
+            output.writeByte((blockEntity.x() << 4) | blockEntity.z())
+                    .writeShort(blockEntity.y())
+                    .writeVarInt(blockEntity.typeId())
+                    .writeBytes(blockEntity.nbt());
+        }
     }
 
     private void writeSection(JavaPacketWriter output, Section section) throws JavaProtocolException {

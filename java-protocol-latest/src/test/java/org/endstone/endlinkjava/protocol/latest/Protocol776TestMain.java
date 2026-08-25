@@ -58,6 +58,7 @@ public final class Protocol776TestMain {
         test("generated catalog loads and numbers entries", this::generatedFacts);
         test("join game field order", this::joinGameVector);
         test("chunk data and light structure", this::chunkVector);
+        test("chunk block entity entries", this::chunkBlockEntities);
         test("packed palette values pack low bits first", this::packedValues);
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
@@ -717,6 +718,49 @@ public final class Protocol776TestMain {
 
         equal(0, input.readVarInt(), "block light array count");
         input.requireFullyRead();
+    }
+
+    /**
+     * A chest, a sign or a shulker box has an empty block model and is drawn by a renderer that only
+     * runs where a block entity exists, so a column that names none of them renders none of them -
+     * the block is there, solid and in the way, and nothing is drawn.
+     */
+    private void chunkBlockEntities() throws Exception {
+        byte[] noData = {0};
+        byte[] someData = {10, 0};   // an unnamed compound holding nothing
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0,
+                List.of(new Java776Chunk.Uniform(0, 4)),
+                List.of(
+                        new Java776Chunk.BlockEntity(1, 70, 5, 3, noData),
+                        new Java776Chunk.BlockEntity(15, -64, 0, 7, someData)));
+        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66).levelChunkWithLight(column);
+
+        JavaPacketReader input = new JavaPacketReader(packet);
+        input.readVarInt();
+        input.readInt();
+        input.readInt();
+        equal(2, input.readVarInt(), "heightmap count");
+        for (int index = 0; index < 2; index++) {
+            input.readVarInt();
+            int longs = input.readVarInt();
+            for (int word = 0; word < longs; word++) {
+                input.readLong();
+            }
+        }
+        input.readByteArray(1 << 20);
+
+        equal(2, input.readVarInt(), "block entity count");
+        // X and Z share one byte, X first, and Y is a signed short so the bottom of the world fits.
+        equal(0x15, input.readUnsignedByte(), "the two horizontal positions pack into one byte");
+        equal(70, (int) input.readShort(), "the height is absolute");
+        equal(3, input.readVarInt(), "the renderer type");
+        equal(0, input.readUnsignedByte(), "a block entity with no data is a bare TAG_End");
+        equal(0xf0, input.readUnsignedByte(), "the second entry packs its own position");
+        equal(-64, (int) input.readShort(), "a negative height is written as a signed short");
+        equal(7, input.readVarInt(), "the second renderer type");
+        equal(10, input.readUnsignedByte(), "data is a whole NBT root, so it names its own type");
+        equal(0, input.readUnsignedByte(), "the compound ends");
     }
 
     private static boolean allBytes(byte[] values, byte expected) {

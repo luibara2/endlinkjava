@@ -25,6 +25,10 @@ import java.util.List;
 final class BedrockChatText {
     private static final char SECTION = '§';
 
+    /** What Bedrock puts in front of a translation key, and the character every key is built around. */
+    private static final char KEY_MARK = '%';
+    private static final char KEY_SEPARATOR = '.';
+
     /**
      * Section-sign codes, indexed by the character that follows the sign. Java's own sixteen come
      * first; the codes past {@code f} are Bedrock-only material colours with no Java equivalent, and
@@ -71,20 +75,49 @@ final class BedrockChatText {
      * @param source the speaker's name, or null/blank for a message with no speaker
      */
     static Java776Text convert(String message, String source) {
-        Java776Text body = parse(message == null ? "" : message);
+        return build(message, source, null);
+    }
+
+    /**
+     * Converts one Bedrock message that the receiving client is meant to localise.
+     *
+     * <p>A join notice, a death, a refused command: Bedrock sends these as a key with a percent sign
+     * in front of it, inside an otherwise ordinary styled string, and its own client substitutes the
+     * translation where the key stands. A Java client does not, so passing the string through shows
+     * the player {@code %multiplayer.player.joined} where the sentence should be.
+     *
+     * @param parameters the packet's own arguments, empty when it carries none
+     */
+    static Java776Text convert(String message, String source, List<String> parameters) {
+        List<Java776Text> arguments = new ArrayList<>(parameters.size());
+        for (String parameter : parameters) {
+            arguments.add(styled(parameter, null));
+        }
+        return build(message, source, arguments);
+    }
+
+    /**
+     * The message, and the speaker in front of it.
+     *
+     * <p>{@code arguments} is null for a message that is text rather than something to localise, and
+     * that distinction runs all the way down: it is what keeps a percent sign in ordinary chat from
+     * being read as a key.
+     */
+    private static Java776Text build(String message, String source, List<Java776Text> arguments) {
+        Java776Text body = parse(message == null ? "" : message, arguments);
         if (source == null || source.isBlank()) {
             return body;
         }
         // A speaker's own name carries section codes as often as the message does.
         List<Java776Text> parts = new ArrayList<>();
-        parts.add(parse(source));
+        parts.add(parse(source, null));
         parts.add(Java776Text.literal("> "));
         parts.add(body);
         return Java776Text.literal("<").withExtra(parts);
     }
 
     /** One message, taken as rawtext when it is one and as styled plain text otherwise. */
-    private static Java776Text parse(String message) {
+    private static Java776Text parse(String message, List<Java776Text> arguments) {
         String trimmed = message.strip();
         if (trimmed.startsWith("{") && trimmed.contains("\"rawtext\"")) {
             List<Java776Text> parts = rawText(trimmed);
@@ -92,7 +125,7 @@ final class BedrockChatText {
                 return Java776Text.literal("").withExtra(parts);
             }
         }
-        return styled(message);
+        return styled(message, arguments);
     }
 
     /**
@@ -130,11 +163,16 @@ final class BedrockChatText {
             String text = field(entry, "text");
             String translate = field(entry, "translate");
             if (text != null) {
-                parts.add(styled(text));
+                parts.add(styled(text, null));
             } else if (translate != null) {
-                // Bedrock writes its keys with a leading percent sign; Java's are bare.
-                String key = translate.startsWith("%") ? translate.substring(1) : translate;
-                parts.add(Java776Text.translatable(key, arguments(entry)));
+                // The key is not always the whole field: a backend writes its colour in front of it,
+                // as "\u00a7e%multiplayer.player.joined", and Bedrock's own client styles the line and
+                // translates what follows the percent sign. Read whole, that becomes a key nothing
+                // can resolve, and the player is shown the key.
+                List<Java776Text> arguments = arguments(entry);
+                parts.add(translate.indexOf(KEY_MARK) >= 0
+                        ? styled(translate, arguments)
+                        : Java776Text.translatable(translate, arguments));
             }
             cursor = objectEnd + 1;
         }
@@ -172,15 +210,15 @@ final class BedrockChatText {
             if (close < 0) {
                 break;
             }
-            parts.add(styled(body.substring(quote + 1, close)));
+            parts.add(styled(body.substring(quote + 1, close), null));
             cursor = close + 1;
         }
         return parts;
     }
 
     /** Splits plain text on its section codes, one component per styled run. */
-    private static Java776Text styled(String text) {
-        if (text.indexOf(SECTION) < 0) {
+    private static Java776Text styled(String text, List<Java776Text> arguments) {
+        if (text.indexOf(SECTION) < 0 && arguments == null) {
             return Java776Text.literal(text);
         }
         List<Java776Text> runs = new ArrayList<>();
@@ -199,9 +237,8 @@ final class BedrockChatText {
             }
             char code = Character.toLowerCase(text.charAt(++index));
             if (current.length() > 0) {
-                runs.add(Java776Text.literal(current.toString())
-                        .withColor(color)
-                        .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+                addRun(runs, current.toString(), arguments,
+                        color, bold, italic, underlined, strikethrough, obfuscated);
                 current.setLength(0);
             }
             switch (code) {
@@ -236,9 +273,8 @@ final class BedrockChatText {
             }
         }
         if (current.length() > 0) {
-            runs.add(Java776Text.literal(current.toString())
-                    .withColor(color)
-                    .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+            addRun(runs, current.toString(), arguments,
+                    color, bold, italic, underlined, strikethrough, obfuscated);
         }
         if (runs.isEmpty()) {
             return Java776Text.literal("");
@@ -247,6 +283,78 @@ final class BedrockChatText {
             return runs.get(0);
         }
         return Java776Text.literal("").withExtra(runs);
+    }
+
+    /**
+     * Adds one styled run, splitting out the translation keys inside it.
+     *
+     * <p>A null {@code arguments} means the message is not one the client localises, and the run
+     * stays a literal whatever it contains - which matters, because an ordinary chat line may hold a
+     * percent sign and must not have part of it read as a key.
+     *
+     * <p>A key is a percent sign followed by letters, digits, dots, dashes or underscores, and only
+     * when it contains a dot: every key the two editions share is dotted, and requiring one keeps a
+     * percentage inside a localised sentence from swallowing the word after it.
+     */
+    private static void addRun(
+            List<Java776Text> runs,
+            String text,
+            List<Java776Text> arguments,
+            String color,
+            boolean bold,
+            boolean italic,
+            boolean underlined,
+            boolean strikethrough,
+            boolean obfuscated
+    ) {
+        if (arguments == null) {
+            runs.add(Java776Text.literal(text)
+                    .withColor(color)
+                    .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+            return;
+        }
+        int cursor = 0;
+        while (cursor < text.length()) {
+            int percent = text.indexOf(KEY_MARK, cursor);
+            int end = percent < 0 ? -1 : keyEnd(text, percent + 1);
+            if (end < 0) {
+                break;
+            }
+            if (percent > cursor) {
+                runs.add(Java776Text.literal(text.substring(cursor, percent))
+                        .withColor(color)
+                        .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+            }
+            runs.add(Java776Text.translatable(text.substring(percent + 1, end), arguments)
+                    .withColor(color)
+                    .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+            cursor = end;
+        }
+        if (cursor < text.length()) {
+            runs.add(Java776Text.literal(text.substring(cursor))
+                    .withColor(color)
+                    .withFormats(bold, italic, underlined, strikethrough, obfuscated));
+        }
+    }
+
+    /** The end of a translation key starting at {@code from}, or -1 when there is no key there. */
+    private static int keyEnd(String text, int from) {
+        int index = from;
+        boolean dotted = false;
+        while (index < text.length()) {
+            char character = text.charAt(index);
+            if (character == KEY_SEPARATOR) {
+                dotted = true;
+            } else if (!Character.isLetterOrDigit(character) && character != '_' && character != '-') {
+                break;
+            }
+            index++;
+        }
+        // A trailing dot ends a sentence rather than a key, so it is not part of one.
+        while (index > from && text.charAt(index - 1) == KEY_SEPARATOR) {
+            index--;
+        }
+        return dotted && index > from ? index : -1;
     }
 
     /**

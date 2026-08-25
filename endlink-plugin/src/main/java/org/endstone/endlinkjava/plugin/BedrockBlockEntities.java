@@ -1,0 +1,189 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import org.cloudburstmc.nbt.NbtMap;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
+import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.transport.JavaProtocolException;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+/**
+ * Turns one Bedrock block entity into the Java one that draws the same thing.
+ *
+ * <p>A chest, an ender chest, a sign, a shulker box or a banner has an empty block model on both
+ * editions and is drawn by a renderer that only runs where a block entity exists. Send the block
+ * state without the block entity and the block is still there - solid, and in the way - with nothing
+ * drawn where it stands.
+ *
+ * <p>Most of these need no data at all: a chest takes its facing, a shulker box its colour and a
+ * banner its base colour from the block state, so naming the block entity is enough to make them
+ * appear. A sign is the exception, because everything written on it lives only here.
+ */
+final class BedrockBlockEntities {
+    /**
+     * Bedrock block entity id to the Java block entity it draws as.
+     *
+     * <p>Bedrock names a trapped chest's block entity {@code Chest} like any other, so the two
+     * cannot be told apart here. That costs nothing visible: a Java client builds the block entity
+     * from the block state it already has, and uses the type sent here only to decide whether the
+     * data belongs to it - and a chest carries no data worth applying.
+     *
+     * <p>Ids Bedrock has and Java does not - {@code Bed}, {@code FlowerPot}, {@code ItemFrame},
+     * {@code Cauldron}, {@code NetherReactor}, {@code ChemistryTable} - are deliberately absent. Java
+     * draws each of those from its block model or as a real entity, so naming a block entity for one
+     * would be inventing something the client would refuse.
+     *
+     * <p>The spellings are Bedrock's own and are not derivable from the Java name: it writes
+     * {@code Beehive} and {@code EnchantTable}, and it capitalises {@code MobSpawner} and
+     * {@code PistonArm} in ways nothing else predicts. A missing or misspelt entry costs one
+     * invisible block and says so in the log, which is how the two that were wrong here were found.
+     */
+    private static final Map<String, String> JAVA_TYPES = Map.ofEntries(
+            Map.entry("Banner", "minecraft:banner"),
+            Map.entry("Barrel", "minecraft:barrel"),
+            Map.entry("Beacon", "minecraft:beacon"),
+            Map.entry("Beehive", "minecraft:beehive"),
+            Map.entry("Bell", "minecraft:bell"),
+            Map.entry("BlastFurnace", "minecraft:blast_furnace"),
+            Map.entry("BrewingStand", "minecraft:brewing_stand"),
+            Map.entry("BrushableBlock", "minecraft:brushable_block"),
+            Map.entry("CalibratedSculkSensor", "minecraft:calibrated_sculk_sensor"),
+            Map.entry("Campfire", "minecraft:campfire"),
+            Map.entry("Chest", "minecraft:chest"),
+            Map.entry("ChiseledBookshelf", "minecraft:chiseled_bookshelf"),
+            Map.entry("CommandBlock", "minecraft:command_block"),
+            Map.entry("Comparator", "minecraft:comparator"),
+            Map.entry("Conduit", "minecraft:conduit"),
+            Map.entry("Crafter", "minecraft:crafter"),
+            Map.entry("CreakingHeart", "minecraft:creaking_heart"),
+            Map.entry("DaylightDetector", "minecraft:daylight_detector"),
+            Map.entry("DecoratedPot", "minecraft:decorated_pot"),
+            Map.entry("Dispenser", "minecraft:dispenser"),
+            Map.entry("Dropper", "minecraft:dropper"),
+            Map.entry("EnchantTable", "minecraft:enchanting_table"),
+            Map.entry("EndGateway", "minecraft:end_gateway"),
+            Map.entry("EndPortal", "minecraft:end_portal"),
+            Map.entry("EnderChest", "minecraft:ender_chest"),
+            Map.entry("Furnace", "minecraft:furnace"),
+            Map.entry("HangingSign", "minecraft:hanging_sign"),
+            Map.entry("Hopper", "minecraft:hopper"),
+            Map.entry("JigsawBlock", "minecraft:jigsaw"),
+            Map.entry("Jukebox", "minecraft:jukebox"),
+            Map.entry("Lectern", "minecraft:lectern"),
+            Map.entry("MobSpawner", "minecraft:mob_spawner"),
+            Map.entry("PistonArm", "minecraft:piston"),
+            Map.entry("SculkCatalyst", "minecraft:sculk_catalyst"),
+            Map.entry("SculkSensor", "minecraft:sculk_sensor"),
+            Map.entry("SculkShrieker", "minecraft:sculk_shrieker"),
+            Map.entry("Shelf", "minecraft:shelf"),
+            Map.entry("ShulkerBox", "minecraft:shulker_box"),
+            Map.entry("Sign", "minecraft:sign"),
+            Map.entry("Skull", "minecraft:skull"),
+            Map.entry("Smoker", "minecraft:smoker"),
+            Map.entry("StructureBlock", "minecraft:structure_block"),
+            Map.entry("TrialSpawner", "minecraft:trial_spawner"),
+            Map.entry("Vault", "minecraft:vault"));
+
+    /**
+     * The colour a dyed sign is written in, by the packed value Bedrock stores.
+     *
+     * <p>Bedrock keeps the rendered colour; Java keeps the dye that produced it. The mapping is the
+     * one Java's own dyes define, and anything else - a sign coloured by something other than a dye -
+     * falls back to black, which is what an undyed sign already is.
+     */
+    private static final Map<Integer, String> SIGN_COLOURS = Map.ofEntries(
+            Map.entry(0x000000, "black"),
+            Map.entry(0xFFFFFF, "white"),
+            Map.entry(0xF9801D, "orange"),
+            Map.entry(0xC74EBD, "magenta"),
+            Map.entry(0x3AB3DA, "light_blue"),
+            Map.entry(0xFED83D, "yellow"),
+            Map.entry(0x80C71F, "lime"),
+            Map.entry(0xF38BAA, "pink"),
+            Map.entry(0x474F52, "gray"),
+            Map.entry(0x9D9D97, "light_gray"),
+            Map.entry(0x169C9C, "cyan"),
+            Map.entry(0x8932B8, "purple"),
+            Map.entry(0x3C44AA, "blue"),
+            Map.entry(0x835432, "brown"),
+            Map.entry(0x5E7C16, "green"),
+            Map.entry(0xB02E26, "red"));
+
+    /** A whole NBT root that carries nothing: a bare {@code TAG_End}. */
+    private static final byte[] NO_DATA = {0};
+
+    /** How many lines a sign face has, on both editions. */
+    private static final int SIGN_LINES = 4;
+
+    private final Java776Facts facts;
+
+    BedrockBlockEntities(Java776Facts facts) {
+        this.facts = facts;
+    }
+
+    /**
+     * Translates one Bedrock block entity, or returns empty when Java draws that block without one.
+     *
+     * @param tag the compound the chunk payload carried, holding its own absolute position
+     */
+    Optional<Java776Chunk.BlockEntity> translate(NbtMap tag) throws JavaProtocolException {
+        String bedrockId = tag.getString("id", "");
+        String javaType = JAVA_TYPES.get(bedrockId);
+        if (javaType == null) {
+            return Optional.empty();
+        }
+        OptionalInt typeId = facts.blockEntityTypeId(javaType);
+        if (typeId.isEmpty()) {
+            // A block entity this Java version no longer has. Sending an id it cannot resolve is
+            // worse than sending nothing, so the block is left to its own model.
+            return Optional.empty();
+        }
+        byte[] data = switch (bedrockId) {
+            case "Sign", "HangingSign" -> sign(tag);
+            default -> NO_DATA;
+        };
+        return Optional.of(new Java776Chunk.BlockEntity(
+                tag.getInt("x", 0) & 15,
+                tag.getInt("y", 0),
+                tag.getInt("z", 0) & 15,
+                typeId.getAsInt(),
+                data));
+    }
+
+    /**
+     * A sign's two faces.
+     *
+     * <p>This is the one block entity whose whole appearance is its data: the block state gives the
+     * post and which way it points, and every character on it comes from here. Bedrock keeps a
+     * face's four lines as one newline-separated string, Java keeps four components, and a face with
+     * fewer than four lines still needs four entries.
+     */
+    private static byte[] sign(NbtMap tag) throws JavaProtocolException {
+        return JavaNbt.compound()
+                .putCompound("front_text", signFace(tag.getCompound("FrontText")))
+                .putCompound("back_text", signFace(tag.getCompound("BackText")))
+                .putByte("is_waxed", tag.getBoolean("IsWaxed", false) ? 1 : 0)
+                .toBytes();
+    }
+
+    private static JavaNbt signFace(NbtMap face) throws JavaProtocolException {
+        String[] written = face.getString("Text", "").split("\n", -1);
+        List<String> messages = new ArrayList<>(SIGN_LINES);
+        for (int index = 0; index < SIGN_LINES; index++) {
+            messages.add(index < written.length ? written[index] : "");
+        }
+        return JavaNbt.compound()
+                .putStringList("messages", messages)
+                .putString("color", SIGN_COLOURS.getOrDefault(
+                        face.getInt("SignTextColor", 0) & 0xFFFFFF, "black"))
+                .putByte("has_glowing_text", face.getBoolean("IgnoreLighting", false) ? 1 : 0);
+    }
+}

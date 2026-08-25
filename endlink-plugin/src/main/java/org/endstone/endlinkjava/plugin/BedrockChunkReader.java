@@ -5,17 +5,26 @@
 package org.endstone.endlinkjava.plugin;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufInputStream;
+import org.cloudburstmc.nbt.NBTInputStream;
+import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtUtils;
 import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Decodes the block storage of one Bedrock chunk column into Java block-state ids.
  *
- * <p>Only the block sections are read. Biomes, border blocks and block entities follow them in the
- * payload and are deliberately left alone: nothing downstream needs them yet, and stopping early
- * cannot corrupt what has already been decoded.
+ * <p>A sub-chunk reply carries its block entities straight after the section, and those are read
+ * too: a chest or a sign whose block entity is left behind is a block the Java client draws as
+ * nothing at all. The legacy whole-column payload puts biomes and border blocks in between, which
+ * this does not decode, so block entities are read only where the section is the last thing before
+ * them.
  *
  * <p>Two details differ from the Java side and are easy to get wrong. Bedrock packs a section in
  * x-major order, so its index is {@code (x << 8) | (z << 4) | y} with Y varying fastest, where Java
@@ -29,6 +38,8 @@ final class BedrockChunkReader {
     private static final int MAX_SECTIONS = 64;
     private static final int MAX_PALETTE_ENTRIES = 4_096;
     private static final int MAX_STORAGES = 8;
+    /** More block entities than a section can physically hold means the payload is not what it says. */
+    private static final int MAX_BLOCK_ENTITIES = SECTION_BLOCKS;
 
     private final BedrockBlockMapping mapping;
     private final boolean hashedRuntimeIds;
@@ -50,22 +61,25 @@ final class BedrockChunkReader {
     /**
      * One decoded column.
      *
-     * @param sections    Java block-state ids per section in Java index order, bottom section first;
-     *                    a null element is a section the payload did not carry
-     * @param lowestIndex the section index the first entry corresponds to, relative to the payload
-     * @param unmapped    how many palette entries had no Java counterpart and were rendered as air
+     * @param sections      Java block-state ids per section in Java index order, bottom section
+     *                      first; a null element is a section the payload did not carry
+     * @param lowestIndex   the section index the first entry corresponds to, relative to the payload
+     * @param unmapped      how many palette entries had no Java counterpart and were rendered as air
+     * @param blockEntities the Bedrock block entity compounds that followed the sections
      */
-    record Column(int[][] sections, int lowestIndex, int unmapped) {
+    record Column(int[][] sections, int lowestIndex, int unmapped, List<NbtMap> blockEntities) {
     }
 
     /**
      * Decodes up to {@code sectionCount} sections from a chunk payload.
      *
-     * @param data         the packet payload; its reader index is advanced but never rewound
-     * @param sectionCount the number of sections the packet declares
-     * @param airStateId   the Java state used for Bedrock blocks with no Java counterpart
+     * @param data          the packet payload; its reader index is advanced but never rewound
+     * @param sectionCount  the number of sections the packet declares
+     * @param airStateId    the Java state used for Bedrock blocks with no Java counterpart
+     * @param blockEntities whether what follows the sections is block entity NBT and nothing else
      */
-    Column read(ByteBuf data, int sectionCount, int airStateId) throws JavaProtocolException {
+    Column read(ByteBuf data, int sectionCount, int airStateId, boolean blockEntities)
+            throws JavaProtocolException {
         if (sectionCount < 0 || sectionCount > MAX_SECTIONS) {
             throw new JavaProtocolException("Bedrock chunk declares " + sectionCount + " sections");
         }
@@ -111,7 +125,38 @@ final class BedrockChunkReader {
             }
             sections[index] = javaStates;
         }
-        return new Column(sections, lowest, unmapped[0]);
+        return new Column(sections, lowest, unmapped[0],
+                blockEntities ? readBlockEntities(data) : List.of());
+    }
+
+    /**
+     * Reads the NBT compounds that follow the section data.
+     *
+     * <p>There is no count: the compounds run to the end of the payload. A malformed one stops the
+     * reading and keeps what came before it, because a block entity that cannot be read costs one
+     * invisible block, while failing the whole payload costs the column.
+     *
+     * <p>These are in Bedrock's <em>network</em> NBT - little-endian, but with VarInt string lengths
+     * and zig-zag VarInt numbers - and not the plain little-endian form the same edition uses on
+     * disk. The two differ by a byte at a time rather than obviously, so reading one as the other
+     * consumes most of a compound before it fails, and the wreckage looks like a corrupt payload
+     * rather than the wrong reader.
+     */
+    private static List<NbtMap> readBlockEntities(ByteBuf data) {
+        if (!data.isReadable()) {
+            return List.of();
+        }
+        List<NbtMap> tags = new ArrayList<>();
+        try (NBTInputStream reader = NbtUtils.createNetworkReader(new ByteBufInputStream(data))) {
+            while (data.isReadable() && tags.size() < MAX_BLOCK_ENTITIES) {
+                if (reader.readTag() instanceof NbtMap tag) {
+                    tags.add(tag);
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            return List.copyOf(tags);
+        }
+        return List.copyOf(tags);
     }
 
     /**

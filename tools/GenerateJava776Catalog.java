@@ -170,6 +170,18 @@ public final class GenerateJava776Catalog {
             text.append("block ").append(block).append(' ').append(id).append('\n');
         }
 
+        // The numeric type of every block entity. A chest, a sign or a shulker box is drawn by a
+        // renderer keyed on this id, not by the block model, so a column that names none of them
+        // renders those blocks as nothing at all. The ids are the client's own built-in ones.
+        Map<String, Integer> blockEntityTypes = registryIds.get("minecraft:block_entity_type");
+        if (blockEntityTypes == null || blockEntityTypes.isEmpty()) {
+            throw new IllegalStateException("the registry report carries no block entity types");
+        }
+        for (Map.Entry<String, Integer> type : new TreeMap<>(blockEntityTypes).entrySet()) {
+            text.append("blockentity ").append(type.getKey()).append(' ').append(type.getValue())
+                    .append('\n');
+        }
+
         // Two facts about block states that a translated world cannot be built without, and that no
         // packet carries. Bedrock leaves out the properties these describe and its client works them
         // out locally, so a proxy has to do the same and needs to know where they live in a state id.

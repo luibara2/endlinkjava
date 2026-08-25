@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-protocol-vectors",
   "artifact_path": "java-protocol-latest/src/test/java/org/endstone/endlinkjava/protocol/latest/Protocol776TestMain.java",
-  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, join game, chunk data and light, and NBT disconnects.",
+  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, join game, chunk data and light including its block entity entries, and NBT disconnects.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -62,8 +62,8 @@
     "reproducible": false
   },
   "output": {
-    "sha256": "a3faec2ad0ac6c98306c640f7195c45d722f89f00bb938fb34ba42b2207cb762",
-    "size_bytes": 45511
+    "sha256": "c39e11e016c2336b4ab92441d2736a3863ec78d7d2ddf6184a1ae9a69b4ffac1",
+    "size_bytes": 47830
   },
   "review": {
     "status": "approved",

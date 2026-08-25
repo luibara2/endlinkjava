@@ -7,6 +7,9 @@ package org.endstone.endlinkjava.plugin;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import org.cloudburstmc.nbt.NBTOutputStream;
+import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtUtils;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
@@ -51,6 +54,7 @@ import org.endstone.endlinkjava.transport.JavaPacketStream;
 import org.endstone.endlinkjava.transport.JavaPacketWriter;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -59,6 +63,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
@@ -124,6 +129,8 @@ public final class PluginTestMain {
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         test("stair corners are resolved from neighbours", this::stairCorners);
         test("the liquid layer waterlogs the block layer", this::bedrockLiquidLayer);
+        test("a sub-chunk reply carries the block entities that follow its section",
+                this::bedrockBlockEntities);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -869,7 +876,7 @@ public final class PluginTestMain {
             BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
                     Java776Facts.load().blockStates(),
                     Java776Facts.load().requireBlockStateId("minecraft:water"));
-            BedrockChunkReader.Column column = reader.read(data, 1, 0);
+            BedrockChunkReader.Column column = reader.read(data, 1, 0, false);
             equal(1, column.sections().length, "one section decoded");
             int[] states = column.sections()[0];
             check(states != null, "the section carries block states");
@@ -917,7 +924,7 @@ public final class PluginTestMain {
             BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
                     Java776Facts.load().blockStates(),
                     Java776Facts.load().requireBlockStateId("minecraft:water"));
-            BedrockChunkReader.Column column = reader.read(data, 1, 0);
+            BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
             equal(1, column.sections().length, "one section decoded");
             equal(-3, column.lowestIndex(), "the section reports the Y index it was sent with");
             check(column.sections()[0] != null, "the section carries block states");
@@ -958,9 +965,35 @@ public final class PluginTestMain {
         check(joined.contains("_Player"), "the translation argument survives");
         check(!joined.contains("rawtext"), "no JSON source reaches the client");
 
+        // The backend writes the colour in front of the key, inside the key field itself. Read
+        // whole, that is a key nothing resolves, and the player is shown the key.
+        String coloured = nbtTextOf(BedrockChatText.convert(
+                "{\"rawtext\":[{\"translate\":\"§e%multiplayer.player.joined\","
+                        + "\"with\":{\"rawtext\":[{\"text\":\"_Player\"}]}}]}", ""));
+        check(coloured.contains("multiplayer.player.joined"), "the key survives its own colour");
+        check(!coloured.contains("%"), "the percent sign does not reach the client");
+        check(!coloured.contains("§"), "the colour became style rather than characters");
+
         // Anything unparseable is still shown rather than swallowed.
         equal("{\"rawtext\":", nbtTextOf(BedrockChatText.convert("{\"rawtext\":", "")),
                 "a truncated document falls back to its own text");
+
+        // A message the backend marks for translation is a key inside a styled string, not a
+        // sentence. Left alone it reaches the player as "%multiplayer.player.joined".
+        String announced = nbtTextOf(BedrockChatText.convert(
+                "\u00a7e%multiplayer.player.joined", "", java.util.List.of("_Player")));
+        check(announced.contains("multiplayer.player.joined"), "the key becomes a translation");
+        check(!announced.contains("%"), "the percent sign does not reach the client");
+        check(announced.contains("_Player"), "the packet's own argument is carried with it");
+
+        // The same string, not marked for translation, is text and stays text: an ordinary chat
+        // line may hold a percent sign and must not have the word after it read as a key.
+        equal("50% of.the time", nbtTextOf(BedrockChatText.convert("50% of.the time", "")),
+                "a percent sign in ordinary chat is a percent sign");
+        // A percentage inside a localised sentence is not a key either, because a key is dotted.
+        check(nbtTextOf(BedrockChatText.convert("100% done", "", java.util.List.of()))
+                        .contains("100% done"),
+                "an undotted percent word is left as it was written");
     }
 
     /** The visible text of a component, via the wire form the client actually receives. */
@@ -1066,6 +1099,94 @@ public final class PluginTestMain {
         equal(wet, blocks[0], "a waterloggable block becomes its waterlogged self");
         equal(water, blocks[1], "open water in the liquid layer becomes water");
         equal(solid, blocks[2], "a block that cannot hold water keeps its own state");
+    }
+
+    /**
+     * A chest, an ender chest or a sign has an empty block model on both editions: what draws it is a
+     * renderer that only runs where a block entity exists. Bedrock puts those compounds after the
+     * section data of a sub-chunk reply as little-endian NBT, and a reader that stops at the section
+     * leaves the Java client a block that is solid, in the way, and invisible.
+     */
+    private void bedrockBlockEntities() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        int entry = -1;
+        for (int index = 0; index < mapping.size() && entry < 0; index++) {
+            if (mapping.javaStateForPaletteIndex(index) != BedrockBlockMapping.UNMAPPED) {
+                entry = index;
+            }
+        }
+        check(entry >= 0, "a resolvable palette entry exists");
+
+        ByteBuf data = Unpooled.buffer();
+        try {
+            data.writeByte(9);      // sub-chunk version carrying its own Y index
+            data.writeByte(1);      // one storage
+            data.writeByte(0);      // section Y index
+            data.writeByte((1 << 1) | 1);   // one bit per block, runtime ids
+            for (int word = 0; word < (4096 + 31) / 32; word++) {
+                data.writeIntLE(0);
+            }
+            writeBedrockVarInt(data, 1);
+            writeBedrockVarInt(data, entry);
+
+            // Two block entities, exactly as a backend writes them: Bedrock network NBT, with an
+            // absolute position of their own. The sign's four lines are one newline-separated
+            // string. Network NBT is not the plain little-endian form: its string lengths and
+            // numbers are VarInts, and reading one as the other gets most of the way through a
+            // compound before it fails.
+            ByteArrayOutputStream tags = new ByteArrayOutputStream();
+            try (NBTOutputStream writer = NbtUtils.createNetworkWriter(tags)) {
+                writer.writeTag(NbtMap.builder()
+                        .putString("id", "EnderChest")
+                        .putInt("x", 0x21)
+                        .putInt("y", 70)
+                        .putInt("z", 0x35)
+                        .build());
+                writer.writeTag(NbtMap.builder()
+                        .putString("id", "Sign")
+                        .putInt("x", 1)
+                        .putInt("y", 71)
+                        .putInt("z", 2)
+                        .putCompound("FrontText", NbtMap.builder()
+                                .putString("Text", "first\nsecond")
+                                .build())
+                        .build());
+            }
+            data.writeBytes(tags.toByteArray());
+
+            Java776Facts facts = Java776Facts.load();
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
+                    facts.blockStates(), facts.requireBlockStateId("minecraft:water"));
+            BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
+            equal(2, column.blockEntities().size(), "both block entities were read");
+
+            BedrockBlockEntities translator = new BedrockBlockEntities(facts);
+            Java776Chunk.BlockEntity chest = translator.translate(column.blockEntities().get(0))
+                    .orElseThrow(() -> new AssertionError("an ender chest has a Java counterpart"));
+            equal(facts.blockEntityTypeId("minecraft:ender_chest").getAsInt(), chest.typeId(),
+                    "the ender chest keeps its own renderer type");
+            equal(1, chest.x(), "the position is folded into its own column");
+            equal(5, chest.z(), "the position is folded into its own column");
+            equal(70, chest.y(), "the absolute height is kept");
+            equal(1, chest.nbt().length, "a chest needs no data beyond its own existence");
+
+            Java776Chunk.BlockEntity sign = translator.translate(column.blockEntities().get(1))
+                    .orElseThrow(() -> new AssertionError("a sign has a Java counterpart"));
+            equal(facts.blockEntityTypeId("minecraft:sign").getAsInt(), sign.typeId(),
+                    "the sign keeps its own renderer type");
+            String written = new String(sign.nbt(), StandardCharsets.ISO_8859_1);
+            check(written.contains("front_text") && written.contains("back_text"),
+                    "both faces are written, so an unwritten back does not fall back to the front");
+            check(written.contains("first") && written.contains("second"),
+                    "the newline-separated Bedrock lines become separate Java lines");
+
+            // A Bedrock block entity Java draws from the block model instead - a bed - is left out
+            // rather than given a type the client cannot resolve.
+            check(translator.translate(NbtMap.builder().putString("id", "Bed").build()).isEmpty(),
+                    "a block entity Java does not have is left to its block model");
+        } finally {
+            data.release();
+        }
     }
 
     private static void writeBedrockVarInt(ByteBuf buffer, int value) {
