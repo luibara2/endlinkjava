@@ -40,6 +40,9 @@ import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
 import org.endstone.endlinkjava.auth.ProfileProperty;
 import org.endstone.endlinkjava.auth.SessionVerificationRequest;
 import org.endstone.endlinkjava.auth.SessionVerifier;
+import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
+import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.transport.JavaCompression;
 import org.endstone.endlinkjava.transport.JavaFrameDecoder;
@@ -119,6 +122,7 @@ public final class PluginTestMain {
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
+        test("stair corners are resolved from neighbours", this::stairCorners);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -958,6 +962,66 @@ public final class PluginTestMain {
     private static String nbtTextOf(org.endstone.endlinkjava.protocol.latest.Java776Text text)
             throws Exception {
         return readNbtText(text.toNbt());
+    }
+
+    /**
+     * Bedrock stairs carry a direction and an upside-down flag and nothing else; its client decides
+     * corners from the stairs around it, and a Java client does not. Left unresolved, every corner
+     * in a translated world renders square, which reads as a stair facing the wrong way.
+     */
+    private void stairCorners() throws Exception {
+        Java776BlockStates states = Java776Facts.load().blockStates();
+        int air = Java776Facts.load().requireBlockStateId("minecraft:air");
+
+        // A stair facing north, and one facing west in front of it. Java turns the first outward.
+        int north = straightStair(states, Java776BlockStates.FACING_NORTH);
+        int west = straightStair(states, Java776BlockStates.FACING_WEST);
+        check(states.isStairs(north) && states.isStairs(west), "both are stairs");
+        equal(Java776BlockStates.FACING_NORTH, states.stairFacing(north), "facing survives the lookup");
+
+        int[][] sections = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(sections[0], air);
+        // North is -Z, so the block a north-facing stair looks at is one step lower in Z.
+        put(sections, 8, 0, 8, north);
+        put(sections, 8, 0, 7, west);
+        StairShapes.resolve(sections, states);
+
+        int resolved = at(sections, 8, 0, 8);
+        check(resolved != north, "the stair is no longer straight");
+        equal(states.stairFacing(north), states.stairFacing(resolved), "its facing is untouched");
+        equal(north, states.withStairShape(resolved, Java776BlockStates.SHAPE_STRAIGHT),
+                "only the shape changed");
+
+        // A stair with nothing around it stays straight, and so does one at the column's edge whose
+        // neighbour lives in the next chunk.
+        int[][] lonely = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(lonely[0], air);
+        put(lonely, 8, 0, 8, north);
+        put(lonely, 0, 0, 0, north);
+        StairShapes.resolve(lonely, states);
+        equal(north, at(lonely, 8, 0, 8), "an isolated stair stays straight");
+        equal(north, at(lonely, 0, 0, 0), "a stair at the edge of the column stays straight");
+    }
+
+    /** Any block's straight, bottom-half stair state for {@code facing}. */
+    private static int straightStair(Java776BlockStates states, int facing) {
+        for (int candidate = 0; candidate < 40_000; candidate++) {
+            if (states.isStairs(candidate)
+                    && states.stairFacing(candidate) == facing
+                    && !states.stairIsTop(candidate)
+                    && states.withStairShape(candidate, Java776BlockStates.SHAPE_STRAIGHT) == candidate) {
+                return candidate;
+            }
+        }
+        throw new AssertionError("the catalog carries no stair states");
+    }
+
+    private static void put(int[][] sections, int x, int y, int z, int stateId) {
+        sections[y >> 4][((y & 15) << 8) | (z << 4) | x] = stateId;
+    }
+
+    private static int at(int[][] sections, int x, int y, int z) {
+        return sections[y >> 4][((y & 15) << 8) | (z << 4) | x];
     }
 
     private static void writeBedrockVarInt(ByteBuf buffer, int value) {

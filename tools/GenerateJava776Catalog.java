@@ -170,6 +170,29 @@ public final class GenerateJava776Catalog {
             text.append("block ").append(block).append(' ').append(id).append('\n');
         }
 
+        // Two facts about block states that a translated world cannot be built without, and that no
+        // packet carries. Bedrock leaves out the properties these describe and its client works them
+        // out locally, so a proxy has to do the same and needs to know where they live in a state id.
+        List<BlockShape> shapes = readBlockShapes(blocksReport);
+        for (BlockShape shape : shapes) {
+            if (shape.stairs()) {
+                text.append("stairs ").append(shape.minimumState())
+                        .append(' ').append(shape.stride("facing"))
+                        .append(' ').append(shape.stride("half"))
+                        .append(' ').append(shape.stride("shape"))
+                        .append('\n');
+            }
+        }
+        for (BlockShape shape : shapes) {
+            int stride = shape.stride("waterlogged");
+            if (stride > 0) {
+                text.append("waterloggable ").append(shape.minimumState())
+                        .append(' ').append(shape.stateCount())
+                        .append(' ').append(stride)
+                        .append('\n');
+            }
+        }
+
         Files.createDirectories(output.getParent());
         try (BufferedWriter writer = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
             writer.write(text.toString());
@@ -178,6 +201,132 @@ public final class GenerateJava776Catalog {
         System.out.println("wrote " + output);
         System.out.println("size   " + written.length);
         System.out.println("sha256 " + sha256(written));
+    }
+
+    /**
+     * Where each property of one block lives inside that block's run of state ids.
+     *
+     * <p>Java numbers a block's states contiguously, ordered by its properties sorted by name with
+     * each property's values in declaration order, so a property's position is a stride: the
+     * distance between two ids that differ in it and nothing else. That makes reading a property out
+     * of a state id, or building the id that differs in one property, plain arithmetic.
+     */
+    private record BlockShape(
+            String name,
+            int minimumState,
+            int stateCount,
+            Map<String, Integer> strides,
+            Map<String, List<String>> values
+    ) {
+        /** The distance between two ids differing only in {@code property}, or 0 if it has none. */
+        int stride(String property) {
+            return strides.getOrDefault(property, 0);
+        }
+
+        /** Whether this is a stair block, by the exact property set every stair block has. */
+        boolean stairs() {
+            List<String> shape = values.get("shape");
+            return shape != null
+                    && strides.containsKey("facing")
+                    && strides.containsKey("half")
+                    && shape.equals(List.of(
+                            "straight", "inner_left", "inner_right", "outer_left", "outer_right"));
+        }
+    }
+
+    /** Every block in the report whose states carry a property this project has to resolve itself. */
+    private static List<BlockShape> readBlockShapes(Path blocksReport) throws IOException {
+        String json = Files.readString(blocksReport, StandardCharsets.UTF_8);
+        List<BlockShape> shapes = new ArrayList<>();
+        int cursor = 0;
+        while (true) {
+            int keyStart = json.indexOf("\n  \"minecraft:", cursor);
+            if (keyStart < 0) {
+                break;
+            }
+            int nameStart = json.indexOf('"', keyStart);
+            int nameEnd = json.indexOf('"', nameStart + 1);
+            String name = json.substring(nameStart + 1, nameEnd);
+            int objectStart = json.indexOf('{', nameEnd);
+            int objectEnd = matching(json, objectStart, '{', '}');
+            String body = json.substring(objectStart, objectEnd + 1);
+            cursor = objectEnd;
+
+            int arrayStart = body.indexOf('[', body.indexOf("\"states\""));
+            int arrayEnd = matching(body, arrayStart, '[', ']');
+            String states = body.substring(arrayStart + 1, arrayEnd);
+
+            Map<Integer, Map<String, String>> byId = new TreeMap<>();
+            int stateCursor = 0;
+            while (true) {
+                int stateStart = states.indexOf('{', stateCursor);
+                if (stateStart < 0) {
+                    break;
+                }
+                int stateEnd = matching(states, stateStart, '{', '}');
+                String state = states.substring(stateStart, stateEnd + 1);
+                byId.put(readIntField(state, "\"id\""), readStateProperties(state));
+                stateCursor = stateEnd + 1;
+            }
+            if (byId.isEmpty()) {
+                continue;
+            }
+            int minimum = byId.keySet().iterator().next();
+            Map<String, String> base = byId.get(minimum);
+            if (base.isEmpty()) {
+                continue;
+            }
+
+            Map<String, Integer> strides = new LinkedHashMap<>();
+            Map<String, List<String>> values = new LinkedHashMap<>();
+            for (String property : base.keySet()) {
+                List<String> seen = new ArrayList<>();
+                int stride = 0;
+                for (Map.Entry<Integer, Map<String, String>> entry : byId.entrySet()) {
+                    String value = entry.getValue().get(property);
+                    if (!seen.contains(value)) {
+                        seen.add(value);
+                    }
+                    if (stride == 0 && !value.equals(base.get(property))) {
+                        stride = entry.getKey() - minimum;
+                    }
+                }
+                if (stride > 0) {
+                    strides.put(property, stride);
+                    values.put(property, seen);
+                }
+            }
+            if (strides.containsKey("waterlogged") || strides.containsKey("shape")) {
+                shapes.add(new BlockShape(name, minimum, byId.size(), strides, values));
+            }
+        }
+        shapes.sort((left, right) -> Integer.compare(left.minimumState(), right.minimumState()));
+        return shapes;
+    }
+
+    /** The {@code properties} object of one state in the block report. */
+    private static Map<String, String> readStateProperties(String state) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        int at = state.indexOf("\"properties\"");
+        if (at < 0) {
+            return properties;
+        }
+        int objectStart = state.indexOf('{', at);
+        int objectEnd = matching(state, objectStart, '{', '}');
+        String body = state.substring(objectStart + 1, objectEnd);
+        int cursor = 0;
+        while (true) {
+            int keyStart = body.indexOf('"', cursor);
+            if (keyStart < 0) {
+                break;
+            }
+            int keyEnd = body.indexOf('"', keyStart + 1);
+            int valueStart = body.indexOf('"', body.indexOf(':', keyEnd));
+            int valueEnd = body.indexOf('"', valueStart + 1);
+            properties.put(body.substring(keyStart + 1, keyEnd), body.substring(valueStart + 1, valueEnd));
+            cursor = valueEnd + 1;
+        }
+        return properties;
     }
 
     private static Map<String, List<String>> readRegistries(Path serverJar) throws IOException {

@@ -46,17 +46,39 @@ public final class Java776Facts {
     private final int protocolVersion;
     private final Java776ConfigurationCatalog catalog;
     private final Map<String, Integer> blockStateIds;
+    private final Java776BlockStates blockStates;
 
     private Java776Facts(
             String minecraftVersion,
             int protocolVersion,
             Java776ConfigurationCatalog catalog,
-            Map<String, Integer> blockStateIds
+            Map<String, Integer> blockStateIds,
+            Java776BlockStates blockStates
     ) {
         this.minecraftVersion = minecraftVersion;
         this.protocolVersion = protocolVersion;
         this.catalog = catalog;
         this.blockStateIds = Map.copyOf(blockStateIds);
+        this.blockStates = blockStates;
+    }
+
+    /** Where the properties Bedrock leaves out live inside a Java state id. */
+    public Java776BlockStates blockStates() {
+        return blockStates;
+    }
+
+    /** {@code count} non-negative integers from one whitespace-separated fact. */
+    private static int[] parseFields(String value, int count, int lineNumber)
+            throws JavaProtocolException {
+        String[] fields = value.split(" ");
+        if (fields.length != count) {
+            throw new JavaProtocolException("malformed generated fact on line " + lineNumber);
+        }
+        int[] parsed = new int[count];
+        for (int index = 0; index < count; index++) {
+            parsed[index] = parseNonNegative(fields[index], lineNumber);
+        }
+        return parsed;
     }
 
     /** Loads and caches the generated facts, or fails if the resource is absent or inconsistent. */
@@ -106,6 +128,8 @@ public final class Java776Facts {
         int protocol = -1;
         Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
         Map<String, Integer> blocks = new LinkedHashMap<>();
+        List<int[]> stairs = new ArrayList<>();
+        List<int[]> waterloggable = new ArrayList<>();
         Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
         Map<String, List<RegistryTag>> tagGroups = new LinkedHashMap<>();
         String currentRegistry = null;
@@ -193,6 +217,8 @@ public final class Java776Facts {
                                     "generated facts declare block " + blockId + " twice");
                         }
                     }
+                    case "stairs" -> stairs.add(parseFields(value, 4, lineNumber));
+                    case "waterloggable" -> waterloggable.add(parseFields(value, 3, lineNumber));
                     default -> throw new JavaProtocolException(
                             "unknown generated fact '" + directive + "' on line " + lineNumber);
                 }
@@ -236,7 +262,8 @@ public final class Java776Facts {
             throw new JavaProtocolException("generated catalog carries " + data.size()
                     + " registries rather than every declared dynamic category");
         }
-        return new Java776Facts(version, protocol, catalog, blocks);
+        return new Java776Facts(version, protocol, catalog, blocks,
+                Java776BlockStates.of(stairs, waterloggable));
     }
 
     /** Parses {@code <tag-id> <numeric entry> ...}; a tag with no entry is legal and stays empty. */

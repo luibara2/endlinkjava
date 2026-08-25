@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-generated-catalog",
   "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
-  "description": "Minimized Java 26.2 / protocol 776 facts: the namespaced entry identifiers of the 27 dynamic registries the configuration state offers, every vanilla tag flattened to the numeric ids the wire form carries, and the default block-state ids of the fourteen blocks named by the terrain encoder.",
+  "description": "Minimized Java 26.2 / protocol 776 facts: the namespaced entry identifiers of the 27 dynamic registries the configuration state offers, every vanilla tag flattened to the numeric ids the wire form carries, and the default block-state ids of the fourteen blocks named by the terrain encoder, and, for the blocks whose states carry a property Bedrock leaves out, where that property lives inside the block's run of state ids.",
   "classification": "generated-facts",
   "distribution": "runtime",
   "contains_third_party_expression": false,
@@ -33,7 +33,7 @@
   "generation": {
     "method": "deterministic-generator",
     "tool": "tools/GenerateJava776Catalog.java",
-    "tool_revision": "generator:java-776-catalog-v1",
+    "tool_revision": "generator:java-776-catalog-v2",
     "command": "java tools/GenerateJava776Catalog.java --server-jar <server.jar> --blocks-report <generated/reports/blocks.json> --registries-report <generated/reports/registries.json> --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
     "environment": "JDK 21 single-file source launch; official server jar verified against its manifest SHA-1 before any value is read",
     "steps": [
@@ -45,13 +45,14 @@
       "Emit a line-oriented UTF-8 file with LF endings and no timestamp, path, or environment value.",
       "Resolve every vanilla tag to numeric ids: flatten tag references recursively, drop entries marked not required when absent, and reject a cycle or a missing required entry.",
       "Number dynamic registry entries by this generator's own emitted order and static registry entries by the client's built-in protocol ids, so both sides agree without transmitting either numbering.",
-      "Skip tags for registries a client is never sent, such as the worldgen and villager-trade datapack registries, whose entries have no numeric id."
+      "Skip tags for registries a client is never sent, such as the worldgen and villager-trade datapack registries, whose entries have no numeric id.",
+      "For every block whose states carry a waterlogged or stair-shape property, emit the block's first state id and the stride of that property, discarding block names, property names and every value domain. Java numbers a block's states contiguously by its sorted properties, so a stride is all that is needed to read the property out of a state id or to build the id that differs in it."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "ba47e1c4bc6de542d4cd490854bc9f5df86f886b1660ed9d0d5a2d9e70b850b5",
-    "size_bytes": 67789
+    "sha256": "8eb08c55706b5e83a7d09c07cc370cbd1d7836e2f688b955be8c19be1e972f34",
+    "size_bytes": 79588
   },
   "review": {
     "status": "approved",

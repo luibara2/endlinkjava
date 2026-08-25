@@ -399,6 +399,10 @@ final class JavaPlaySession {
     /** Encodes one assembled column and hands it to the Java client. */
     private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded) {
         try {
+            // Bedrock decides a stair's corner on its own client from the stairs around it, every
+            // time it draws. A Java client draws the state it is sent, so the same decision has to
+            // be made here or every corner in the world is squared off.
+            StairShapes.resolve(decoded, facts.blockStates());
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
                 int[] blocks = index < decoded.length ? decoded[index] : null;
