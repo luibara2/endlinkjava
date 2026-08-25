@@ -34,6 +34,7 @@ Project documentation:
 - [Java 26.2 / protocol 776 MVP specification](docs/protocol/JAVA_776_MVP_SPEC.md)
 - [mandatory provenance policy](docs/PROVENANCE_POLICY.md)
 - [release gates](docs/RELEASE_GATES.md)
+- [current development handoff](docs/HANDOFF_2026-08-25.md)
 - [source ledger and per-artifact manifests](provenance/README.md)
 
 No protocol combination is described as supported until every applicable release gate has passed.
