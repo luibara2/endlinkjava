@@ -1,0 +1,18 @@
+/.gradle/
+/.idea/
+/.vscode/
+/build/
+/dist/
+/run/
+/logs/
+*.iml
+*.log
+*.jfr
+
+# Authentication material and live configuration must never enter the repository.
+auth.json
+credentials.json
+config.properties
+*.token
+*.keystore
+*.jks

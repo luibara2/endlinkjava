@@ -1,0 +1,19 @@
+format_version = 1
+
+# Add an entry and complete its review before an external source, dependency, dataset, generator
+# input, or test vector influences implementation or is redistributed.
+
+[[source]]
+id = "endlink"
+description = "Host proxy and direct-frontend API target"
+url = "https://github.com/luibara2/endlink"
+revision = "unresolved-local-development-base"
+license = "Apache-2.0"
+license_url = "https://github.com/luibara2/endlink/blob/main/LICENSE"
+acquired = "2026-08-25"
+usage = ["compile-only API", "integration tests", "API implementation"]
+distribution = "not bundled in EndlinkJava; installed separately"
+transformation = "none"
+reviewer = "luibara2"
+status = "pending-revision-pin"
+notes = "Pin the exact Endlink commit after the current local worktree changes are committed."
