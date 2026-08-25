@@ -1102,7 +1102,25 @@ public final class PluginTestMain {
             JavaPacketReader reader = new JavaPacketReader(packet);
             int packetId = reader.readVarInt();
             if (packetId == 0x0d) {
-                equal(0, reader.readVarInt(), "catalog carries no tag group yet");
+                // Tags are mandatory in practice: without them a client cannot parse the dimension
+                // type, whose infiniburn field is a block tag.
+                int taggedRegistries = reader.readVarInt();
+                check(taggedRegistries > 0, "at least one tag group is offered");
+                boolean sawBlockTags = false;
+                for (int group = 0; group < taggedRegistries; group++) {
+                    String registryId = reader.readString(256);
+                    sawBlockTags |= registryId.equals("minecraft:block");
+                    int tagCount = reader.readVarInt();
+                    check(tagCount > 0, registryId + " carries at least one tag");
+                    for (int tag = 0; tag < tagCount; tag++) {
+                        reader.readString(256);
+                        int entries = reader.readVarInt();
+                        for (int entry = 0; entry < entries; entry++) {
+                            check(reader.readVarInt() >= 0, "tag entries are non-negative ids");
+                        }
+                    }
+                }
+                check(sawBlockTags, "block tags are offered");
                 reader.requireFullyRead();
                 break;
             }

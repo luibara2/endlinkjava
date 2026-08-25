@@ -20,6 +20,8 @@ import java.util.OptionalInt;
 
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTag;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTags;
 
 /**
  * The generated Java 26.2 / protocol 776 facts: the dynamic registry entry identifiers the
@@ -33,8 +35,10 @@ import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatal
 public final class Java776Facts {
     static final String RESOURCE = "java-776-catalog.txt";
 
-    private static final int MAX_LINES = 4_096;
-    private static final int MAX_LINE_CHARACTERS = 512;
+    // A single tag line carries every numeric entry of that tag, and the largest vanilla block tag
+    // runs to a few thousand characters.
+    private static final int MAX_LINES = 8_192;
+    private static final int MAX_LINE_CHARACTERS = 16_384;
 
     private static volatile Java776Facts cached;
 
@@ -77,7 +81,7 @@ public final class Java776Facts {
         return protocolVersion;
     }
 
-    /** The full registry catalog, with no tag group. */
+    /** The full registry catalog, including its tag groups. */
     public Java776ConfigurationCatalog catalog() {
         return catalog;
     }
@@ -102,7 +106,10 @@ public final class Java776Facts {
         int protocol = -1;
         Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
         Map<String, Integer> blocks = new LinkedHashMap<>();
+        Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
+        Map<String, List<RegistryTag>> tagGroups = new LinkedHashMap<>();
         String currentRegistry = null;
+        String currentTagRegistry = null;
 
         try (InputStream stream = Java776Facts.class.getResourceAsStream(RESOURCE)) {
             if (stream == null) {
@@ -152,6 +159,28 @@ public final class Java776Facts {
                         }
                         registries.get(currentRegistry).add(new RegistryEntryRef(value));
                     }
+                    case "tagregistry" -> {
+                        int at = value.lastIndexOf(' ');
+                        if (at <= 0) {
+                            throw new JavaProtocolException(
+                                    "malformed tag registry on line " + lineNumber);
+                        }
+                        currentTagRegistry = value.substring(0, at);
+                        if (tagRegistrySizes.putIfAbsent(
+                                currentTagRegistry,
+                                parseNonNegative(value.substring(at + 1), lineNumber)) != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts tag registry " + currentTagRegistry + " twice");
+                        }
+                        tagGroups.put(currentTagRegistry, new ArrayList<>());
+                    }
+                    case "tag" -> {
+                        if (currentTagRegistry == null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare a tag before any tag registry");
+                        }
+                        tagGroups.get(currentTagRegistry).add(parseTag(value, lineNumber));
+                    }
                     case "block" -> {
                         int at = value.lastIndexOf(' ');
                         if (at <= 0) {
@@ -189,9 +218,17 @@ public final class Java776Facts {
             }
             data.add(new RegistryData(registry.getKey(), registry.getValue()));
         }
+        List<RegistryTags> tags = new ArrayList<>(tagGroups.size());
+        for (Map.Entry<String, List<RegistryTag>> group : tagGroups.entrySet()) {
+            tags.add(new RegistryTags(
+                    group.getKey(),
+                    tagRegistrySizes.get(group.getKey()),
+                    group.getValue()));
+        }
+
         Java776ConfigurationCatalog catalog;
         try {
-            catalog = Java776ConfigurationCatalog.of(data, List.of());
+            catalog = Java776ConfigurationCatalog.of(data, tags);
         } catch (IllegalArgumentException exception) {
             throw new JavaProtocolException("generated registry catalog is invalid", exception);
         }
@@ -200,6 +237,24 @@ public final class Java776Facts {
                     + " registries rather than every declared dynamic category");
         }
         return new Java776Facts(version, protocol, catalog, blocks);
+    }
+
+    /** Parses {@code <tag-id> <numeric entry> ...}; a tag with no entry is legal and stays empty. */
+    private static RegistryTag parseTag(String value, int lineNumber) throws JavaProtocolException {
+        int at = value.indexOf(' ');
+        if (at == 0) {
+            throw new JavaProtocolException("malformed tag on line " + lineNumber);
+        }
+        if (at < 0) {
+            return new RegistryTag(value, new int[0]);
+        }
+        String tagId = value.substring(0, at);
+        String[] fields = value.substring(at + 1).split(" ");
+        int[] entries = new int[fields.length];
+        for (int index = 0; index < fields.length; index++) {
+            entries[index] = parseNonNegative(fields[index], lineNumber);
+        }
+        return new RegistryTag(tagId, entries);
     }
 
     private static void requireFirst(boolean unset, String directive, int lineNumber)

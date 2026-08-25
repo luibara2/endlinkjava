@@ -56,13 +56,14 @@
       "Add malformed, trailing-data, ordering, length, escaping, known-pack, and nameless-NBT cases without importing oracle output.",
       "Add byte-exact brand plugin message, Registry Data, Tags, and play-disconnect vectors, and catalog order, duplicate, and index-bound rejection cases.",
       "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors.",
-      "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test."
+      "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test.",
+      "Assert the generated tag groups exist and index the very registries the catalog offers, after a live client refused to load registries without them."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "69485db7fc7b8a024feb461d4d5aac55ee4d558e02af19bffcc6fa5646ccdad5",
-    "size_bytes": 42840
+    "sha256": "4fd61d932e4dca2f272876f6ec8f5b1eb68613a2c0b7534ec614b5513b7eeb20",
+    "size_bytes": 44412
   },
   "review": {
     "status": "approved",

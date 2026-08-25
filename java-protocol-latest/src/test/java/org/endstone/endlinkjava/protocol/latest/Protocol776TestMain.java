@@ -11,7 +11,9 @@ import org.endstone.endlinkjava.transport.JavaProtocolState;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.JoinGame;
@@ -563,7 +565,33 @@ public final class Protocol776TestMain {
         equal(776, facts.protocolVersion(), "generated facts protocol");
         check(facts.catalog().coversEveryCategory(), "generated catalog covers every dynamic registry");
         equal(27, facts.catalog().registries().size(), "generated registry count");
-        equal(List.of(), facts.catalog().tags(), "no tag group is generated yet");
+
+        // Tags are not optional: a client that receives none cannot parse dimension_type, whose
+        // infiniburn field is a block tag, nor any enchantment, whose exclusive_set is one too.
+        check(!facts.catalog().tags().isEmpty(), "tag groups are generated");
+        Map<String, RegistryTags> tagsByRegistry = new LinkedHashMap<>();
+        for (RegistryTags group : facts.catalog().tags()) {
+            tagsByRegistry.put(group.registryId(), group);
+        }
+        check(tagsByRegistry.containsKey("minecraft:block"), "block tags are offered");
+        check(tagsByRegistry.containsKey("minecraft:item"), "item tags are offered");
+        check(tagsByRegistry.containsKey("minecraft:enchantment"), "enchantment tags are offered");
+
+        RegistryTags blocks = tagsByRegistry.get("minecraft:block");
+        RegistryTag infiniburn = null;
+        for (RegistryTag tag : blocks.tags()) {
+            if (tag.tagId().equals("minecraft:infiniburn_overworld")) {
+                infiniburn = tag;
+            }
+        }
+        check(infiniburn != null, "the overworld dimension type's infiniburn tag is offered");
+        check(infiniburn.entries().length > 0, "infiniburn_overworld is not empty");
+
+        // A dynamic registry's tag indices must address the very entries this catalog sends.
+        RegistryTags enchantments = tagsByRegistry.get("minecraft:enchantment");
+        equal(facts.catalog().entryCount("minecraft:enchantment").orElseThrow(),
+                enchantments.registryEntryCount(),
+                "enchantment tags index the offered enchantment registry");
 
         // An entry id is its position in the Registry Data packet, so it must be stable and dense.
         int overworld = facts.catalog()

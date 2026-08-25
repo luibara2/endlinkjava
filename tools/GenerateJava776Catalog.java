@@ -15,6 +15,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -33,6 +34,7 @@ import java.util.zip.ZipFile;
  * java tools/GenerateJava776Catalog.java \
  *     --server-jar &lt;server.jar&gt; \
  *     --blocks-report &lt;generated/reports/blocks.json&gt; \
+ *     --registries-report &lt;generated/reports/registries.json&gt; \
  *     --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt
  * </pre>
  *
@@ -111,6 +113,7 @@ public final class GenerateJava776Catalog {
         Map<String, String> options = parseOptions(arguments);
         Path serverJar = Path.of(require(options, "--server-jar"));
         Path blocksReport = Path.of(require(options, "--blocks-report"));
+        Path registriesReport = Path.of(require(options, "--registries-report"));
         Path output = Path.of(require(options, "--output"));
 
         String actualSha1 = sha1(Files.readAllBytes(serverJar));
@@ -122,6 +125,20 @@ public final class GenerateJava776Catalog {
         Map<String, List<String>> registries = readRegistries(serverJar);
         Map<String, Integer> blocks = readDefaultBlockStates(blocksReport);
 
+        // Numeric ids the client will agree with: dynamic registries are numbered by the order this
+        // generator emits them, static ones by the client's own built-in protocol ids.
+        Map<String, Map<String, Integer>> registryIds = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> registry : registries.entrySet()) {
+            Map<String, Integer> ids = new LinkedHashMap<>();
+            List<String> entries = registry.getValue();
+            for (int index = 0; index < entries.size(); index++) {
+                ids.put(entries.get(index), index);
+            }
+            registryIds.put(registry.getKey(), ids);
+        }
+        registryIds.putAll(readStaticRegistryIds(registriesReport));
+        Map<String, List<Tag>> tags = readTags(serverJar, registryIds);
+
         StringBuilder text = new StringBuilder(16_384);
         text.append("# EndlinkJava Java protocol facts. Generated: do not edit by hand.\n");
         text.append("# Generator: tools/GenerateJava776Catalog.java\n");
@@ -132,6 +149,17 @@ public final class GenerateJava776Catalog {
             text.append("registry ").append(registry.getKey()).append('\n');
             for (String entry : registry.getValue()) {
                 text.append("entry ").append(entry).append('\n');
+            }
+        }
+        for (Map.Entry<String, List<Tag>> group : tags.entrySet()) {
+            Map<String, Integer> ids = registryIds.get(group.getKey());
+            text.append("tagregistry ").append(group.getKey()).append(' ').append(ids.size()).append('\n');
+            for (Tag tag : group.getValue()) {
+                text.append("tag ").append(tag.id());
+                for (int entry : tag.entries()) {
+                    text.append(' ').append(entry);
+                }
+                text.append('\n');
             }
         }
         for (String block : REQUIRED_BLOCKS) {
@@ -204,6 +232,222 @@ public final class GenerateJava776Catalog {
             registries.put(registry.getKey(), List.copyOf(entries));
         }
         return Collections.unmodifiableMap(registries);
+    }
+
+    /** One resolved tag: an identifier and the numeric registry indices it finally contains. */
+    private record Tag(String id, List<Integer> entries) {
+    }
+
+    /**
+     * Reads the built-in numeric id of every entry of every static registry from the registry report.
+     * These are the client's own built-in ids and are never transmitted, so both sides already agree.
+     */
+    private static Map<String, Map<String, Integer>> readStaticRegistryIds(Path registriesReport)
+            throws IOException {
+        String json = Files.readString(registriesReport, StandardCharsets.UTF_8);
+        Map<String, Map<String, Integer>> registries = new LinkedHashMap<>();
+        int cursor = json.indexOf('{');
+        int end = matchingBrace(json, cursor);
+        int position = cursor + 1;
+        while (position < end) {
+            int keyStart = json.indexOf('"', position);
+            if (keyStart < 0 || keyStart > end) {
+                break;
+            }
+            int keyEnd = json.indexOf('"', keyStart + 1);
+            String registryId = json.substring(keyStart + 1, keyEnd);
+            int valueStart = json.indexOf('{', keyEnd);
+            int valueEnd = matchingBrace(json, valueStart);
+            String body = json.substring(valueStart, valueEnd + 1);
+
+            Map<String, Integer> ids = new LinkedHashMap<>();
+            int entriesAt = body.indexOf("\"entries\"");
+            if (entriesAt >= 0) {
+                int entriesStart = body.indexOf('{', entriesAt);
+                int entriesEnd = matchingBrace(body, entriesStart);
+                int entryCursor = entriesStart + 1;
+                while (entryCursor < entriesEnd) {
+                    int nameStart = body.indexOf('"', entryCursor);
+                    if (nameStart < 0 || nameStart > entriesEnd) {
+                        break;
+                    }
+                    int nameEnd = body.indexOf('"', nameStart + 1);
+                    String name = body.substring(nameStart + 1, nameEnd);
+                    int objectStart = body.indexOf('{', nameEnd);
+                    int objectEnd = matchingBrace(body, objectStart);
+                    ids.put(name, readIntField(body.substring(objectStart, objectEnd + 1), "\"protocol_id\""));
+                    entryCursor = objectEnd + 1;
+                }
+            }
+            registries.put(registryId, ids);
+            position = valueEnd + 1;
+        }
+        return registries;
+    }
+
+    /**
+     * Reads every vanilla tag whose registry the client will know about, and flattens it to numeric
+     * ids. Tag references are resolved recursively and entries marked not required are dropped when
+     * absent, because the wire form carries plain numbers and nothing else ({@code CONFIG-019}).
+     *
+     * <p>Tags for registries that are never synchronized to a client - the worldgen and villager-trade
+     * datapack registries - are skipped: their entries have no numeric id to send.
+     */
+    private static Map<String, List<Tag>> readTags(
+            Path serverJar,
+            Map<String, Map<String, Integer>> registryIds
+    ) throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        try (ZipFile outer = new ZipFile(serverJar.toFile())) {
+            String nested = null;
+            var outerEntries = outer.entries();
+            while (outerEntries.hasMoreElements()) {
+                String name = outerEntries.nextElement().getName();
+                if (name.startsWith("META-INF/versions/") && name.endsWith(".jar")) {
+                    nested = name;
+                }
+            }
+            if (nested == null) {
+                throw new IllegalStateException("bundler contains no version jar");
+            }
+            try (var stream = new java.util.zip.ZipInputStream(outer.getInputStream(outer.getEntry(nested)))) {
+                ZipEntry entry;
+                while ((entry = stream.getNextEntry()) != null) {
+                    String name = entry.getName();
+                    if (entry.isDirectory()
+                            || !name.startsWith("data/minecraft/tags/")
+                            || !name.endsWith(".json")) {
+                        continue;
+                    }
+                    files.put(name, stream.readAllBytes());
+                }
+            }
+        }
+
+        // Longest-prefix match separates the registry path from a tag name that also has slashes:
+        // tags/block/mineable/pickaxe is registry "block", tag "mineable/pickaxe".
+        Map<String, Map<String, String>> sources = new TreeMap<>();
+        for (Map.Entry<String, byte[]> file : files.entrySet()) {
+            String relative = file.getKey().substring("data/minecraft/tags/".length(),
+                    file.getKey().length() - ".json".length());
+            String registryId = null;
+            int matchedLength = -1;
+            for (String candidate : registryIds.keySet()) {
+                String path = candidate.substring("minecraft:".length());
+                if ((relative.equals(path) || relative.startsWith(path + "/"))
+                        && path.length() > matchedLength) {
+                    registryId = candidate;
+                    matchedLength = path.length();
+                }
+            }
+            if (registryId == null) {
+                continue;
+            }
+            String tagName = "minecraft:" + relative.substring(matchedLength + 1);
+            sources.computeIfAbsent(registryId, ignored -> new TreeMap<>())
+                    .put(tagName, new String(file.getValue(), StandardCharsets.UTF_8));
+        }
+
+        Map<String, List<Tag>> tags = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, String>> registry : sources.entrySet()) {
+            Map<String, Integer> ids = registryIds.get(registry.getKey());
+            if (ids.isEmpty()) {
+                continue;
+            }
+            List<Tag> resolved = new ArrayList<>(registry.getValue().size());
+            for (String tagName : registry.getValue().keySet()) {
+                TreeSet<Integer> entries = new TreeSet<>();
+                resolveTag(registry.getKey(), tagName, registry.getValue(), ids, entries, new ArrayList<>());
+                resolved.add(new Tag(tagName, List.copyOf(entries)));
+            }
+            tags.put(registry.getKey(), List.copyOf(resolved));
+        }
+        return tags;
+    }
+
+    private static void resolveTag(
+            String registryId,
+            String tagName,
+            Map<String, String> sources,
+            Map<String, Integer> ids,
+            TreeSet<Integer> entries,
+            List<String> visiting
+    ) {
+        if (visiting.contains(tagName)) {
+            throw new IllegalStateException("tag cycle through " + registryId + " " + tagName);
+        }
+        String json = sources.get(tagName);
+        if (json == null) {
+            throw new IllegalStateException("tag " + tagName + " is missing from " + registryId);
+        }
+        visiting.add(tagName);
+        for (String value : readTagValues(json)) {
+            boolean required = !value.startsWith("?");
+            String reference = required ? value : value.substring(1);
+            if (reference.startsWith("#")) {
+                String nested = reference.substring(1);
+                if (!sources.containsKey(nested)) {
+                    if (required) {
+                        throw new IllegalStateException(
+                                "tag " + tagName + " references missing tag " + nested);
+                    }
+                    continue;
+                }
+                resolveTag(registryId, nested, sources, ids, entries, visiting);
+                continue;
+            }
+            Integer id = ids.get(reference);
+            if (id == null) {
+                if (required) {
+                    throw new IllegalStateException(
+                            "tag " + tagName + " references unknown entry " + reference);
+                }
+                continue;
+            }
+            entries.add(id);
+        }
+        visiting.remove(visiting.size() - 1);
+    }
+
+    /**
+     * Extracts a tag file's {@code values}. A value is either a plain identifier or an object with an
+     * {@code id} and an optional {@code required} flag; a non-required value is returned with a
+     * {@code ?} marker so the caller can drop it when it cannot be resolved.
+     */
+    private static List<String> readTagValues(String json) {
+        int valuesAt = json.indexOf("\"values\"");
+        if (valuesAt < 0) {
+            return List.of();
+        }
+        int arrayStart = json.indexOf('[', valuesAt);
+        int arrayEnd = matchingBracket(json, arrayStart);
+        String body = json.substring(arrayStart + 1, arrayEnd);
+        List<String> values = new ArrayList<>();
+        int cursor = 0;
+        while (cursor < body.length()) {
+            int objectStart = body.indexOf('{', cursor);
+            int stringStart = body.indexOf('"', cursor);
+            if (stringStart < 0 && objectStart < 0) {
+                break;
+            }
+            if (objectStart >= 0 && (stringStart < 0 || objectStart < stringStart)) {
+                int objectEnd = matchingBrace(body, objectStart);
+                String object = body.substring(objectStart, objectEnd + 1);
+                int idAt = object.indexOf("\"id\"");
+                int idStart = object.indexOf('"', object.indexOf(':', idAt) + 1);
+                int idEnd = object.indexOf('"', idStart + 1);
+                String id = object.substring(idStart + 1, idEnd);
+                boolean required = !object.contains("\"required\": false")
+                        && !object.contains("\"required\":false");
+                values.add(required ? id : "?" + id);
+                cursor = objectEnd + 1;
+                continue;
+            }
+            int stringEnd = body.indexOf('"', stringStart + 1);
+            values.add(body.substring(stringStart + 1, stringEnd));
+            cursor = stringEnd + 1;
+        }
+        return values;
     }
 
     /**
