@@ -55,13 +55,14 @@
       "Derive expected bytes independently and use the pinned permissive implementation only as an external factual cross-check.",
       "Add malformed, trailing-data, ordering, length, escaping, known-pack, and nameless-NBT cases without importing oracle output.",
       "Add byte-exact brand plugin message, Registry Data, Tags, and play-disconnect vectors, and catalog order, duplicate, and index-bound rejection cases.",
-      "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors."
+      "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors.",
+      "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "98ba70625e0b918e4ac4b550adc174b9b0120fb394cd558b531de4aefa0541d6",
-    "size_bytes": 39405
+    "sha256": "69485db7fc7b8a024feb461d4d5aac55ee4d558e02af19bffcc6fa5646ccdad5",
+    "size_bytes": 42840
   },
   "review": {
     "status": "approved",

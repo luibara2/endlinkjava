@@ -33,9 +33,11 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginAcknowledged
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginStart;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.PingRequest;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.PluginMessage;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.SelectedKnownPacks;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.StatusRequest;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnhandledPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ServerboundDecoder;
 import org.endstone.endlinkjava.transport.JavaCompression;
 import org.endstone.endlinkjava.transport.JavaConnectionPhase;
@@ -106,6 +108,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final AtomicBoolean encryptionEstablished = new AtomicBoolean();
     private final AtomicReference<JavaLoginChallenge> challenge = new AtomicReference<>();
     private final AtomicReference<Thread> runnerThread = new AtomicReference<>();
+    private final java.util.Set<String> unhandledLogged =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile JavaPacketStream packets;
     private volatile JavaPlaySession playSession;
@@ -176,7 +180,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             closeReason = authenticationMessage(exception.reason());
             tryDisconnect(closeReason);
         } catch (JavaProtocolException | EOFException exception) {
-            closeReason = "Invalid Java protocol sequence";
+            closeReason = protocolFaultMessage(exception);
             tryDisconnect(closeReason);
         } catch (IOException exception) {
             if (!closed.get()) {
@@ -300,6 +304,11 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                     throw new JavaProtocolException("Java client did not select the required core pack");
                 }
                 selectedPacks = true;
+            } else if (decoded.packet() instanceof PluginMessage message) {
+                // A vanilla client announces its own brand here, unprompted.
+                logUnhandled("configuration plugin message on " + message.channel());
+            } else if (decoded.packet() instanceof UnhandledPacket unhandled) {
+                logUnhandled("configuration packet 0x" + Integer.toHexString(unhandled.packetId()));
             } else {
                 throw new JavaProtocolException("Unexpected packet before frontend admission");
             }
@@ -319,9 +328,38 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
         sendFinishConfiguration();
         setStageDeadline(config.configurationTimeout());
-        requirePacket(FinishConfiguration.class, readDecoded(FRAME_BYTES), "finish configuration");
+        awaitFinishConfiguration();
         state.receivedFinishConfiguration();
         handlePlay(facts, authenticated, connection);
+    }
+
+    /**
+     * Waits for the client's Finish Configuration, tolerating the packets a vanilla client interleaves
+     * with it. Its own brand plugin message in particular can arrive after the known-pack response.
+     */
+    private void awaitFinishConfiguration() throws IOException {
+        for (int count = 0; count < MAX_CONFIGURATION_PACKETS; count++) {
+            DecodedServerbound decoded = readDecoded(FRAME_BYTES);
+            if (decoded.packet() instanceof FinishConfiguration) {
+                return;
+            }
+            if (decoded.packet() instanceof PluginMessage message) {
+                logUnhandled("configuration plugin message on " + message.channel());
+            } else if (decoded.packet() instanceof UnhandledPacket unhandled) {
+                logUnhandled("configuration packet 0x" + Integer.toHexString(unhandled.packetId()));
+            } else if (decoded.packet() instanceof ClientSettings) {
+                logUnhandled("repeated client settings during configuration");
+            } else {
+                throw new JavaProtocolException("Expected finish configuration packet");
+            }
+        }
+        throw new JavaProtocolException("Java client never finished configuration");
+    }
+
+    private void logUnhandled(String detail) {
+        if (unhandledLogged.add(detail)) {
+            safeLog("EndlinkJava ignored an untranslated " + detail);
+        }
     }
 
     private void handlePlay(
@@ -666,6 +704,21 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             throw new JavaProtocolException("Expected " + expected + " packet");
         }
         return type.cast(decoded.packet());
+    }
+
+    /**
+     * Always logs a protocol fault with its real cause, and tells an already-authenticated client what
+     * went wrong. Before authentication the message stays generic, so an unauthenticated peer cannot
+     * probe internal decoder state.
+     */
+    private String protocolFaultMessage(Exception exception) {
+        String detail = concise(exception);
+        safeLog("Java protocol fault in " + state.inbound() + "/" + state.outbound() + ": " + detail);
+        JavaConnectionPhase phase = state.outbound();
+        if (phase == JavaConnectionPhase.CONFIGURATION || phase == JavaConnectionPhase.PLAY) {
+            return "Invalid Java protocol sequence: " + detail;
+        }
+        return "Invalid Java protocol sequence";
     }
 
     private static String authenticationMessage(AuthenticationException.Reason reason) {

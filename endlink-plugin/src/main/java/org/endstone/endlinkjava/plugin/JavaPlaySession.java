@@ -20,6 +20,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatAcknowledgment;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatMessage;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatSessionUpdate;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChunkBatchReceived;
@@ -30,6 +31,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.KeepAlive;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.MovementStatus;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.PlayerInput;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.PlayerLoaded;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.PluginMessage;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.Position;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.PositionRotation;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.Rotation;
@@ -37,6 +39,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.SignedCommand;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TeleportConfirm;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TickEnd;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnhandledPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnsignedCommand;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
@@ -59,9 +62,11 @@ final class JavaPlaySession {
     /** The initial teleport the client must acknowledge before movement is accepted ({@code PLAY-030}). */
     private static final int SPAWN_TELEPORT_ID = 1;
 
-    private static final int VIEW_DISTANCE = 8;
-    private static final int SIMULATION_DISTANCE = 8;
-    private static final int CHUNK_RADIUS = 3;
+    // The advertised view distance and the chunks actually sent are deliberately equal: a larger
+    // advertised distance would leave the player looking at a wall of void beyond the last column.
+    private static final int VIEW_DISTANCE = 5;
+    private static final int SIMULATION_DISTANCE = 5;
+    private static final int CHUNK_RADIUS = VIEW_DISTANCE;
     private static final int JAVA_ENTITY_ID = 1;
     private static final long KEEP_ALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
     private static final long KEEP_ALIVE_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(15);
@@ -92,6 +97,8 @@ final class JavaPlaySession {
 
     private final Object bedrockLock = new Object();
     private final Deque<String> queuedMessages = new ArrayDeque<>();
+    private final java.util.Set<String> unhandledLogged =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean joined;
     private volatile long bedrockRuntimeEntityId;
@@ -261,12 +268,25 @@ final class JavaPlaySession {
                 || packet instanceof ChatAcknowledgment
                 || packet instanceof ChatSessionUpdate
                 || packet instanceof PlayerInput
-                || packet instanceof EntityAction) {
+                || packet instanceof EntityAction
+                || packet instanceof ClientSettings) {
             // Accepted, bounded, and not yet translated. They are parsed so hostile values still fail.
             return;
+        } else if (packet instanceof PluginMessage message) {
+            logUnhandled("play plugin message on " + message.channel());
+        } else if (packet instanceof UnhandledPacket unhandled) {
+            // A vanilla client sends far more than the MVP translates. Refusing the first swing or
+            // inventory click would end the session, so untranslated ids are logged once and dropped.
+            logUnhandled("play packet 0x" + Integer.toHexString(unhandled.packetId()));
         } else {
             throw new JavaProtocolException(
                     "Unsupported play packet 0x" + Integer.toHexString(decoded.packetId()));
+        }
+    }
+
+    private void logUnhandled(String detail) {
+        if (unhandledLogged.add(detail)) {
+            safeLog("EndlinkJava ignored an untranslated " + detail);
         }
     }
 

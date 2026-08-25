@@ -57,6 +57,8 @@ public final class Protocol776TestMain {
         test("join game field order", this::joinGameVector);
         test("chunk data and light structure", this::chunkVector);
         test("packed palette values pack low bits first", this::packedValues);
+        test("serverbound plugin messages decode", this::serverboundPluginMessages);
+        test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
         test("position correction fields", this::positionCorrection);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
@@ -685,6 +687,65 @@ public final class Protocol776TestMain {
         equal(1, Java776ChunkEncoder.bitsFor(2), "two values need one bit");
         equal(4, Java776ChunkEncoder.bitsFor(16), "sixteen values need four bits");
         equal(5, Java776ChunkEncoder.bitsFor(17), "seventeen values need five bits");
+    }
+
+    private void serverboundPluginMessages() throws Exception {
+        // A vanilla client announces its own brand in configuration (0x02) and again in play (0x16).
+        JavaPacketWriter brand = new JavaPacketWriter(128);
+        brand.writeVarInt(0x02).writeString("minecraft:brand", 256).writeString("vanilla", 128);
+        PluginMessage configured = require(PluginMessage.class,
+                decoder.decode(JavaConnectionPhase.CONFIGURATION, brand.toByteArray()).packet());
+        equal("minecraft:brand", configured.channel(), "configuration brand channel");
+        equal("vanilla", new JavaPacketReader(configured.payload()).readString(128), "brand payload");
+
+        JavaPacketWriter play = new JavaPacketWriter(128);
+        play.writeVarInt(0x16).writeString("minecraft:brand", 256).writeString("vanilla", 128);
+        equal("minecraft:brand",
+                require(PluginMessage.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, play.toByteArray()).packet()).channel(),
+                "play brand channel");
+
+        // Play client_information carries the same fields as its configuration counterpart.
+        JavaPacketWriter settings = new JavaPacketWriter(128);
+        settings.writeVarInt(0x0e)
+                .writeString("cs_CZ", 32)
+                .writeByte(12)
+                .writeVarInt(0)
+                .writeBoolean(true)
+                .writeByte(0x7f)
+                .writeVarInt(1)
+                .writeBoolean(false)
+                .writeBoolean(true)
+                .writeVarInt(2);
+        equal("cs_CZ",
+                require(ClientSettings.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, settings.toByteArray()).packet()).locale(),
+                "play client information locale");
+    }
+
+    private void unknownIdentifiers() throws Exception {
+        // After authentication an untranslated identifier is reported, not fatal, and its body is
+        // left unparsed rather than being required to read cleanly.
+        byte[] configuration = {0x40, 0x01, 0x02, 0x03};
+        UnhandledPacket unhandledConfiguration = require(UnhandledPacket.class,
+                decoder.decode(JavaConnectionPhase.CONFIGURATION, configuration).packet());
+        equal(0x40, unhandledConfiguration.packetId(), "unhandled configuration identifier");
+
+        byte[] play = {0x3f, 0x00};
+        equal(0x3f,
+                require(UnhandledPacket.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, play).packet()).packetId(),
+                "unhandled play identifier");
+
+        // Before authentication nothing is tolerated.
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.STATUS, new byte[] {0x40}),
+                "unknown status identifier is refused");
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.LOGIN, new byte[] {0x40}),
+                "unknown login identifier is refused");
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.HANDSHAKE, new byte[] {0x40}),
+                "unknown handshake identifier is refused");
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.CLOSED, new byte[] {0x00}),
+                "a closed connection decodes nothing");
     }
 
     private void positionCorrection() throws Exception {

@@ -17,6 +17,7 @@ import static org.endstone.endlinkjava.protocol.latest.Java776Packets.*;
 public final class Java776ServerboundDecoder {
     private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
     private static final double MAX_COORDINATE = 2_000_000_000D;
+    private static final int MAX_PLUGIN_PAYLOAD_BYTES = 32_767;
     private static final int MOVEMENT_FLAGS = 0x03;
     private static final int INPUT_FLAGS = 0x7f;
     private static final float MINIMUM_CHUNK_RATE = 0.01F;
@@ -43,7 +44,9 @@ public final class Java776ServerboundDecoder {
             throw new JavaProtocolException("Invalid protocol 776 packet 0x"
                     + Integer.toHexString(packetId) + " in " + phase, exception);
         }
-        input.requireFullyRead();
+        if (!(packet instanceof UnhandledPacket)) {
+            input.requireFullyRead();
+        }
         return new DecodedServerbound(packetId, packet);
     }
 
@@ -95,10 +98,13 @@ public final class Java776ServerboundDecoder {
             throws JavaProtocolException {
         return switch (packetId) {
             case 0x00 -> decodeSettings(input);
+            case 0x02 -> decodePluginMessage(input);
             case 0x03 -> new FinishConfiguration();
             case 0x04 -> new KeepAlive(input.readLong());
             case 0x07 -> decodeKnownPacks(input);
-            default -> throw unknown(packetId, JavaConnectionPhase.CONFIGURATION);
+            // The peer is authenticated by now, so an unimplemented identifier is tolerated rather
+            // than fatal. Pre-authentication states above stay strict.
+            default -> new UnhandledPacket(packetId);
         };
     }
 
@@ -117,7 +123,9 @@ public final class Java776ServerboundDecoder {
             );
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x0d -> new TickEnd();
+            case 0x0e -> decodeSettings(input);
             case 0x10 -> new ConfigurationAcknowledged();
+            case 0x16 -> decodePluginMessage(input);
             case 0x1c -> new KeepAlive(input.readLong());
             case 0x1e -> decodePosition(input);
             case 0x1f -> decodePositionRotation(input);
@@ -126,8 +134,22 @@ public final class Java776ServerboundDecoder {
             case 0x2a -> decodeEntityAction(input);
             case 0x2b -> new PlayerInput(inputFlags(input.readUnsignedByte()));
             case 0x2c -> new PlayerLoaded();
-            default -> throw unknown(packetId, JavaConnectionPhase.PLAY);
+            // As in configuration: an authenticated client sends far more than the MVP translates,
+            // and disconnecting on the first unimplemented action would make play unusable.
+            default -> new UnhandledPacket(packetId);
         };
+    }
+
+    /**
+     * Reads a serverbound plugin message. The payload is the remainder of the packet
+     * ({@code CONFIG-020}) and is bounded before it is copied.
+     */
+    private PluginMessage decodePluginMessage(JavaPacketReader input) throws JavaProtocolException {
+        String channel = input.readString(256);
+        if (input.remaining() > MAX_PLUGIN_PAYLOAD_BYTES) {
+            throw new JavaProtocolException("Plugin message payload exceeds its limit");
+        }
+        return new PluginMessage(channel, input.readRemaining());
     }
 
     private Position decodePosition(JavaPacketReader input) throws JavaProtocolException {

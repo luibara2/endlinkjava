@@ -97,9 +97,12 @@ public final class PluginTestMain {
         test("session verification failure is encrypted and fail closed", this::authenticationFailure);
         test("missing finish-configuration acknowledgment closes the session",
                 this::configurationAcknowledgmentTimeout);
-        test("a packet other than finish configuration fails closed in play state",
-                this::configurationAcknowledgmentMismatch);
+        test("untranslated configuration packets are tolerated, not fatal",
+                this::configurationTolerance);
+        test("a client that never finishes configuration fails closed",
+                this::configurationNeverFinishes);
         test("movement and chat relay between the Java client and the backend", this::playRelay);
+        test("untranslated play packets are tolerated, not fatal", this::playTolerance);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -623,22 +626,115 @@ public final class PluginTestMain {
         equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the deadline");
     }
 
-    private void configurationAcknowledgmentMismatch() throws Exception {
+    /**
+     * A real 26.2 client sends its own brand and other packets EndlinkJava does not translate. Those
+     * must not end the connection - refusing them is what kept every live join in configuration.
+     */
+    private void configurationTolerance() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            client.send(handshake(776, listener.localAddress().getPort(), 2), PRE_AUTH_FRAME_BYTES);
+            client.send(loginStart("canonical_1", UUID.randomUUID()), PRE_AUTH_FRAME_BYTES);
+            client.completeEncryptionHandshake();
+            JavaPacketReader compression = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+            equal(3, compression.readVarInt(), "set compression id");
+            client.enableCompression(compression.readVarInt());
+            JavaPacketReader success = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(2, success.readVarInt(), "login success id");
+            client.send(new byte[] {3}, FRAME_BYTES);
+
+            assertBrandMessage(client.read(FRAME_BYTES));
+            assertKnownPackOffer(client.read(FRAME_BYTES));
+
+            // The client's own brand, then settings, then an identifier we do not implement.
+            client.send(serverboundBrand(0x02), FRAME_BYTES);
+            client.send(clientSettings("en_US"), FRAME_BYTES);
+            client.send(new byte[] {0x05, 0, 0, 0, 0}, FRAME_BYTES);
+            client.send(selectedCorePack(), FRAME_BYTES);
+
+            assertFeatureOffer(client.read(FRAME_BYTES));
+            assertRegistryCatalog(client);
+            assertFinishConfiguration(client.read(FRAME_BYTES));
+
+            // And one more untranslated packet before the acknowledgment.
+            client.send(serverboundBrand(0x02), FRAME_BYTES);
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            readJoinSequence(client);
+        }
+    }
+
+    /** Tolerance is bounded: a client that never acknowledges still fails closed. */
+    private void configurationNeverFinishes() throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
                 Client client = Client.connect(listener.localAddress())) {
             completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
 
+            for (int index = 0; index < 20; index++) {
+                client.send(serverboundBrand(0x02), FRAME_BYTES);
+            }
+
             // Outbound is already PLAY, so the refusal must use the Play Disconnect identifier.
-            client.send(new byte[] {0x2c}, FRAME_BYTES);
             JavaPacketReader disconnect = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x20, disconnect.readVarInt(), "play disconnect id");
             check(readPlainNbtText(disconnect.readRemaining()).contains("Invalid Java protocol sequence"),
-                    "invalid acknowledgment fails closed");
+                    "an endless configuration fails closed");
             client.expectClosedWithoutPacket(FRAME_BYTES, "no packet follows the refusal");
             waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(2), "session retired");
         }
         equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the refusal");
+    }
+
+    /**
+     * The play packets a vanilla client sends immediately after joining, and the ones it sends when
+     * the player does anything. None of them is translated yet; none may end the session.
+     */
+    private void playTolerance() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            readJoinSequence(client);
+
+            client.send(clientInformation(0x0e), FRAME_BYTES);   // play client_information
+            client.send(serverboundBrand(0x16), FRAME_BYTES);    // play custom_payload
+            client.send(new byte[] {0x3f, 0x00}, FRAME_BYTES);   // swing
+            client.send(new byte[] {0x28, 0x00}, FRAME_BYTES);   // player_abilities
+            client.send(new byte[] {0x35, 0x00, 0x00}, FRAME_BYTES); // set_carried_item
+
+            // The session must still be alive and still relaying.
+            StartGamePacket start = new StartGamePacket();
+            start.setRuntimeEntityId(7L);
+            acceptor.transport.get().sendToFrontend(start);
+            client.send(chatMessage("still here"), FRAME_BYTES);
+            TextPacket text = awaitPacket(acceptor, TextPacket.class, "chat after untranslated packets");
+            equal("still here", text.getMessage(), "chat still reaches the backend");
+        }
+    }
+
+    private static byte[] clientInformation(int packetId) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(128);
+        packet.writeVarInt(packetId)
+                .writeString("en_US", 32)
+                .writeByte(12)
+                .writeVarInt(0)
+                .writeBoolean(true)
+                .writeByte(0x7f)
+                .writeVarInt(1)
+                .writeBoolean(false)
+                .writeBoolean(true)
+                .writeVarInt(2);
+        return packet.toByteArray();
+    }
+
+    private static byte[] serverboundBrand(int packetId) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(128);
+        packet.writeVarInt(packetId)
+                .writeString("minecraft:brand", 256)
+                .writeString("vanilla", 128);
+        return packet.toByteArray();
     }
 
     private void playRelay() throws Exception {

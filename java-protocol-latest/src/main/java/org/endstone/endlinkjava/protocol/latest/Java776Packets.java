@@ -115,6 +115,48 @@ public final class Java776Packets {
     public record FinishConfiguration() implements Serverbound {
     }
 
+    /**
+     * A serverbound plugin message. A vanilla client sends its own {@code minecraft:brand} in both
+     * configuration and play, unprompted, so this has to be understood rather than refused.
+     */
+    public record PluginMessage(String channel, byte[] payload) implements Serverbound {
+        public PluginMessage {
+            Objects.requireNonNull(channel, "channel");
+            payload = payload.clone();
+        }
+
+        @Override
+        public byte[] payload() {
+            return payload.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof PluginMessage value
+                    && channel.equals(value.channel)
+                    && Arrays.equals(payload, value.payload);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * channel.hashCode() + Arrays.hashCode(payload);
+        }
+
+        @Override
+        public String toString() {
+            return "PluginMessage[channel=" + channel + ", payload=" + payload.length + " bytes]";
+        }
+    }
+
+    /**
+     * A post-authentication packet whose identifier is valid for the state but which EndlinkJava does
+     * not translate yet. Its body is deliberately left unparsed: the frame is already length-bounded
+     * and rate-limited, and refusing every unimplemented packet would disconnect a vanilla client the
+     * moment it swings an arm.
+     */
+    public record UnhandledPacket(int packetId) implements Serverbound {
+    }
+
     public record ConfigurationAcknowledged() implements Serverbound {
     }
 
