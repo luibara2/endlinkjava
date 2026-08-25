@@ -63,7 +63,7 @@ cd ..\endlinkjava
 
 The currently pinned host input is Endlink commit
 `c4fef43` (Endlink `main`), plugin API 2, with `dist/Endlink.jar` SHA-256
-`316bbd393b3dcb8b27219c4bd18ed268914b75242df5f3ec1c3f2b2acad0d57c`. The build fails if the
+`af9c0f7e01b47587cb50ed52cf98d1e77a24e81ea905bc289fa9123e34984cb8`. The build fails if the
 sibling jar differs. The resulting flat plugin is `dist/EndlinkJava.jar`; Endlink remains a separate
 installation and no Endlink, Cloudburst, Netty, or Via-family classes are copied into it.
 

@@ -34,6 +34,20 @@ record EndlinkJavaConfig(
     static final String FILE_NAME = "config.properties";
     private static final String DEFAULT_RESOURCE = "/endlinkjava.example.properties";
 
+    /**
+     * The Bedrock-facing name prefix, {@code *} unless overridden with
+     * {@code -Dendlinkjava.namePrefix=}.
+     *
+     * <p>It is a system property rather than a config key because it exists to be flipped while
+     * diagnosing a backend that refuses the join. Tested live on 2026-08-25: an empty prefix makes no
+     * difference to the backend, so the character is not what a backend objects to. Promote it to
+     * {@link #FILE_NAME} if it ever needs to be an operator setting.
+     */
+    String namePrefix() {
+        String configured = System.getProperty("endlinkjava.namePrefix");
+        return configured == null ? "*" : configured;
+    }
+
     EndlinkJavaConfig {
         listenerAddress = requireText(listenerAddress, "listener-address", 255);
         listenerPort = range(listenerPort, 1, 65_535, "listener-port");

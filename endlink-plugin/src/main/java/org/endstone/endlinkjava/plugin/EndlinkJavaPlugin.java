@@ -69,7 +69,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         FrontendAcceptor acceptor = runtime.frontends().register(new FrontendDescriptor(
                 "java",
                 CanonicalProtocol.V1_26_40,
-                "*"
+                config.namePrefix()
         ));
         JavaTcpListener newListener = null;
         boolean started = false;
