@@ -29,6 +29,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ChunkEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
+import org.endstone.endlinkjava.protocol.latest.Java776Text;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatAcknowledgment;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatMessage;
@@ -124,7 +125,7 @@ final class JavaPlaySession {
 
     private final BedrockClientHandshake handshake;
     private final Object bedrockLock = new Object();
-    private final Deque<String> queuedMessages = new ArrayDeque<>();
+    private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -622,12 +623,7 @@ final class JavaPlaySession {
             return;
         }
         if (packet instanceof TextPacket text) {
-            String message = text.getMessage() == null ? "" : text.getMessage();
-            String source = text.getSourceName();
-            String rendered = source == null || source.isBlank()
-                    ? message
-                    : "<" + source + "> " + message;
-            deliverSystemMessage(rendered);
+            deliverSystemMessage(BedrockChatText.convert(text.getMessage(), text.getSourceName()));
         }
     }
 
@@ -653,6 +649,10 @@ final class JavaPlaySession {
     }
 
     private void deliverSystemMessage(String message) {
+        deliverSystemMessage(Java776Text.literal(trimmed(message)));
+    }
+
+    private void deliverSystemMessage(Java776Text message) {
         synchronized (bedrockLock) {
             if (!joined) {
                 if (queuedMessages.size() < MAX_QUEUED_BEDROCK_PACKETS) {
@@ -666,7 +666,7 @@ final class JavaPlaySession {
 
     private void flushQueuedMessages() {
         while (true) {
-            String message;
+            Java776Text message;
             synchronized (bedrockLock) {
                 message = queuedMessages.pollFirst();
             }
@@ -678,8 +678,12 @@ final class JavaPlaySession {
     }
 
     private void sendSystemMessage(String message) {
+        sendSystemMessage(Java776Text.literal(trimmed(message)));
+    }
+
+    private void sendSystemMessage(Java776Text message) {
         try {
-            channel.write(encoder.systemChat(trimmed(message), false));
+            channel.write(encoder.systemChat(message, false));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver a chat message to the Java client: " + exception);
         }

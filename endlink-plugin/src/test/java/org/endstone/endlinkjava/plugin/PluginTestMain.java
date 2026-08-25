@@ -118,6 +118,7 @@ public final class PluginTestMain {
         test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
+        test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -700,7 +701,7 @@ public final class PluginTestMain {
             // Outbound is already PLAY, so the refusal must use the Play Disconnect identifier.
             JavaPacketReader disconnect = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x20, disconnect.readVarInt(), "play disconnect id");
-            check(readPlainNbtText(disconnect.readRemaining()).contains("Invalid Java protocol sequence"),
+            check(readNbtText(disconnect.readRemaining()).contains("Invalid Java protocol sequence"),
                     "an endless configuration fails closed");
             client.expectClosedWithoutPacket(FRAME_BYTES, "no packet follows the refusal");
             waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(2), "session retired");
@@ -919,6 +920,46 @@ public final class PluginTestMain {
         }
     }
 
+    /**
+     * Bedrock styles text with section codes and sends server-generated messages as a rawtext
+     * document. A Java 776 client renders a component, not a string, so passing either through
+     * verbatim put "§r" in the middle of the sentence and showed a join message as its own JSON.
+     */
+    private void bedrockChatConversion() throws Exception {
+        equal("<Steve> hello",
+                nbtTextOf(BedrockChatText.convert("hello", "Steve")),
+                "a spoken message keeps its speaker");
+        equal("hello",
+                nbtTextOf(BedrockChatText.convert("hello", "")),
+                "a message with no speaker is delivered bare");
+
+        // The codes themselves must not survive into the text.
+        equal("<Steve> red then reset",
+                nbtTextOf(BedrockChatText.convert("§cred then §rreset", "Steve")),
+                "section codes become style rather than characters");
+        check(!nbtTextOf(BedrockChatText.convert("§cred", "§eSteve")).contains("§"),
+                "no section sign reaches the client");
+
+        // A rawtext document resolves to its parts, and a translation stays a key so the receiving
+        // client localises it.
+        String joined = nbtTextOf(BedrockChatText.convert(
+                "{\"rawtext\":[{\"translate\":\"%multiplayer.player.joined\","
+                        + "\"with\":{\"rawtext\":[{\"text\":\"_Player\"}]}}]}", ""));
+        check(joined.contains("multiplayer.player.joined"), "the translation key survives");
+        check(joined.contains("_Player"), "the translation argument survives");
+        check(!joined.contains("rawtext"), "no JSON source reaches the client");
+
+        // Anything unparseable is still shown rather than swallowed.
+        equal("{\"rawtext\":", nbtTextOf(BedrockChatText.convert("{\"rawtext\":", "")),
+                "a truncated document falls back to its own text");
+    }
+
+    /** The visible text of a component, via the wire form the client actually receives. */
+    private static String nbtTextOf(org.endstone.endlinkjava.protocol.latest.Java776Text text)
+            throws Exception {
+        return readNbtText(text.toNbt());
+    }
+
     private static void writeBedrockVarInt(ByteBuf buffer, int value) {
         int zigzag = (value << 1) ^ (value >> 31);
         while ((zigzag & ~0x7f) != 0) {
@@ -993,7 +1034,7 @@ public final class PluginTestMain {
             equal(0x79, chat.readVarInt(), "system chat id");
             byte[] remaining = chat.readRemaining();
             equal("<Steve> hello java",
-                    readPlainNbtText(Arrays.copyOf(remaining, remaining.length - 1)),
+                    readNbtText(Arrays.copyOf(remaining, remaining.length - 1)),
                     "backend chat reaches the Java client");
         }
     }
@@ -1440,18 +1481,47 @@ public final class PluginTestMain {
         reader.requireFullyRead();
     }
 
-    private static String readPlainNbtText(byte[] data) throws Exception {
+    /**
+     * The visible text of an NBT chat component, styled parts and all.
+     *
+     * <p>Chat is no longer one flat literal: a message that carries section codes or a speaker's
+     * name arrives as a component with an {@code extra} chain, and reading only the root would
+     * report the first fragment as the whole message.
+     */
+    private static String readNbtText(byte[] data) throws Exception {
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(data))) {
             equal(10, input.readUnsignedByte(), "NBT root compound");
-            equal(8, input.readUnsignedByte(), "NBT type tag");
-            equal("type", input.readUTF(), "NBT type name");
-            equal("text", input.readUTF(), "NBT component type");
-            equal(8, input.readUnsignedByte(), "NBT text tag");
-            equal("text", input.readUTF(), "NBT text name");
-            String text = input.readUTF();
-            equal(0, input.readUnsignedByte(), "NBT compound end");
+            StringBuilder text = new StringBuilder();
+            readNbtComponent(input, text);
             equal(0, input.available(), "NBT trailing bytes");
-            return text;
+            return text.toString();
+        }
+    }
+
+    private static void readNbtComponent(DataInputStream input, StringBuilder text) throws Exception {
+        while (true) {
+            int tag = input.readUnsignedByte();
+            if (tag == 0) {
+                return;
+            }
+            String name = input.readUTF();
+            switch (tag) {
+                case 1 -> input.readUnsignedByte();
+                case 8 -> {
+                    String value = input.readUTF();
+                    if ("text".equals(name) || "translate".equals(name)) {
+                        text.append(value);
+                    }
+                }
+                case 9 -> {
+                    equal(10, input.readUnsignedByte(), "NBT list of compounds");
+                    int count = input.readInt();
+                    for (int index = 0; index < count; index++) {
+                        readNbtComponent(input, text);
+                    }
+                }
+                default -> throw new AssertionError("unexpected NBT tag " + tag + " for " + name);
+            }
         }
     }
 

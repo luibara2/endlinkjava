@@ -249,12 +249,45 @@ final class BedrockChatText {
         return Java776Text.literal("").withExtra(runs);
     }
 
+    /**
+     * One string field of {@code entry}, matched only at the entry's own level.
+     *
+     * <p>Depth matters: a translated message nests its arguments, so {@code {"translate":...,"with":
+     * {"rawtext":[{"text":"Steve"}]}}} contains a {@code text} field that belongs to the argument
+     * rather than to the entry. Matching it anywhere would read every translation as the literal
+     * text of its own first argument.
+     */
     private static String field(String entry, String name) {
-        int at = entry.indexOf('"' + name + '"');
+        String quoted = '"' + name + '"';
+        int at = -1;
+        int depth = 0;
+        boolean inString = false;
+        for (int index = 0; index < entry.length(); index++) {
+            char character = entry.charAt(index);
+            if (inString) {
+                if (character == '\\') {
+                    index++;
+                } else if (character == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (character == '{' || character == '[') {
+                depth++;
+            } else if (character == '}' || character == ']') {
+                depth--;
+            } else if (character == '"') {
+                if (depth == 1 && entry.startsWith(quoted, index)) {
+                    at = index;
+                    break;
+                }
+                inString = true;
+            }
+        }
         if (at < 0) {
             return null;
         }
-        int colon = entry.indexOf(':', at);
+        int colon = entry.indexOf(':', at + quoted.length());
         int quote = entry.indexOf('"', colon);
         if (colon < 0 || quote < 0) {
             return null;
