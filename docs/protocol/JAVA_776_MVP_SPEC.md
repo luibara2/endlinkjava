@@ -114,7 +114,7 @@ This document records independently implementable wire facts. It does not reprod
 - **CONFIG-014**: Known Packs is a VarInt count followed by namespace, ID, and version Strings per entry. The verified limit is 64 entries.
 - **CONFIG-015**: Offer `minecraft`, `core`, `26.2`. Reject duplicates and any response entry that was not offered.
 - **CONFIG-016**: Registry Data is registry-ID String and VarInt entry count. Each entry is entry-ID String, Boolean data-present, then nameless NBT when present.
-- **CONFIG-017**: A client that confirms the core pack can resolve core entries whose Registry Data has `data-present=false`.
+- **CONFIG-017**: A client that confirms the core pack can resolve core entries whose Registry Data has `data-present=false` — but only if the tags those entries reference are already bound. Observed 2026-08-25 against a stock 26.2 client: with an empty Tags packet the client aborted with `Failed to load registries due to errors`, because `dimension_type` carries `infiniburn = "#minecraft:infiniburn_overworld"` (a block tag) and every `enchantment` carries `exclusive_set`, `supported_items` and `primary_items` (an enchantment tag and two item tags). Tags are therefore mandatory, not optional, whenever `data-present=false` is used.
 - **CONFIG-018**: Enabled Features is a VarInt count and feature Strings, with a verified maximum of 1,024. Include `minecraft:vanilla`.
 - **CONFIG-019**: Tags is a VarInt registry count. Each registry has an ID String and VarInt tag count. Each tag has an ID String, VarInt entry count, and numeric VarInt entries.
 - **CONFIG-020**: The verified client plugin-message limits are 256 channel characters and 32,767 payload bytes. Plugin payload consumes the remaining packet bytes rather than carrying another outer length.
@@ -246,6 +246,12 @@ the reports are committed. Two results are recorded here as facts.
 - **CONFIRM-002**: The vanilla datapack carries exactly the 27 dynamic registry directories
   `CONFIG-022` names, confirming both the count and the category list. Their wire identifiers are
   `minecraft:<directory>`, with the biome registry at `minecraft:worldgen/biome`.
+- **CONFIRM-003**: A tag file path is `data/minecraft/tags/<registry path>/<tag name>.json`, where the
+  tag name may itself contain slashes (`block/mineable/pickaxe` is registry `minecraft:block`, tag
+  `minecraft:mineable/pickaxe`). The registry is recovered by longest-prefix match against the known
+  registry set. A tag value is an identifier, a `#`-prefixed reference to another tag in the same
+  registry, or an object with `id` and an optional `required` flag; the wire form carries only
+  numbers, so references are flattened and unresolvable non-required values are dropped.
 
 ## UNKNOWN and RELEASE-GATE items
 
@@ -254,7 +260,7 @@ the reports are committed. Two results are recorded here as facts.
   extracted by a reproducible project generator. The resulting numeric ids are **not** a vanilla
   ordering: the client numbers entries by their position in the Registry Data packets EndlinkJava
   sends, so the emitted order is itself the contract and is fixed by sorting each registry.
-- **UNKNOWN-003**: The minimum registry/tag subset accepted by an unmodified 26.2 client was not established. The reference sends all 27 dynamic registries and tags.
+- **UNKNOWN-003**: *Partly answered.* An empty tag set is definitively **not** accepted; see `CONFIG-017`. EndlinkJava now sends every vanilla tag whose registry the client knows. The true minimum subset is still unestablished and is not worth establishing: sending them all is what the reference does.
 - **UNKNOWN-004**: The semantic validation algorithm for the protocol-776 chat checksum was not established.
 - **UNKNOWN-005**: Java feet-position to Bedrock movement-position Y conversion requires Bedrock-side verification.
 - **UNKNOWN-006**: The reference successfully sends an empty Join Game world list, but vanilla-client behavior must be confirmed in EndlinkJava's exact initial sequence.
