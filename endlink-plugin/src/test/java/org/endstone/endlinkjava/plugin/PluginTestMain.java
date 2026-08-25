@@ -123,6 +123,7 @@ public final class PluginTestMain {
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         test("stair corners are resolved from neighbours", this::stairCorners);
+        test("the liquid layer waterlogs the block layer", this::bedrockLiquidLayer);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -865,7 +866,9 @@ public final class PluginTestMain {
             writeBedrockVarInt(data, first);
             writeBedrockVarInt(data, second);
 
-            BedrockChunkReader reader = new BedrockChunkReader(mapping, false);
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
+                    Java776Facts.load().blockStates(),
+                    Java776Facts.load().requireBlockStateId("minecraft:water"));
             BedrockChunkReader.Column column = reader.read(data, 1, 0);
             equal(1, column.sections().length, "one section decoded");
             int[] states = column.sections()[0];
@@ -911,7 +914,9 @@ public final class PluginTestMain {
             writeBedrockVarInt(data, 1);
             writeBedrockVarInt(data, entry);
 
-            BedrockChunkReader reader = new BedrockChunkReader(mapping, false);
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
+                    Java776Facts.load().blockStates(),
+                    Java776Facts.load().requireBlockStateId("minecraft:water"));
             BedrockChunkReader.Column column = reader.read(data, 1, 0);
             equal(1, column.sections().length, "one section decoded");
             equal(-3, column.lowestIndex(), "the section reports the Y index it was sent with");
@@ -1022,6 +1027,45 @@ public final class PluginTestMain {
 
     private static int at(int[][] sections, int x, int y, int z) {
         return sections[y >> 4][((y & 15) << 8) | (z << 4) | x];
+    }
+
+    /**
+     * Bedrock has no waterlogged property. A block standing in water keeps its own state in the
+     * block layer and the water goes in a second one, so reading only the block layer leaves every
+     * coral, sea pickle, fence and slab in water looking dry and loses the water entirely.
+     */
+    private void bedrockLiquidLayer() throws Exception {
+        Java776Facts loaded = Java776Facts.load();
+        Java776BlockStates states = loaded.blockStates();
+        int water = loaded.requireBlockStateId("minecraft:water");
+        int air = loaded.requireBlockStateId("minecraft:air");
+
+        int dry = -1;
+        for (int candidate = 0; candidate < 40_000 && dry < 0; candidate++) {
+            if (states.waterlogged(candidate) != candidate) {
+                dry = candidate;
+            }
+        }
+        check(dry >= 0, "the catalog carries a waterloggable block");
+        int wet = states.waterlogged(dry);
+        check(wet != dry, "its waterlogged state is a different id");
+        equal(wet, states.waterlogged(wet), "a block already underwater is left alone");
+        equal(air, states.waterlogged(air), "a block that cannot hold water is left alone");
+
+        // The merge itself: index 0 is a waterloggable block in water, index 1 is open water, and
+        // index 2 is a block that cannot hold water and must stay itself.
+        int[] blocks = {dry, air, air};
+        int solid = loaded.requireBlockStateId("minecraft:stone");
+        blocks[2] = solid;
+        int[] liquid = {water, water, water};
+        java.lang.reflect.Method merge = BedrockChunkReader.class
+                .getDeclaredMethod("merge", int[].class, int[].class, int.class);
+        merge.setAccessible(true);
+        merge.invoke(new BedrockChunkReader(BedrockBlockMapping.load(), false, states, water),
+                blocks, liquid, air);
+        equal(wet, blocks[0], "a waterloggable block becomes its waterlogged self");
+        equal(water, blocks[1], "open water in the liquid layer becomes water");
+        equal(solid, blocks[2], "a block that cannot hold water keeps its own state");
     }
 
     private static void writeBedrockVarInt(ByteBuf buffer, int value) {

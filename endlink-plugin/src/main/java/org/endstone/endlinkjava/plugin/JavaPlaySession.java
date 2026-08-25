@@ -116,6 +116,7 @@ final class JavaPlaySession {
     private final Java776ChunkEncoder chunkEncoder;
     private final BedrockBlockMapping blockMapping;
     private final int airStateId;
+    private final int waterStateId;
     private final int biomeId;
     private final AuthenticatedProfile profile;
     private final FrontendConnection frontend;
@@ -177,6 +178,7 @@ final class JavaPlaySession {
         int biomeCount = facts.catalog().entryCount(BIOME_REGISTRY).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
         this.airStateId = facts.requireBlockStateId("minecraft:air");
+        this.waterStateId = facts.requireBlockStateId("minecraft:water");
         this.blockMapping = BedrockBlockMapping.load();
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
@@ -448,7 +450,8 @@ final class JavaPlaySession {
     private BedrockChunkReader chunkReader() {
         BedrockChunkReader reader = chunkReader;
         if (reader == null) {
-            reader = new BedrockChunkReader(blockMapping, handshake.blockNetworkIdsHashed());
+            reader = new BedrockChunkReader(blockMapping, handshake.blockNetworkIdsHashed(),
+                    facts.blockStates(), waterStateId);
             chunkReader = reader;
         }
         return reader;

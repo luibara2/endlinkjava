@@ -5,6 +5,7 @@
 package org.endstone.endlinkjava.plugin;
 
 import io.netty.buffer.ByteBuf;
+import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.Arrays;
@@ -31,10 +32,19 @@ final class BedrockChunkReader {
 
     private final BedrockBlockMapping mapping;
     private final boolean hashedRuntimeIds;
+    private final Java776BlockStates blockStates;
+    private final int waterStateId;
 
-    BedrockChunkReader(BedrockBlockMapping mapping, boolean hashedRuntimeIds) {
+    BedrockChunkReader(
+            BedrockBlockMapping mapping,
+            boolean hashedRuntimeIds,
+            Java776BlockStates blockStates,
+            int waterStateId
+    ) {
         this.mapping = mapping;
         this.hashedRuntimeIds = hashedRuntimeIds;
+        this.blockStates = blockStates;
+        this.waterStateId = waterStateId;
     }
 
     /**
@@ -88,15 +98,41 @@ final class BedrockChunkReader {
             int[] javaStates = null;
             for (int storage = 0; storage < storages; storage++) {
                 int[] decoded = readStorage(data, airStateId, unmapped);
-                // Storage 0 is the block layer; later layers are waterlogging and overlays, which
-                // need per-block Java state merging that does not exist yet.
                 if (storage == 0) {
+                    // The block layer.
                     javaStates = decoded;
+                } else if (storage == 1 && javaStates != null) {
+                    // The liquid layer. Bedrock has no waterlogged property: a block standing in
+                    // water keeps its own state in layer 0 and the water goes here, so without this
+                    // every coral, sea pickle, fence and slab placed in water comes out dry - and,
+                    // with the block layer alone, the water itself disappears.
+                    merge(javaStates, decoded, airStateId);
                 }
             }
             sections[index] = javaStates;
         }
         return new Column(sections, lowest, unmapped[0]);
+    }
+
+    /**
+     * Folds the liquid layer into the block layer.
+     *
+     * <p>A block that can hold water becomes its waterlogged self. One that cannot - and an empty
+     * space - becomes the liquid itself, which is how water in front of a wall or under a stair is
+     * there at all. Anything else keeps the block, because a block that cannot be waterlogged and is
+     * not air is the thing the player sees.
+     */
+    private void merge(int[] blocks, int[] liquid, int airStateId) {
+        for (int index = 0; index < blocks.length; index++) {
+            if (liquid[index] != waterStateId) {
+                continue;
+            }
+            if (blocks[index] == airStateId) {
+                blocks[index] = waterStateId;
+                continue;
+            }
+            blocks[index] = blockStates.waterlogged(blocks[index]);
+        }
     }
 
     /** Reads one paletted storage and returns its 4,096 Java state ids in Java index order. */
