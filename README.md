@@ -28,6 +28,7 @@ Project documentation:
 - [master implementation plan](docs/MASTER_PLAN.md)
 - [runtime architecture and Endlink API boundary](docs/ARCHITECTURE.md)
 - [protocol support matrix](docs/SUPPORT_MATRIX.md)
+- [Java 26.2 / protocol 776 MVP specification](docs/protocol/JAVA_776_MVP_SPEC.md)
 - [mandatory provenance policy](docs/PROVENANCE_POLICY.md)
 - [release gates](docs/RELEASE_GATES.md)
 - [source ledger and per-artifact manifests](provenance/README.md)
