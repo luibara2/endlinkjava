@@ -5,10 +5,20 @@
 package org.endstone.endlinkjava.plugin;
 
 import io.netty.util.ReferenceCountUtil;
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
+import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePackStackPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetLocalPlayerAsInitializedPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.endstone.proxy.frontend.AuthenticatedFrontendIdentity;
@@ -103,6 +113,8 @@ public final class PluginTestMain {
                 this::configurationNeverFinishes);
         test("movement and chat relay between the Java client and the backend", this::playRelay);
         test("untranslated play packets are tolerated, not fatal", this::playTolerance);
+        test("the Bedrock client handshake runs and every packet it sends encodes",
+                this::bedrockClientHandshake);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -714,6 +726,71 @@ public final class PluginTestMain {
         }
     }
 
+    /**
+     * The backend never sees a real Bedrock client, so EndlinkJava has to produce its half of the join
+     * itself. Every packet it produces is run through the actual 2168 codec: a field left null here
+     * would fail at encode time on a live backend and silently lose movement or the spawn
+     * acknowledgment, which is exactly what left the first live session unable to chat.
+     */
+    private void bedrockClientHandshake() throws Exception {
+        List<BedrockPacket> captured = new java.util.ArrayList<>();
+        BedrockClientHandshake handshake = new BedrockClientHandshake(
+                packet -> captured.add(packet),
+                message -> { }
+        );
+
+        check(handshake.handle(new ResourcePacksInfoPacket()), "resource pack info is consumed");
+        check(handshake.handle(new ResourcePackStackPacket()), "resource pack stack is consumed");
+        equal(2, captured.size(), "both resource pack exchanges are answered");
+        for (BedrockPacket packet : captured) {
+            equal(ResourcePackClientResponsePacket.Status.COMPLETED,
+                    ((ResourcePackClientResponsePacket) packet).getStatus(),
+                    "EndlinkJava reports pack completion");
+        }
+
+        StartGamePacket start = new StartGamePacket();
+        start.setRuntimeEntityId(77L);
+        start.setBlockNetworkIdsHashed(true);
+        start.setDimensionId(0);
+        check(!handshake.handle(start), "start game is observed but still translated");
+        check(handshake.started(), "handshake recorded the start");
+        equal(77L, handshake.runtimeEntityId(), "runtime entity id is recorded");
+        check(handshake.blockNetworkIdsHashed(), "hashed block id mode is recorded");
+        check(captured.get(2) instanceof RequestChunkRadiusPacket, "a chunk radius is requested");
+
+        // Input must not flow before the backend says the player exists.
+        handshake.sendInput(1, 2, 3, 0, 0);
+        equal(3, captured.size(), "no input is sent before the spawn confirmation");
+
+        PlayStatusPacket spawn = new PlayStatusPacket();
+        spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+        check(handshake.handle(spawn), "player spawn is consumed");
+        check(handshake.spawned(), "handshake marked the player spawned");
+        check(captured.get(3) instanceof SetLocalPlayerAsInitializedPacket,
+                "the player is marked initialized, without which a backend ignores chat");
+        equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(3)).getRuntimeEntityId(),
+                "initialization names the backend runtime entity");
+
+        handshake.sendInput(10.5, 64, -3.25, 90, 10);
+        PlayerAuthInputPacket input = (PlayerAuthInputPacket) captured.get(4);
+        equal(10.5F, input.getPosition().getX(), "input carries the position");
+        equal(1L, input.getTick(), "input ticks start at one");
+        handshake.sendInput(10.5, 64, -3.25, 90, 10);
+        equal(2L, ((PlayerAuthInputPacket) captured.get(5)).getTick(), "input ticks advance");
+
+        BedrockCodec codec = CanonicalProtocol.V1_26_40.codec();
+        BedrockCodecHelper helper = codec.createHelper();
+        for (BedrockPacket packet : captured) {
+            ByteBuf buffer = Unpooled.buffer();
+            try {
+                codec.tryEncode(helper, buffer, packet);
+                check(buffer.readableBytes() >= 0, "encoded " + packet.getClass().getSimpleName());
+            } finally {
+                buffer.release();
+            }
+        }
+    }
+
     private static byte[] clientInformation(int packetId) throws Exception {
         JavaPacketWriter packet = new JavaPacketWriter(128);
         packet.writeVarInt(packetId)
@@ -745,25 +822,27 @@ public final class PluginTestMain {
             client.send(new byte[] {0x03}, FRAME_BYTES);
             readJoinSequence(client);
 
-            // The backend tells the frontend which runtime entity the player is.
+            // Drive the backend half of the join: start game, then the spawn confirmation without
+            // which a backend never treats the player as present.
             StartGamePacket start = new StartGamePacket();
             start.setRuntimeEntityId(42L);
             acceptor.transport.get().sendToFrontend(start);
-
-            // Movement before the spawn teleport is confirmed must not reach the backend.
-            client.send(positionRotation(1, 65, 1, 0, 0, true), FRAME_BYTES);
-            equal(null, acceptor.connection.sent.poll(250, TimeUnit.MILLISECONDS),
-                    "unconfirmed movement is dropped");
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            SetLocalPlayerAsInitializedPacket initialized = awaitPacket(
+                    acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            equal(42L, initialized.getRuntimeEntityId(), "initialization names the runtime entity");
 
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(10.5, 64, -3.25, 90, 10, true), FRAME_BYTES);
-            MovePlayerPacket move = awaitPacket(acceptor, MovePlayerPacket.class, "player movement");
-            equal(42L, move.getRuntimeEntityId(), "movement uses the backend runtime entity id");
+            PlayerAuthInputPacket move = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "player movement");
             equal(10.5F, move.getPosition().getX(), "movement X reaches the backend");
             equal(-3.25F, move.getPosition().getZ(), "movement Z reaches the backend");
             check(move.getPosition().getY() > 64F,
                     "Java feet position is raised to the Bedrock anchor");
-            check(move.isOnGround(), "on-ground flag reaches the backend");
 
             client.send(chatMessage("hello backend"), FRAME_BYTES);
             TextPacket outgoing = awaitPacket(acceptor, TextPacket.class, "chat to the backend");

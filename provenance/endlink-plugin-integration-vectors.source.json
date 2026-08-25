@@ -51,13 +51,14 @@
       "Assert online-only admission, canonical identity replacement, prefix registration, reference release, and bounded teardown without a real account or backend.",
       "Add the brand, tags, and both Finish Configuration packets to the encrypted/compressed loopback walkthrough, plus the play-state disconnect, its terminal-write assertion, and the unacknowledged-configuration deadline.",
       "Walk the encrypted, compressed loopback client through Join Game, the chunk batch, the spawn teleport and the level-chunks-loaded event, then relay movement and chat to a fake backend and back.",
-      "Cover the packets a real 26.2 client sends unprompted: its own brand in configuration and play, client_information in play, and untranslated identifiers, all of which must be tolerated rather than fatal, with a bounded failure when configuration never finishes."
+      "Cover the packets a real 26.2 client sends unprompted: its own brand in configuration and play, client_information in play, and untranslated identifiers, all of which must be tolerated rather than fatal, with a bounded failure when configuration never finishes.",
+      "Drive the Bedrock client half of the join - both resource-pack exchanges, the chunk-radius request, the spawn acknowledgment and authoritative movement input - and encode every packet it produces through the real 2168 codec so a null field cannot reach a live backend."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "37633b0f7c1ccafaa95b053e287c3291eb424ed8c621d8e9fb96f047eca7882c",
-    "size_bytes": 70932
+    "sha256": "87de3714f8daf24a0479f68a92f8ecba19d04132ebaf14839605b7f48b9013ab",
+    "size_bytes": 75464
   },
   "review": {
     "status": "approved",

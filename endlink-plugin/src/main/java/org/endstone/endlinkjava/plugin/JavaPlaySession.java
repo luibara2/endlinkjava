@@ -75,6 +75,8 @@ final class JavaPlaySession {
     private static final String BIOME_REGISTRY = "minecraft:worldgen/biome";
     private static final String OVERWORLD = "minecraft:overworld";
     private static final String DEFAULT_BIOME = "minecraft:plains";
+    /** Bedrock anchors a player at eye height where Java uses the feet ({@code MOVE-011}). */
+    private static final double BEDROCK_EYE_HEIGHT = 1.62;
 
     /** The Java socket operations this session borrows from its owning connection. */
     interface Channel {
@@ -95,6 +97,7 @@ final class JavaPlaySession {
     private final Consumer<String> logger;
     private final int maximumPlayers;
 
+    private final BedrockClientHandshake handshake;
     private final Object bedrockLock = new Object();
     private final Deque<String> queuedMessages = new ArrayDeque<>();
     private final java.util.Set<String> unhandledLogged =
@@ -131,6 +134,7 @@ final class JavaPlaySession {
         this.frontend = Objects.requireNonNull(frontend, "frontend");
         this.maximumPlayers = maximumPlayers;
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.handshake = new BedrockClientHandshake(frontend::sendToProxy, logger);
 
         int biomeId = facts.catalog().entryIndex(BIOME_REGISTRY, DEFAULT_BIOME).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no " + DEFAULT_BIOME + " biome"));
@@ -262,8 +266,9 @@ final class JavaPlaySession {
             sendCommandToBackend(command.command());
         } else if (packet instanceof SignedCommand command) {
             sendCommandToBackend(command.command());
+        } else if (packet instanceof TickEnd) {
+            sendMovementToBackend();
         } else if (packet instanceof PlayerLoaded
-                || packet instanceof TickEnd
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
                 || packet instanceof ChatSessionUpdate
@@ -303,20 +308,20 @@ final class JavaPlaySession {
         pitch = newPitch;
         onGround = ground;
 
-        long runtimeId = bedrockRuntimeEntityId;
-        if (runtimeId == 0 || !frontend.isOpen()) {
+        sendMovementToBackend();
+    }
+
+    /**
+     * Reports the player's position to the backend as one authoritative input tick. Modern Bedrock
+     * servers accept movement only through this packet, and its absence also reads as an unresponsive
+     * client, so it is sent on every Java client tick rather than only when the position changes.
+     */
+    private void sendMovementToBackend() {
+        if (!frontend.isOpen()) {
             return;
         }
-        MovePlayerPacket move = new MovePlayerPacket();
-        move.setRuntimeEntityId(runtimeId);
-        // Java Y is the feet position; Bedrock's move packet wants the eye-height anchor (MOVE-011).
-        move.setPosition(Vector3f.from((float) x, (float) (y + 1.62), (float) z));
-        move.setRotation(Vector3f.from(newPitch, newYaw, newYaw));
-        move.setMode(MovePlayerPacket.Mode.NORMAL);
-        move.setOnGround(ground);
-        move.setRidingRuntimeEntityId(0);
-        move.setTick(0);
-        frontend.sendToProxy(move);
+        // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
+        handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch);
     }
 
     private void sendChatToBackend(String message) {
@@ -352,8 +357,11 @@ final class JavaPlaySession {
 
     /** Consumes one canonical Bedrock packet handed over by Endlink. */
     void onBedrockPacket(BedrockPacket packet) {
-        if (packet instanceof StartGamePacket start) {
-            bedrockRuntimeEntityId = start.getRuntimeEntityId();
+        if (handshake.handle(packet)) {
+            return;
+        }
+        if (packet instanceof StartGamePacket) {
+            bedrockRuntimeEntityId = handshake.runtimeEntityId();
             return;
         }
         if (packet instanceof MovePlayerPacket move) {

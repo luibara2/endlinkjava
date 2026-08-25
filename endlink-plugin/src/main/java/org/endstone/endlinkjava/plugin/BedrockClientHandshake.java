@@ -1,0 +1,179 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import org.cloudburstmc.math.vector.Vector2f;
+import org.cloudburstmc.math.vector.Vector3f;
+import org.cloudburstmc.protocol.bedrock.data.ClientPlayMode;
+import org.cloudburstmc.protocol.bedrock.data.InputInteractionModel;
+import org.cloudburstmc.protocol.bedrock.data.InputMode;
+import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePackStackPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetLocalPlayerAsInitializedPacket;
+import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
+
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+/**
+ * Plays the Bedrock <em>client</em> half of the join sequence against the Endlink backend.
+ *
+ * <p>Endlink relays a real Bedrock client's handshake; a direct frontend has no such client, so
+ * EndlinkJava has to produce those packets itself. Skipping them is not cosmetic: a backend that never
+ * receives {@link SetLocalPlayerAsInitializedPacket} keeps the player in a loading state, ignores
+ * their chat, and eventually drops the connection for being unresponsive.
+ *
+ * <p>The sequence is: answer both resource-pack exchanges, request a chunk radius once Start Game
+ * arrives, mark the player initialized on {@code PLAYER_SPAWN}, and from then on send
+ * {@link PlayerAuthInputPacket} continuously, which is how a modern client reports movement under
+ * server-authoritative movement.
+ */
+final class BedrockClientHandshake {
+    /** Chunk radius EndlinkJava asks the backend for. */
+    private static final int CHUNK_RADIUS = 8;
+    private static final int MAX_CHUNK_RADIUS = 16;
+
+    private final Predicate<BedrockPacket> toBackend;
+    private final Consumer<String> logger;
+
+    private volatile long runtimeEntityId;
+    private volatile boolean started;
+    private volatile boolean spawned;
+    private volatile boolean blockNetworkIdsHashed;
+    private volatile Vector3f spawnPosition = Vector3f.ZERO;
+    private volatile Vector2f spawnRotation = Vector2f.ZERO;
+    private volatile int dimension;
+    private long tick;
+
+    BedrockClientHandshake(Predicate<BedrockPacket> toBackend, Consumer<String> logger) {
+        this.toBackend = toBackend;
+        this.logger = logger;
+    }
+
+    long runtimeEntityId() {
+        return runtimeEntityId;
+    }
+
+    /** True once the backend has confirmed the player is spawned and input may flow. */
+    boolean spawned() {
+        return spawned;
+    }
+
+    boolean started() {
+        return started;
+    }
+
+    Vector3f spawnPosition() {
+        return spawnPosition;
+    }
+
+    Vector2f spawnRotation() {
+        return spawnRotation;
+    }
+
+    int dimension() {
+        return dimension;
+    }
+
+    /** Whether the backend's chunk block ids are hashes rather than palette indices. */
+    boolean blockNetworkIdsHashed() {
+        return blockNetworkIdsHashed;
+    }
+
+    /**
+     * Advances the handshake for one backend packet.
+     *
+     * @return true when the packet was part of the handshake and needs no further translation
+     */
+    boolean handle(BedrockPacket packet) {
+        if (packet instanceof ResourcePacksInfoPacket) {
+            // EndlinkJava applies no resource pack, so it reports completion immediately rather than
+            // downloading anything.
+            sendPackResponse(ResourcePackClientResponsePacket.Status.COMPLETED);
+            return true;
+        }
+        if (packet instanceof ResourcePackStackPacket) {
+            sendPackResponse(ResourcePackClientResponsePacket.Status.COMPLETED);
+            return true;
+        }
+        if (packet instanceof StartGamePacket start) {
+            runtimeEntityId = start.getRuntimeEntityId();
+            blockNetworkIdsHashed = start.isBlockNetworkIdsHashed();
+            dimension = start.getDimensionId();
+            if (start.getPlayerPosition() != null) {
+                spawnPosition = start.getPlayerPosition();
+            }
+            if (start.getRotation() != null) {
+                spawnRotation = start.getRotation();
+            }
+            started = true;
+
+            RequestChunkRadiusPacket radius = new RequestChunkRadiusPacket();
+            radius.setRadius(CHUNK_RADIUS);
+            radius.setMaxRadius(MAX_CHUNK_RADIUS);
+            toBackend.test(radius);
+            log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
+                    + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed);
+            return false;
+        }
+        if (packet instanceof PlayStatusPacket status
+                && status.getStatus() == PlayStatusPacket.Status.PLAYER_SPAWN) {
+            if (!spawned && runtimeEntityId != 0) {
+                SetLocalPlayerAsInitializedPacket initialized = new SetLocalPlayerAsInitializedPacket();
+                initialized.setRuntimeEntityId(runtimeEntityId);
+                toBackend.test(initialized);
+                spawned = true;
+                log("Bedrock backend spawned the player; input relay is live");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Sends one movement tick. Under server-authoritative movement this is the only movement input a
+     * backend accepts, and it also serves as the liveness signal that keeps the session open.
+     */
+    void sendInput(double x, double y, double z, float yaw, float pitch) {
+        if (!spawned) {
+            return;
+        }
+        PlayerAuthInputPacket input = new PlayerAuthInputPacket();
+        input.setPosition(Vector3f.from((float) x, (float) y, (float) z));
+        input.setRotation(Vector3f.from(pitch, yaw, yaw));
+        input.setMotion(Vector2f.ZERO);
+        input.setInputMode(InputMode.MOUSE);
+        input.setPlayMode(ClientPlayMode.NORMAL);
+        input.setInputInteractionModel(InputInteractionModel.CROSSHAIR);
+        input.setInteractRotation(Vector2f.ZERO);
+        input.setAnalogMoveVector(Vector2f.ZERO);
+        input.setRawMoveVector(Vector2f.ZERO);
+        input.setCameraOrientation(Vector3f.ZERO);
+        input.setVehicleRotation(Vector2f.ZERO);
+        input.setDelta(Vector3f.ZERO);
+        input.setPredictedVehicle(0);
+        input.setTick(++tick);
+        toBackend.test(input);
+    }
+
+    private void sendPackResponse(ResourcePackClientResponsePacket.Status status) {
+        ResourcePackClientResponsePacket response = new ResourcePackClientResponsePacket();
+        response.setStatus(status);
+        toBackend.test(response);
+    }
+
+    private void log(String message) {
+        try {
+            logger.accept(message);
+        } catch (RuntimeException ignored) {
+            // The handshake must not depend on the host logger still accepting messages.
+        }
+    }
+}
