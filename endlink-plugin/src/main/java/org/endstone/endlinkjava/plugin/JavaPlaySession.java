@@ -103,6 +103,7 @@ final class JavaPlaySession {
     private final FrontendConnection frontend;
     private final Consumer<String> logger;
     private final int maximumPlayers;
+    private final String namePrefix;
 
     private final BedrockClientHandshake handshake;
     private final Object bedrockLock = new Object();
@@ -135,6 +136,7 @@ final class JavaPlaySession {
             AuthenticatedProfile profile,
             FrontendConnection frontend,
             int maximumPlayers,
+            String namePrefix,
             Consumer<String> logger
     ) throws JavaProtocolException {
         this.channel = Objects.requireNonNull(channel, "channel");
@@ -143,6 +145,7 @@ final class JavaPlaySession {
         this.profile = Objects.requireNonNull(profile, "profile");
         this.frontend = Objects.requireNonNull(frontend, "frontend");
         this.maximumPlayers = maximumPlayers;
+        this.namePrefix = Objects.requireNonNull(namePrefix, "namePrefix");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.handshake = new BedrockClientHandshake(frontend::sendToProxy, logger);
 
@@ -518,8 +521,9 @@ final class JavaPlaySession {
         }
     }
 
+    /** The name this player carries on the Bedrock side, prefix included. */
     private String prefixedName() {
-        return "*" + profile.username();
+        return namePrefix + profile.username();
     }
 
     private static String trimmed(String message) {

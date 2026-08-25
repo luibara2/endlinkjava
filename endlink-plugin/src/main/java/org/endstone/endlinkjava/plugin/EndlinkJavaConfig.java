@@ -35,17 +35,28 @@ record EndlinkJavaConfig(
     private static final String DEFAULT_RESOURCE = "/endlinkjava.example.properties";
 
     /**
-     * The Bedrock-facing name prefix, {@code *} unless overridden with
+     * The Bedrock-facing name prefix, {@code _} unless overridden with
      * {@code -Dendlinkjava.namePrefix=}.
      *
-     * <p>It is a system property rather than a config key because it exists to be flipped while
-     * diagnosing a backend that refuses the join. Tested live on 2026-08-25: an empty prefix makes no
-     * difference to the backend, so the character is not what a backend objects to. Promote it to
-     * {@link #FILE_NAME} if it ever needs to be an operator setting.
+     * <p><b>Not a free choice.</b> This ends up in the display name of the login the proxy forges for
+     * the backend, and a Bedrock server validates that name: an illegal character is answered with a
+     * {@code Disconnect(INVALID_NAME)} before the encryption handshake, and the join then dies as a
+     * bare timeout with nothing in it that names the prefix. Swept live against BDS 1.26.44 on
+     * 2026-08-25 — accepted: letters, digits, space, {@code -}, {@code _}, {@code (}, {@code )};
+     * refused: {@code *}, {@code .}, {@code ~}, {@code +}, {@code #}, {@code !}, {@code ^},
+     * {@code |}, {@code =}, {@code [}, {@code ]}.
+     *
+     * <p>{@code *} was the original choice and cannot be used. An earlier note here recorded that the
+     * prefix made no difference to the backend; that was measured while a separate fault in the
+     * client data was rejecting every login before the name was ever looked at, and it is wrong.
+     *
+     * <p>It stays a system property rather than a config key because it exists to be flipped while
+     * diagnosing a backend that refuses the join. Promote it to {@link #FILE_NAME} if it ever needs
+     * to be an operator setting.
      */
     String namePrefix() {
         String configured = System.getProperty("endlinkjava.namePrefix");
-        return configured == null ? "*" : configured;
+        return configured == null ? "_" : configured;
     }
 
     EndlinkJavaConfig {

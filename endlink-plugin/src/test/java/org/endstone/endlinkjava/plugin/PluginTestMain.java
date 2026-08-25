@@ -489,7 +489,11 @@ public final class PluginTestMain {
             plugin.onEnable(new TestPluginContext(directory, log));
             PluginRuntime runtime = () -> descriptor -> {
                 equal("java", descriptor.id(), "registered frontend id");
-                equal("*", descriptor.namePrefix(), "registered prefix");
+                // Not cosmetic: this prefix reaches the backend inside the forged login's display
+                // name, and a Bedrock server refuses an illegal one with Disconnect(INVALID_NAME)
+                // before the handshake. "*" was the original choice and is one of the refused
+                // characters. See EndlinkJavaConfig#namePrefix for the swept alphabet.
+                equal("_", descriptor.namePrefix(), "registered prefix");
                 return acceptor;
             };
             plugin.onProxyReady(runtime);
@@ -589,7 +593,7 @@ public final class PluginTestMain {
         equal("Canonical_1", opened.identity().accountName(), "Endlink receives canonical Mojang name");
         equal("cs_CZ", opened.locale(), "Endlink receives Java locale");
         equal("localhost:24444", opened.virtualHost(), "virtual host retains selected port");
-        equal("*", acceptor.descriptor().namePrefix(), "Endlink applies Java presentation prefix");
+        equal("_", acceptor.descriptor().namePrefix(), "Endlink applies Java presentation prefix");
         // Ownership passes to EndlinkJava on entry. A packet delivered before the play state exists is
         // buffered rather than dropped, so release happens on drain or close rather than immediately.
         equal(0, acceptor.offered.get().refCnt(),
@@ -932,7 +936,7 @@ public final class PluginTestMain {
             client.send(chatMessage("hello backend"), FRAME_BYTES);
             TextPacket outgoing = awaitPacket(acceptor, TextPacket.class, "chat to the backend");
             equal(TextPacket.Type.CHAT, outgoing.getType(), "chat type");
-            equal("*Canonical_1", outgoing.getSourceName(), "chat carries the prefixed name");
+            equal("_Canonical_1", outgoing.getSourceName(), "chat carries the prefixed name");
             equal("hello backend", outgoing.getMessage(), "chat text reaches the backend");
 
             TextPacket incoming = new TextPacket();
@@ -1569,7 +1573,7 @@ public final class PluginTestMain {
         private final FrontendDescriptor descriptor = new FrontendDescriptor(
                 "java",
                 CanonicalProtocol.V1_26_40,
-                "*"
+                "_"
         );
         private final AtomicInteger openCalls = new AtomicInteger();
         private final AtomicInteger port = new AtomicInteger();

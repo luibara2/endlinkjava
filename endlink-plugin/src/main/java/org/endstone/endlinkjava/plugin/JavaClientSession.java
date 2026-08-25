@@ -377,6 +377,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 authenticated,
                 connection,
                 config.maximumPlayers(),
+                config.namePrefix(),
                 logger
         );
         java.util.List<BedrockPacket> queued;

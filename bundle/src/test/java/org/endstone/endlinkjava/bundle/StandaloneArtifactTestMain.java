@@ -156,7 +156,10 @@ public final class StandaloneArtifactTestMain {
                         Object descriptor = arguments[0];
                         check(descriptorType.isInstance(descriptor), "registered descriptor has host type");
                         equal("java", descriptorType.getMethod("id").invoke(descriptor), "frontend id");
-                        equal("*", descriptorType.getMethod("namePrefix").invoke(descriptor), "frontend prefix");
+                        // A Bedrock backend validates this prefix inside the forged login's display
+                        // name and refuses "*" with Disconnect(INVALID_NAME). See
+                        // EndlinkJavaConfig#namePrefix.
+                        equal("_", descriptorType.getMethod("namePrefix").invoke(descriptor), "frontend prefix");
                         registeredDescriptor[0] = descriptor;
                         return acceptor;
                     }
