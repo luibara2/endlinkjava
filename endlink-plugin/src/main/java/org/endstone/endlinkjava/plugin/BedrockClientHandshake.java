@@ -19,6 +19,8 @@ import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetLocalPlayerAsInitializedPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -42,6 +44,8 @@ final class BedrockClientHandshake {
 
     private final Predicate<BedrockPacket> toBackend;
     private final Consumer<String> logger;
+
+    private final CountDownLatch startGameArrived = new CountDownLatch(1);
 
     private volatile long runtimeEntityId;
     private volatile boolean started;
@@ -68,6 +72,14 @@ final class BedrockClientHandshake {
 
     boolean started() {
         return started;
+    }
+
+    /**
+     * Waits for the backend's Start Game, which carries the dimension and spawn the Java client has
+     * to be told about before it can be sent Join Game.
+     */
+    boolean awaitStartGame(long timeoutMillis) throws InterruptedException {
+        return startGameArrived.await(timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
     Vector3f spawnPosition() {
@@ -114,6 +126,7 @@ final class BedrockClientHandshake {
                 spawnRotation = start.getRotation();
             }
             started = true;
+            startGameArrived.countDown();
 
             RequestChunkRadiusPacket radius = new RequestChunkRadiusPacket();
             radius.setRadius(CHUNK_RADIUS);

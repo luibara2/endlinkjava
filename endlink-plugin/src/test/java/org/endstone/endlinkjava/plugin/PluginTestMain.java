@@ -115,6 +115,8 @@ public final class PluginTestMain {
         test("untranslated play packets are tolerated, not fatal", this::playTolerance);
         test("the Bedrock client handshake runs and every packet it sends encodes",
                 this::bedrockClientHandshake);
+        test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
+        test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -564,13 +566,12 @@ public final class PluginTestMain {
             assertRegistryCatalog(client);
             assertFinishConfiguration(client.read(FRAME_BYTES));
             client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
 
             JoinSequence join = readJoinSequence(client);
             equal(1, join.entityId, "Java entity id");
-            check(join.chunkCount > 0, "at least one chunk was sent");
-            equal(join.chunkCount, join.declaredBatchSize, "chunk batch size matches the chunks sent");
-            equal(PlaceholderWorld.spawnY(), join.spawnY, "player spawns on the surface");
-            check(join.greeting.contains("*Canonical_1"), "greeting names the prefixed account");
+            check(Math.abs(join.spawnY - 64D) < 1e-3,
+                    "the Bedrock spawn is lowered from eye height to feet: " + join.spawnY);
 
             check(acceptor.opened.await(5, TimeUnit.SECONDS), "frontend opened");
         }
@@ -589,7 +590,10 @@ public final class PluginTestMain {
         equal("cs_CZ", opened.locale(), "Endlink receives Java locale");
         equal("localhost:24444", opened.virtualHost(), "virtual host retains selected port");
         equal("*", acceptor.descriptor().namePrefix(), "Endlink applies Java presentation prefix");
-        check(acceptor.releasedPacket.get(), "discarded reference-counted packet was released");
+        // Ownership passes to EndlinkJava on entry. A packet delivered before the play state exists is
+        // buffered rather than dropped, so release happens on drain or close rather than immediately.
+        equal(0, acceptor.offered.get().refCnt(),
+                "the reference-counted backend packet was released exactly once");
         check(acceptor.connection.closeCalls.get() == 1, "frontend connection closed exactly once");
     }
 
@@ -672,6 +676,7 @@ public final class PluginTestMain {
             // And one more untranslated packet before the acknowledgment.
             client.send(serverboundBrand(0x02), FRAME_BYTES);
             client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 5L);
             readJoinSequence(client);
         }
     }
@@ -708,6 +713,7 @@ public final class PluginTestMain {
                 Client client = Client.connect(listener.localAddress())) {
             completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
             client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 7L);
             readJoinSequence(client);
 
             client.send(clientInformation(0x0e), FRAME_BYTES);   // play client_information
@@ -717,9 +723,6 @@ public final class PluginTestMain {
             client.send(new byte[] {0x35, 0x00, 0x00}, FRAME_BYTES); // set_carried_item
 
             // The session must still be alive and still relaying.
-            StartGamePacket start = new StartGamePacket();
-            start.setRuntimeEntityId(7L);
-            acceptor.transport.get().sendToFrontend(start);
             client.send(chatMessage("still here"), FRAME_BYTES);
             TextPacket text = awaitPacket(acceptor, TextPacket.class, "chat after untranslated packets");
             equal("still here", text.getMessage(), "chat still reaches the backend");
@@ -791,6 +794,90 @@ public final class PluginTestMain {
         }
     }
 
+    private void bedrockBlockMapping() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        check(mapping.size() > 10_000, "the Bedrock palette is loaded: " + mapping.size());
+
+        int mapped = 0;
+        for (int index = 0; index < mapping.size(); index++) {
+            if (mapping.javaStateForPaletteIndex(index) != BedrockBlockMapping.UNMAPPED) {
+                mapped++;
+            }
+        }
+        check(mapped > mapping.size() / 2,
+                "most of the Bedrock palette resolves to Java: " + mapped + " of " + mapping.size());
+
+        equal(BedrockBlockMapping.UNMAPPED, mapping.javaStateForPaletteIndex(-1),
+                "a negative palette index resolves to nothing");
+        equal(BedrockBlockMapping.UNMAPPED, mapping.javaStateForPaletteIndex(mapping.size()),
+                "an out-of-range palette index resolves to nothing");
+        equal(BedrockBlockMapping.UNMAPPED, mapping.javaStateForNetworkId(1),
+                "an unknown network id resolves to nothing rather than a wrong block");
+    }
+
+    /**
+     * Feeds a hand-built Bedrock section through the reader. This covers the two things most likely
+     * to be silently wrong: the bit packing, and the index order, which is x-major with Y fastest on
+     * Bedrock and y-major with X fastest on Java.
+     */
+    private void bedrockChunkDecode() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        int first = -1;
+        int second = -1;
+        for (int index = 0; index < mapping.size() && second < 0; index++) {
+            if (mapping.javaStateForPaletteIndex(index) == BedrockBlockMapping.UNMAPPED) {
+                continue;
+            }
+            if (first < 0) {
+                first = index;
+            } else if (mapping.javaStateForPaletteIndex(index)
+                    != mapping.javaStateForPaletteIndex(first)) {
+                second = index;
+            }
+        }
+        check(second > 0, "two distinguishable palette entries exist");
+
+        ByteBuf data = Unpooled.buffer();
+        try {
+            data.writeByte(8);      // sub-chunk version with an explicit storage count
+            data.writeByte(1);      // one storage
+            data.writeByte((1 << 1) | 1);   // one bit per block, runtime ids
+            // Bedrock index 0 selects palette entry 0, index 1 selects entry 1, the rest entry 0.
+            int[] words = new int[(4096 + 31) / 32];
+            words[0] = 0b10;
+            for (int word : words) {
+                data.writeIntLE(word);
+            }
+            writeBedrockVarInt(data, 2);
+            writeBedrockVarInt(data, first);
+            writeBedrockVarInt(data, second);
+
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false);
+            BedrockChunkReader.Column column = reader.read(data, 1, 0);
+            equal(1, column.sections().length, "one section decoded");
+            int[] states = column.sections()[0];
+            check(states != null, "the section carries block states");
+
+            // Bedrock index 0 is x=0,z=0,y=0, which is Java index 0.
+            equal(mapping.javaStateForPaletteIndex(first), states[0], "first block translated");
+            // Bedrock index 1 is x=0,z=0,y=1, which is Java index 256 - the transposition under test.
+            equal(mapping.javaStateForPaletteIndex(second), states[256], "Y-fastest order transposed");
+            equal(mapping.javaStateForPaletteIndex(first), states[1], "the neighbour along X is unchanged");
+            equal(0, column.unmapped(), "both palette entries resolved");
+        } finally {
+            data.release();
+        }
+    }
+
+    private static void writeBedrockVarInt(ByteBuf buffer, int value) {
+        int zigzag = (value << 1) ^ (value >> 31);
+        while ((zigzag & ~0x7f) != 0) {
+            buffer.writeByte((zigzag & 0x7f) | 0x80);
+            zigzag >>>= 7;
+        }
+        buffer.writeByte(zigzag);
+    }
+
     private static byte[] clientInformation(int packetId) throws Exception {
         JavaPacketWriter packet = new JavaPacketWriter(128);
         packet.writeVarInt(packetId)
@@ -820,13 +907,8 @@ public final class PluginTestMain {
                 Client client = Client.connect(listener.localAddress())) {
             completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
             client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
             readJoinSequence(client);
-
-            // Drive the backend half of the join: start game, then the spawn confirmation without
-            // which a backend never treats the player as present.
-            StartGamePacket start = new StartGamePacket();
-            start.setRuntimeEntityId(42L);
-            acceptor.transport.get().sendToFrontend(start);
             awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
             PlayStatusPacket spawn = new PlayStatusPacket();
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
@@ -1220,16 +1302,13 @@ public final class PluginTestMain {
     /** The facts asserted about one join sequence. */
     private static final class JoinSequence {
         private int entityId;
-        private int chunkCount;
-        private int declaredBatchSize;
         private double spawnY;
         private int teleportId;
-        private String greeting = "";
     }
 
     /**
-     * Reads Join Game through the first system message, asserting the reference-compatible order in
-     * PLAY-027 along the way.
+     * Reads Join Game through the spawn teleport, asserting the reference-compatible order in
+     * PLAY-027. Terrain is not part of this sequence any more: it arrives from the backend.
      */
     private static JoinSequence readJoinSequence(Client client) throws Exception {
         JoinSequence sequence = new JoinSequence();
@@ -1263,19 +1342,6 @@ public final class PluginTestMain {
         expectPacketId(client, 0x5f, "view distance");
         expectPacketId(client, 0x6f, "simulation distance");
         expectPacketId(client, 0x5e, "view position");
-        expectPacketId(client, 0x0c, "chunk batch start");
-
-        while (true) {
-            JavaPacketReader reader = new JavaPacketReader(client.read(FRAME_BYTES));
-            int packetId = reader.readVarInt();
-            if (packetId == 0x0b) {
-                sequence.declaredBatchSize = reader.readVarInt();
-                reader.requireFullyRead();
-                break;
-            }
-            equal(0x2d, packetId, "chunk data and light id");
-            sequence.chunkCount++;
-        }
 
         JavaPacketReader position = new JavaPacketReader(client.read(FRAME_BYTES));
         equal(0x48, position.readVarInt(), "position and look id");
@@ -1290,19 +1356,19 @@ public final class PluginTestMain {
         position.readFloat();
         equal(0, position.readInt(), "spawn teleport is absolute");
         position.requireFullyRead();
-
-        JavaPacketReader event = new JavaPacketReader(client.read(FRAME_BYTES));
-        equal(0x26, event.readVarInt(), "change game state id");
-        equal(13, event.readVarInt(), "level chunks loaded reason");
-        equal(0F, event.readFloat(), "reason 13 carries zero");
-        event.requireFullyRead();
-
-        JavaPacketReader chat = new JavaPacketReader(client.read(FRAME_BYTES));
-        equal(0x79, chat.readVarInt(), "system chat id");
-        byte[] remaining = chat.readRemaining();
-        sequence.greeting = readPlainNbtText(Arrays.copyOf(remaining, remaining.length - 1));
-        equal(0, (int) remaining[remaining.length - 1], "system chat is not an overlay");
         return sequence;
+    }
+
+    /** The backend Start Game a direct frontend has to see before it can send Join Game. */
+    private static void sendBackendStartGame(RecordingAcceptor acceptor, long runtimeEntityId)
+            throws Exception {
+        StartGamePacket start = new StartGamePacket();
+        start.setRuntimeEntityId(runtimeEntityId);
+        start.setDimensionId(0);
+        start.setBlockNetworkIdsHashed(false);
+        start.setPlayerPosition(org.cloudburstmc.math.vector.Vector3f.from(8.5F, 65.62F, 8.5F));
+        start.setRotation(org.cloudburstmc.math.vector.Vector2f.ZERO);
+        acceptor.transport.get().sendToFrontend(start);
     }
 
     private static void expectPacketId(Client client, int expected, String detail) throws Exception {
@@ -1509,7 +1575,7 @@ public final class PluginTestMain {
         private final RecordingConnection connection = new RecordingConnection();
         private final AtomicReference<FrontendTransport> transport = new AtomicReference<>();
         private final AtomicReference<Boolean> closed = new AtomicReference<>(false);
-        private final AtomicReference<Boolean> releasedPacket = new AtomicReference<>(false);
+        private final AtomicReference<LevelChunkPacket> offered = new AtomicReference<>();
 
         @Override
         public FrontendDescriptor descriptor() {
@@ -1525,8 +1591,8 @@ public final class PluginTestMain {
             this.transport.set(transport);
             LevelChunkPacket packet = new LevelChunkPacket();
             packet.setData(Unpooled.buffer(0));
+            offered.set(packet);
             transport.sendToFrontend(packet);
-            releasedPacket.set(packet.refCnt() == 0);
             opened.countDown();
             return new FrontendOpenResult.Accepted(connection);
         }

@@ -1,0 +1,93 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "bedrock-2168-block-mapping",
+  "artifact_path": "endlink-plugin/src/main/resources/org/endstone/endlinkjava/plugin/bedrock-2168-blocks.txt",
+  "description": "One numeric pair per Bedrock 2168 block-state palette entry: the runtime id a backend sends, and the Java 776 block-state id it renders as. No identifier, state name, or version is carried.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "cross-edition",
+      "version": "26.2",
+      "protocol": 776
+    },
+    {
+      "edition": "bedrock",
+      "version": "1.26.40",
+      "protocol": 2168
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "cloudburst-bedrock-data",
+      "role": "generator-input",
+      "url": "https://github.com/CloudburstMC/Data",
+      "revision": "commit:040a6cc9f96d5c3b131467b81a7939f94a5a8432",
+      "license": "Apache-2.0 at repository level",
+      "license_url": "https://raw.githubusercontent.com/CloudburstMC/Data/master/LICENSE",
+      "digests": [
+        {
+          "algorithm": "sha256",
+          "value": "26826e766aa0916d757706adbbb53da0f548308a14ab0ff389db9dec9b297aca"
+        }
+      ]
+    },
+    {
+      "source_id": "geyser-cross-edition-mappings",
+      "role": "generator-input",
+      "url": "https://github.com/GeyserMC/mappings",
+      "revision": "commit:e2d4e91c1a8534a82162811163de2094b9882bd3",
+      "license": "MIT for original contributor work; explicit no-relicensing caveat for Minecraft/Mojang data",
+      "license_url": "https://raw.githubusercontent.com/GeyserMC/mappings/master/LICENSE",
+      "digests": [
+        {
+          "algorithm": "sha256",
+          "value": "b70797b2ce0d47bef552861562fbdb037201e9763db8cfa59e0a06e55eff0aa8"
+        }
+      ]
+    },
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateBedrockBlockMapping.java",
+    "tool_revision": "generator:bedrock-2168-block-mapping-v1",
+    "command": "java tools/GenerateBedrockBlockMapping.java --bedrock-palette <block_palette.nbt> --java-to-bedrock <blocks.nbt> --blocks-report <generated/reports/blocks.json> --output endlink-plugin/src/main/resources/org/endstone/endlinkjava/plugin/bedrock-2168-blocks.txt",
+    "environment": "JDK 21 single-file source launch; both third-party inputs verified against their pinned SHA-256 before any value is read",
+    "steps": [
+      "Verify each input against its pinned digest and refuse any other artifact.",
+      "Key every Bedrock palette entry by identifier plus its exact state set.",
+      "Resolve each of the 32,366 Java block states to a Bedrock entry, defaulting the Bedrock identifier to the Java block's own and adding the minecraft namespace when the mapping omits it.",
+      "Where several Java states collapse onto one Bedrock state, keep the lowest Java state id so the choice is deterministic.",
+      "Emit one line per Bedrock palette entry, in palette order, carrying only the network id and the Java state id; a Bedrock state with no Java counterpart emits -1.",
+      "Discard every identifier, state name, version field and input file structure."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "b9483010cedd0420fed6a639b2fab567f02c02aeeb75af9fd06ef06d683f4d42",
+    "size_bytes": 311216
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "repository maintainer, recorded 2026-08-25",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The maintainer decided on 2026-08-25 to lift the blocked-data-origin-review status on CloudburstMC/Data and GeyserMC/mappings for this use, which is what admitted this artifact; see provenance/sources.toml for both entries and the risk each still carries. The output is numbers only: no identifier, state name, version, or structure from any input survives. All 32,366 Java states resolved, and 11,553 of the 17,499 Bedrock states have a Java counterpart; the remainder are Bedrock-only and render as air. Known skew: the Java-to-Bedrock input was generated for Bedrock 1.26.30.5 while the backend runs 2168, so a block changed after 1.26.30.5 can map wrongly rather than fail loudly."
+  }
+}

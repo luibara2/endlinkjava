@@ -4,17 +4,22 @@
  */
 package org.endstone.endlinkjava.plugin;
 
-import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import io.netty.buffer.ByteBuf;
+import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
+import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.endstone.proxy.frontend.FrontendConnection;
 import org.endstone.endlinkjava.auth.AuthenticatedProfile;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Column;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Dense;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Section;
+import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Uniform;
 import org.endstone.endlinkjava.protocol.latest.Java776ChunkEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
@@ -54,9 +59,8 @@ import java.util.function.Consumer;
 /**
  * The protocol-776 play state for one authenticated Java connection.
  *
- * <p>It sends the reference-compatible join sequence ({@code PLAY-027}), then relays movement and
- * chat between the Java client and the Endlink backend. Terrain currently comes from
- * {@link PlaceholderWorld} rather than the backend, for the reason documented there.
+ * <p>It sends the reference-compatible join sequence ({@code PLAY-027}), then relays terrain,
+ * movement and chat between the Java client and the Endlink backend.
  */
 final class JavaPlaySession {
     /** The initial teleport the client must acknowledge before movement is accepted ({@code PLAY-030}). */
@@ -71,6 +75,7 @@ final class JavaPlaySession {
     private static final long KEEP_ALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
     private static final long KEEP_ALIVE_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(15);
     private static final int MAX_QUEUED_BEDROCK_PACKETS = 256;
+    private static final long BACKEND_START_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(20);
     private static final String DIMENSION_TYPE_REGISTRY = "minecraft:dimension_type";
     private static final String BIOME_REGISTRY = "minecraft:worldgen/biome";
     private static final String OVERWORLD = "minecraft:overworld";
@@ -91,7 +96,9 @@ final class JavaPlaySession {
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
     private final Java776ChunkEncoder chunkEncoder;
-    private final PlaceholderWorld world;
+    private final BedrockBlockMapping blockMapping;
+    private final int airStateId;
+    private final int biomeId;
     private final AuthenticatedProfile profile;
     private final FrontendConnection frontend;
     private final Consumer<String> logger;
@@ -104,7 +111,10 @@ final class JavaPlaySession {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean joined;
+    private volatile boolean terrainReady;
     private volatile long bedrockRuntimeEntityId;
+    private volatile BedrockDimension dimension;
+    private volatile BedrockChunkReader chunkReader;
 
     private boolean teleportAcknowledged;
     private double x;
@@ -136,31 +146,50 @@ final class JavaPlaySession {
         this.logger = Objects.requireNonNull(logger, "logger");
         this.handshake = new BedrockClientHandshake(frontend::sendToProxy, logger);
 
-        int biomeId = facts.catalog().entryIndex(BIOME_REGISTRY, DEFAULT_BIOME).orElseThrow(
+        this.biomeId = facts.catalog().entryIndex(BIOME_REGISTRY, DEFAULT_BIOME).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no " + DEFAULT_BIOME + " biome"));
         int biomeCount = facts.catalog().entryCount(BIOME_REGISTRY).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
-        this.world = new PlaceholderWorld(facts, biomeId);
+        this.airStateId = facts.requireBlockStateId("minecraft:air");
+        this.blockMapping = BedrockBlockMapping.load();
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
-                world.airStateId(),
+                airStateId,
                 biomeCount
         );
     }
 
-    /** Sends Join Game and everything the client needs before it stops showing the loading screen. */
+    /**
+     * Sends Join Game once the backend has said where the player is. Terrain is not produced here:
+     * it arrives from the backend and is forwarded as it comes.
+     */
     void join() throws IOException {
-        int dimensionTypeId = facts.catalog().entryIndex(DIMENSION_TYPE_REGISTRY, OVERWORLD).orElseThrow(
-                () -> new JavaProtocolException("generated catalog has no " + OVERWORLD + " dimension"));
+        try {
+            if (!handshake.awaitStartGame(BACKEND_START_TIMEOUT_MILLIS)) {
+                throw new JavaProtocolException("Endlink backend never sent Start Game");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new JavaProtocolException("interrupted while waiting for the backend", exception);
+        }
 
-        x = 0.5;
-        y = PlaceholderWorld.spawnY();
-        z = 0.5;
+        BedrockDimension bedrockDimension = BedrockDimension.of(handshake.dimension());
+        dimension = bedrockDimension;
+        int dimensionTypeId = facts.catalog()
+                .entryIndex(DIMENSION_TYPE_REGISTRY, bedrockDimension.javaDimensionType())
+                .orElseThrow(() -> new JavaProtocolException(
+                        "generated catalog has no " + bedrockDimension.javaDimensionType()));
+
+        x = handshake.spawnPosition().getX();
+        y = handshake.spawnPosition().getY() - BEDROCK_EYE_HEIGHT;
+        z = handshake.spawnPosition().getZ();
+        yaw = handshake.spawnRotation().getY();
+        pitch = handshake.spawnRotation().getX();
 
         channel.write(encoder.joinGame(new JoinGame(
                 JAVA_ENTITY_ID,
                 false,
-                List.of(OVERWORLD),
+                List.of(bedrockDimension.javaDimensionType()),
                 maximumPlayers,
                 VIEW_DISTANCE,
                 SIMULATION_DISTANCE,
@@ -169,14 +198,14 @@ final class JavaPlaySession {
                 false,
                 new SpawnInfo(
                         dimensionTypeId,
-                        OVERWORLD,
+                        bedrockDimension.javaDimensionType(),
                         0L,
                         Java776Packets.GAME_MODE_SURVIVAL,
                         Java776Packets.GAME_MODE_ABSENT,
                         false,
-                        true,
+                        false,
                         0,
-                        PlaceholderWorld.SEA_LEVEL
+                        bedrockDimension.seaLevel()
                 ),
                 true,
                 false
@@ -184,30 +213,80 @@ final class JavaPlaySession {
         channel.write(encoder.changeDifficulty(2, false));
         channel.write(encoder.setChunkCacheRadius(VIEW_DISTANCE));
         channel.write(encoder.setSimulationDistance(SIMULATION_DISTANCE));
-        channel.write(encoder.setChunkCacheCenter(0, 0));
-
-        sendChunkBatch();
+        channel.write(encoder.setChunkCacheCenter(chunkOf(x), chunkOf(z)));
 
         // An absolute initial teleport: no relative flags, zero delta (PLAY-030).
-        channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, 0, 0, 0));
-        channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
+        channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
         joined = true;
         flushQueuedMessages();
-        sendSystemMessage("EndlinkJava: connected as " + prefixedName()
-                + ". Terrain is a placeholder; movement and chat reach the backend.");
     }
 
-    private void sendChunkBatch() throws IOException {
-        int count = 0;
-        channel.write(encoder.chunkBatchStart());
-        for (int chunkX = -CHUNK_RADIUS; chunkX <= CHUNK_RADIUS; chunkX++) {
-            for (int chunkZ = -CHUNK_RADIUS; chunkZ <= CHUNK_RADIUS; chunkZ++) {
-                Column column = world.column(chunkX, chunkZ);
-                channel.write(chunkEncoder.levelChunkWithLight(column));
-                count++;
-            }
+    /**
+     * Forwards one backend chunk to the Java client. The client stays on its loading screen until the
+     * column it is standing in arrives, so delivering that column is what releases it.
+     */
+    private void onLevelChunk(LevelChunkPacket packet) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null || packet.getData() == null) {
+            return;
         }
-        channel.write(encoder.chunkBatchFinished(count));
+        if (packet.isCachingEnabled()) {
+            logUnhandled("blob-cached chunk, which carries no inline block data");
+            return;
+        }
+        try {
+            ByteBuf data = packet.getData().slice();
+            BedrockChunkReader.Column decoded = chunkReader().read(
+                    data,
+                    Math.min(packet.getSubChunksLength(), bedrockDimension.sections()),
+                    airStateId);
+
+            List<Section> sections = new java.util.ArrayList<>(bedrockDimension.sections());
+            for (int index = 0; index < bedrockDimension.sections(); index++) {
+                int[] blocks = index < decoded.sections().length ? decoded.sections()[index] : null;
+                sections.add(blocks == null
+                        ? new Uniform(airStateId, biomeId)
+                        : new Dense(blocks, biomeId));
+            }
+            Column column = new Column(
+                    packet.getChunkX(),
+                    packet.getChunkZ(),
+                    bedrockDimension.minimumY(),
+                    sections);
+
+            channel.write(encoder.chunkBatchStart());
+            channel.write(chunkEncoder.levelChunkWithLight(column));
+            channel.write(encoder.chunkBatchFinished(1));
+            if (decoded.unmapped() > 0) {
+                logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
+            }
+            releaseLoadingScreen(packet.getChunkX(), packet.getChunkZ());
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not translate a backend chunk: " + exception);
+        }
+    }
+
+    /** Ends the Java client's loading screen once the column it spawned in has been delivered. */
+    private void releaseLoadingScreen(int chunkX, int chunkZ) throws IOException {
+        if (terrainReady || chunkX != chunkOf(x) || chunkZ != chunkOf(z)) {
+            return;
+        }
+        terrainReady = true;
+        channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
+        sendSystemMessage("EndlinkJava: connected as " + prefixedName() + ".");
+    }
+
+    private BedrockChunkReader chunkReader() {
+        BedrockChunkReader reader = chunkReader;
+        if (reader == null) {
+            reader = new BedrockChunkReader(blockMapping, handshake.blockNetworkIdsHashed());
+            chunkReader = reader;
+        }
+        return reader;
+    }
+
+    private static int chunkOf(double coordinate) {
+        return Math.floorDiv((int) Math.floor(coordinate), 16);
     }
 
     /** Runs the play loop until the client leaves or the connection fails. */
@@ -370,6 +449,10 @@ final class JavaPlaySession {
             }
             return;
         }
+        if (packet instanceof LevelChunkPacket chunk) {
+            onLevelChunk(chunk);
+            return;
+        }
         if (packet instanceof TextPacket text) {
             String message = text.getMessage() == null ? "" : text.getMessage();
             String source = text.getSourceName();
@@ -390,7 +473,7 @@ final class JavaPlaySession {
             channel.write(encoder.positionAndLook(
                     SPAWN_TELEPORT_ID,
                     position.getX(),
-                    position.getY() - 1.62,
+                    position.getY() - BEDROCK_EYE_HEIGHT,
                     position.getZ(),
                     0, 0, 0,
                     move.getRotation() == null ? yaw : move.getRotation().getY(),

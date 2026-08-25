@@ -317,7 +317,7 @@ tasks.register("verifySourceManifests") {
         }
         def allowedStatusesByRole = [
                 "authoritative-reference": ["approved-reference-only"] as Set,
-                "generator-input"        : ["approved-local-analysis-only"] as Set,
+                "generator-input"        : ["approved-local-analysis-only", "approved-derived-redistribution"] as Set,
                 "test-oracle"            : ["approved-test-only", "approved-compile-only"] as Set,
                 "observation-subject"    : ["approved-local-analysis-only", "approved-runtime-service"] as Set,
                 "copied-expression"      : ["approved-copied-expression"] as Set

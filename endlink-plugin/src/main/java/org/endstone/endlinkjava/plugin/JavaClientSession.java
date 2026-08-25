@@ -80,6 +80,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final long BYTE_BURST = 4L * 1_024 * 1_024;
     private static final int MAX_CONFIGURATION_PACKETS = 16;
     private static final String LEAVE_REASON = "Java connection closed";
+    private static final int MAX_PENDING_BACKEND_PACKETS = 512;
 
     private final Socket socket;
     private final EndlinkJavaConfig config;
@@ -110,6 +111,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final AtomicReference<Thread> runnerThread = new AtomicReference<>();
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Backend packets that arrived before the play state existed. Guarded by lifecycleLock. */
+    private final java.util.List<BedrockPacket> pendingBackendPackets = new java.util.ArrayList<>();
 
     private volatile JavaPacketStream packets;
     private volatile JavaPlaySession playSession;
@@ -376,14 +379,33 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 config.maximumPlayers(),
                 logger
         );
+        java.util.List<BedrockPacket> queued;
         synchronized (lifecycleLock) {
             if (closed.get()) {
                 throw new IOException("Java connection closed before its play state started");
             }
             playSession = play;
+            queued = java.util.List.copyOf(pendingBackendPackets);
+            pendingBackendPackets.clear();
+        }
+        for (BedrockPacket packet : queued) {
+            deliverToPlay(play, packet);
         }
         play.join();
         play.run();
+    }
+
+    /** Hands one owned backend packet to the play state and always releases it afterwards. */
+    private void deliverToPlay(JavaPlaySession play, BedrockPacket packet) {
+        try {
+            if (!closed.get()) {
+                play.onBedrockPacket(packet);
+            }
+        } catch (RuntimeException exception) {
+            safeLog("Dropped one backend packet the Java relay could not handle: " + concise(exception));
+        } finally {
+            ReferenceCountUtil.release(packet);
+        }
     }
 
     /** The Java socket operations the play state borrows, with this session's write serialization. */
@@ -501,12 +523,18 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
         FrontendConnection connection;
         ScheduledFuture<?> deadline;
+        java.util.List<BedrockPacket> abandoned;
         synchronized (lifecycleLock) {
             connection = frontendConnection;
             frontendConnection = null;
             deadline = deadlineTask;
             deadlineTask = null;
             deadlineGeneration++;
+            abandoned = java.util.List.copyOf(pendingBackendPackets);
+            pendingBackendPackets.clear();
+        }
+        for (BedrockPacket packet : abandoned) {
+            ReferenceCountUtil.release(packet);
         }
         if (deadline != null) {
             deadline.cancel(false);
@@ -771,17 +799,24 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final class RelayFrontendTransport implements FrontendTransport {
         @Override
         public void sendToFrontend(BedrockPacket packet) {
-            try {
-                JavaPlaySession play = playSession;
-                if (play != null && !closed.get()) {
-                    play.onBedrockPacket(packet);
+            JavaPlaySession play = playSession;
+            if (play == null) {
+                // The backend can finish its own login before the Java client finishes
+                // configuration, and Start Game is exactly the packet that arrives first. Dropping
+                // it would leave the play state with no dimension or spawn to join into.
+                synchronized (lifecycleLock) {
+                    play = playSession;
+                    if (play == null) {
+                        if (!closed.get() && pendingBackendPackets.size() < MAX_PENDING_BACKEND_PACKETS) {
+                            pendingBackendPackets.add(packet);
+                            return;
+                        }
+                        ReferenceCountUtil.release(packet);
+                        return;
+                    }
                 }
-            } catch (RuntimeException exception) {
-                safeLog("Dropped one backend packet the Java relay could not handle: "
-                        + concise(exception));
-            } finally {
-                ReferenceCountUtil.release(packet);
             }
+            deliverToPlay(play, packet);
         }
 
         @Override
