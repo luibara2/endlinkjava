@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "endlink-plugin-integration-vectors",
   "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
-  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, and direct frontend lifecycle.",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, and the encrypted configuration-to-play boundary.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -48,13 +48,14 @@
     "steps": [
       "Construct Java client frames, identities, profiles, timeouts, and socket races locally from the project protocol specification.",
       "Implement a minimal fake Endlink acceptor/connection against the pinned public host contract.",
-      "Assert online-only admission, canonical identity replacement, prefix registration, reference release, and bounded teardown without a real account or backend."
+      "Assert online-only admission, canonical identity replacement, prefix registration, reference release, and bounded teardown without a real account or backend.",
+      "Add the brand, tags, and both Finish Configuration packets to the encrypted/compressed loopback walkthrough, plus the play-state disconnect, its terminal-write assertion, and the unacknowledged-configuration deadline."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "e72c7ce3e5646e3e6078886fe52320754b1ac586ef7d1b304bb53ebbfd2a70b8",
-    "size_bytes": 47418
+    "sha256": "4950b1705ef4fe74118534bc716c7d127eaaf8f7c97d1a9c126a45ee6e74f293",
+    "size_bytes": 54264
   },
   "review": {
     "status": "approved",

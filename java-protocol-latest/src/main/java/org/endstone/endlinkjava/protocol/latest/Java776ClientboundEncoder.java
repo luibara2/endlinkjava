@@ -9,9 +9,16 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.MAX_IDENTIFIER_CHARACTERS;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.MAX_REGISTRIES;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTag;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTags;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.KnownPack;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
@@ -22,6 +29,12 @@ public final class Java776ClientboundEncoder {
     public static final String MINECRAFT_VERSION = "26.2";
     public static final KnownPack CORE_PACK = new KnownPack("minecraft", "core", "26.2");
     public static final String VANILLA_FEATURE = "minecraft:vanilla";
+    public static final String BRAND_CHANNEL = "minecraft:brand";
+    public static final String BRAND = "EndlinkJava";
+
+    private static final int MAX_CHANNEL_CHARACTERS = 256;
+    private static final int MAX_PLUGIN_PAYLOAD_BYTES = 32_767;
+    private static final int MAX_BRAND_CHARACTERS = 128;
 
     private static final Pattern PROFILE_NAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
 
@@ -128,8 +141,86 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Configuration Plugin Message ({@code CONFIG-005}, {@code CONFIG-020}). The payload is the rest
+     * of the packet and carries no second length prefix.
+     */
+    public byte[] configurationPluginMessage(String channel, byte[] payload) throws JavaProtocolException {
+        Objects.requireNonNull(channel, "channel");
+        Objects.requireNonNull(payload, "payload");
+        if (channel.isEmpty()) {
+            throw new IllegalArgumentException("channel cannot be empty");
+        }
+        if (payload.length > MAX_PLUGIN_PAYLOAD_BYTES) {
+            throw new IllegalArgumentException(
+                    "plugin payload exceeds " + MAX_PLUGIN_PAYLOAD_BYTES + " bytes");
+        }
+        byte[] copy = payload.clone();
+        return packet(0x01, output -> output
+                .writeString(channel, MAX_CHANNEL_CHARACTERS)
+                .writeBytes(copy));
+    }
+
+    /** The {@code minecraft:brand} plugin message ({@code CONFIG-021}). */
+    public byte[] brandMessage(String brand) throws JavaProtocolException {
+        Objects.requireNonNull(brand, "brand");
+        JavaPacketWriter payload = new JavaPacketWriter(MAX_BRAND_CHARACTERS * 3 + 8);
+        payload.writeString(brand, MAX_BRAND_CHARACTERS);
+        return configurationPluginMessage(BRAND_CHANNEL, payload.toByteArray());
+    }
+
+    /**
+     * One Registry Data packet ({@code CONFIG-016}). Every entry is written with
+     * {@code data-present=false}: the client resolves them from the confirmed core pack
+     * ({@code CONFIG-017}) and this encoder never invents registry NBT.
+     */
+    public byte[] registryData(RegistryData registry) throws JavaProtocolException {
+        Objects.requireNonNull(registry, "registry");
+        List<RegistryEntryRef> entries = registry.entries();
+        return packet(0x07, output -> {
+            output.writeString(registry.registryId(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeVarInt(entries.size());
+            for (RegistryEntryRef entry : entries) {
+                output.writeString(entry.entryId(), MAX_IDENTIFIER_CHARACTERS).writeBoolean(false);
+            }
+        });
+    }
+
+    /** The single Tags packet covering every tagged registry ({@code CONFIG-019}). */
+    public byte[] tags(List<RegistryTags> registries) throws JavaProtocolException {
+        Objects.requireNonNull(registries, "registries");
+        List<RegistryTags> copy = List.copyOf(registries);
+        if (copy.size() > MAX_REGISTRIES) {
+            throw new IllegalArgumentException("tags cannot cover more than " + MAX_REGISTRIES + " registries");
+        }
+        Set<String> unique = new HashSet<>();
+        for (RegistryTags group : copy) {
+            if (!unique.add(group.registryId())) {
+                throw new IllegalArgumentException("tags cover " + group.registryId() + " more than once");
+            }
+        }
+        return packet(0x0d, output -> {
+            output.writeVarInt(copy.size());
+            for (RegistryTags group : copy) {
+                output.writeString(group.registryId(), MAX_IDENTIFIER_CHARACTERS)
+                        .writeVarInt(group.tags().size());
+                for (RegistryTag tag : group.tags()) {
+                    int[] entries = tag.entries();
+                    output.writeString(tag.tagId(), MAX_IDENTIFIER_CHARACTERS).writeVarInt(entries.length);
+                    for (int entry : entries) {
+                        output.writeVarInt(entry);
+                    }
+                }
+            }
+        });
+    }
+
     public byte[] finishConfiguration() throws JavaProtocolException {
         return packet(0x03, ignored -> { });
+    }
+
+    public byte[] playDisconnect(String reason) throws JavaProtocolException {
+        return packet(0x20, output -> output.writeBytes(plainTextNbt(reason)));
     }
 
     public byte[] playKeepAlive(long id) throws JavaProtocolException {

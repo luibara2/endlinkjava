@@ -3,10 +3,11 @@
 Independent Minecraft: Java Edition frontend for Endlink.
 
 > **Status:** the standalone jar now contains a bounded Java TCP listener, status/ping, protocol-776
-> online-mode encryption, Mojang session verification, configuration admission, and the direct
-> Endlink plugin lifecycle. It deliberately disconnects after authenticated admission because join
-> registries, terrain, chat, and movement translation are not implemented. It is **not yet usable
-> for gameplay** and advertises no supported protocol combination.
+> online-mode encryption, Mojang session verification, the complete configuration state in both
+> directions, and the direct Endlink plugin lifecycle. It deliberately disconnects in the play state
+> instead of sending Join Game, because the vanilla registry catalog, terrain, chat, and movement
+> translation are not implemented. It is **not yet usable for gameplay** and advertises no supported
+> protocol combination.
 
 This is a new Apache-2.0 implementation. It does not package, load, link, or derive implementation
 code or mapping data from ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock.

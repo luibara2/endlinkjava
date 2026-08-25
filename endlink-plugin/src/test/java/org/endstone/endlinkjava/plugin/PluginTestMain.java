@@ -92,6 +92,10 @@ public final class PluginTestMain {
         test("absolute login deadline interrupts session verification", this::authenticationDeadline);
         test("online login uses canonical identity and direct Endlink frontend", this::authenticatedBridge);
         test("session verification failure is encrypted and fail closed", this::authenticationFailure);
+        test("missing finish-configuration acknowledgment closes the session",
+                this::configurationAcknowledgmentTimeout);
+        test("a packet other than finish configuration fails closed in play state",
+                this::configurationAcknowledgmentMismatch);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -533,16 +537,22 @@ public final class PluginTestMain {
             success.requireFullyRead();
 
             client.send(new byte[] {3}, FRAME_BYTES);
+            assertBrandMessage(client.read(FRAME_BYTES));
             assertKnownPackOffer(client.read(FRAME_BYTES));
             client.send(clientSettings("cs_CZ"), FRAME_BYTES);
             client.send(selectedCorePack(), FRAME_BYTES);
             assertFeatureOffer(client.read(FRAME_BYTES));
+            assertEmptyTags(client.read(FRAME_BYTES));
+
+            assertFinishConfiguration(client.read(FRAME_BYTES));
+            client.send(new byte[] {0x03}, FRAME_BYTES);
 
             JavaPacketReader disconnect = new JavaPacketReader(client.read(FRAME_BYTES));
-            equal(2, disconnect.readVarInt(), "configuration disconnect id");
+            equal(0x20, disconnect.readVarInt(), "play disconnect id");
             String disconnectReason = readPlainNbtText(disconnect.readRemaining());
             check(disconnectReason.contains("authenticated successfully"),
                     "development boundary is explicit: " + disconnectReason);
+            client.expectClosedWithoutPacket(FRAME_BYTES, "no packet follows the terminal play disconnect");
 
             check(acceptor.opened.await(5, TimeUnit.SECONDS), "frontend opened");
             waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(2),
@@ -588,6 +598,78 @@ public final class PluginTestMain {
         equal(0, acceptor.openCalls.get(), "failed authentication never opens Endlink frontend");
     }
 
+    private void configurationAcknowledgmentTimeout() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(
+                        acceptor,
+                        canonicalVerifier(),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5),
+                        Duration.ofMillis(750),
+                        4,
+                        false
+                );
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+
+            // The client never sends Finish Configuration; only the absolute deadline can end this.
+            waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(4),
+                    "unacknowledged configuration is retired by its absolute deadline");
+            client.expectClosedWithoutPacket(FRAME_BYTES, "deadline close emits no further packet");
+        }
+        equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the deadline");
+    }
+
+    private void configurationAcknowledgmentMismatch() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+
+            // Outbound is already PLAY, so the refusal must use the Play Disconnect identifier.
+            client.send(new byte[] {0x2c}, FRAME_BYTES);
+            JavaPacketReader disconnect = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x20, disconnect.readVarInt(), "play disconnect id");
+            check(readPlainNbtText(disconnect.readRemaining()).contains("Invalid Java protocol sequence"),
+                    "invalid acknowledgment fails closed");
+            client.expectClosedWithoutPacket(FRAME_BYTES, "no packet follows the refusal");
+            waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(2), "session retired");
+        }
+        equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the refusal");
+    }
+
+    private static SessionVerifier canonicalVerifier() {
+        AuthenticatedProfile canonical = new AuthenticatedProfile(
+                UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"),
+                "Canonical_1",
+                List.of()
+        );
+        return request -> canonical;
+    }
+
+    /** Drives one client through login and configuration up to the clientbound Finish Configuration. */
+    private static void completeAuthenticatedConfiguration(Client client, int port) throws Exception {
+        client.send(handshake(776, port, 2), PRE_AUTH_FRAME_BYTES);
+        client.send(loginStart("canonical_1", UUID.randomUUID()), PRE_AUTH_FRAME_BYTES);
+        client.completeEncryptionHandshake();
+
+        JavaPacketReader compression = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+        equal(3, compression.readVarInt(), "set compression id");
+        client.enableCompression(compression.readVarInt());
+
+        JavaPacketReader success = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(2, success.readVarInt(), "login success id");
+        client.send(new byte[] {3}, FRAME_BYTES);
+
+        assertBrandMessage(client.read(FRAME_BYTES));
+        assertKnownPackOffer(client.read(FRAME_BYTES));
+        client.send(clientSettings("en_US"), FRAME_BYTES);
+        client.send(selectedCorePack(), FRAME_BYTES);
+        assertFeatureOffer(client.read(FRAME_BYTES));
+        assertEmptyTags(client.read(FRAME_BYTES));
+        assertFinishConfiguration(client.read(FRAME_BYTES));
+    }
+
     private static JavaTcpListener listener(RecordingAcceptor acceptor, SessionVerifier verifier)
             throws Exception {
         return listener(acceptor, verifier, Duration.ofSeconds(5), 4, false);
@@ -618,6 +700,26 @@ public final class PluginTestMain {
             int maximumConnectionsPerAddress,
             boolean verifyClientIp
     ) throws Exception {
+        return listener(
+                acceptor,
+                verifier,
+                handshakeTimeout,
+                loginTimeout,
+                Duration.ofSeconds(5),
+                maximumConnectionsPerAddress,
+                verifyClientIp
+        );
+    }
+
+    private static JavaTcpListener listener(
+            RecordingAcceptor acceptor,
+            SessionVerifier verifier,
+            Duration handshakeTimeout,
+            Duration loginTimeout,
+            Duration configurationTimeout,
+            int maximumConnectionsPerAddress,
+            boolean verifyClientIp
+    ) throws Exception {
         int port = unusedPort();
         acceptor.port.set(port);
         EndlinkJavaConfig config = testConfig(
@@ -625,6 +727,7 @@ public final class PluginTestMain {
                 "Standalone test",
                 handshakeTimeout,
                 loginTimeout,
+                configurationTimeout,
                 maximumConnectionsPerAddress,
                 verifyClientIp
         );
@@ -665,6 +768,26 @@ public final class PluginTestMain {
             int maximumConnectionsPerAddress,
             boolean verifyClientIp
     ) {
+        return testConfig(
+                port,
+                description,
+                handshakeTimeout,
+                loginTimeout,
+                Duration.ofSeconds(5),
+                maximumConnectionsPerAddress,
+                verifyClientIp
+        );
+    }
+
+    private static EndlinkJavaConfig testConfig(
+            int port,
+            String description,
+            Duration handshakeTimeout,
+            Duration loginTimeout,
+            Duration configurationTimeout,
+            int maximumConnectionsPerAddress,
+            boolean verifyClientIp
+    ) {
         return new EndlinkJavaConfig(
                 "127.0.0.1",
                 port,
@@ -674,7 +797,7 @@ public final class PluginTestMain {
                 256,
                 handshakeTimeout,
                 loginTimeout,
-                Duration.ofSeconds(5),
+                configurationTimeout,
                 verifyClientIp,
                 120,
                 32,
@@ -757,6 +880,28 @@ public final class PluginTestMain {
         equal("minecraft", reader.readString(128), "known-pack namespace");
         equal("core", reader.readString(128), "known-pack id");
         equal("26.2", reader.readString(128), "known-pack version");
+        reader.requireFullyRead();
+    }
+
+    private static void assertBrandMessage(byte[] packet) throws Exception {
+        JavaPacketReader reader = new JavaPacketReader(packet);
+        equal(0x01, reader.readVarInt(), "configuration plugin message id");
+        equal(Java776ClientboundEncoder.BRAND_CHANNEL, reader.readString(256), "brand channel");
+        JavaPacketReader payload = new JavaPacketReader(reader.readRemaining());
+        equal(Java776ClientboundEncoder.BRAND, payload.readString(128), "advertised brand");
+        payload.requireFullyRead();
+    }
+
+    private static void assertEmptyTags(byte[] packet) throws Exception {
+        JavaPacketReader reader = new JavaPacketReader(packet);
+        equal(0x0d, reader.readVarInt(), "tags id");
+        equal(0, reader.readVarInt(), "pending catalog tags no registry");
+        reader.requireFullyRead();
+    }
+
+    private static void assertFinishConfiguration(byte[] packet) throws Exception {
+        JavaPacketReader reader = new JavaPacketReader(packet);
+        equal(0x03, reader.readVarInt(), "clientbound finish configuration id");
         reader.requireFullyRead();
     }
 

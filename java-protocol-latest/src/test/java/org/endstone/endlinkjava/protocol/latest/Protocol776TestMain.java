@@ -14,6 +14,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.Category;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryEntryRef;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTag;
+import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryTags;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.*;
 
 /** Dependency-free packet vectors and hostile-input tests for Java protocol 776. */
@@ -42,6 +47,10 @@ public final class Protocol776TestMain {
         test("clientbound status JSON is escaped", this::statusResponse);
         test("clientbound online login sequence fields", this::loginEncoders);
         test("clientbound configuration fields", this::configurationEncoders);
+        test("brand plugin message vector", this::brandPluginMessage);
+        test("registry data and tags vectors", this::registryAndTagVectors);
+        test("configuration catalog order and bounds", this::configurationCatalog);
+        test("play disconnect component", this::playDisconnect);
         test("position correction fields", this::positionCorrection);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
@@ -414,6 +423,130 @@ public final class Protocol776TestMain {
         equal("not ready", readPlainNbtText(disconnect.readRemaining()), "configuration reason");
 
         bytes(new byte[]{3}, encoder.finishConfiguration(), "finish configuration");
+    }
+
+    private void brandPluginMessage() throws Exception {
+        byte[] expected = {
+                0x01,
+                0x0f, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 'b', 'r', 'a', 'n', 'd',
+                0x0b, 'E', 'n', 'd', 'l', 'i', 'n', 'k', 'J', 'a', 'v', 'a'
+        };
+        bytes(expected, encoder.brandMessage(Java776ClientboundEncoder.BRAND), "brand plugin message");
+
+        // The payload consumes the rest of the packet and carries no outer length of its own.
+        JavaPacketReader message = new JavaPacketReader(encoder.brandMessage("Custom"));
+        equal(0x01, message.readVarInt(), "plugin message id");
+        equal(Java776ClientboundEncoder.BRAND_CHANNEL, message.readString(256), "brand channel");
+        JavaPacketReader payload = new JavaPacketReader(message.readRemaining());
+        equal("Custom", payload.readString(128), "brand payload string");
+        payload.requireFullyRead();
+
+        expectIllegalArgument(
+                () -> encoder.configurationPluginMessage("", new byte[0]),
+                "empty plugin channel");
+        expectIllegalArgument(
+                () -> encoder.configurationPluginMessage("minecraft:test", new byte[32_768]),
+                "oversized plugin payload");
+    }
+
+    private void registryAndTagVectors() throws Exception {
+        RegistryData registry = new RegistryData("minecraft:test", List.of(
+                new RegistryEntryRef("minecraft:a"),
+                new RegistryEntryRef("minecraft:b")
+        ));
+        byte[] expectedRegistry = {
+                0x07,
+                0x0e, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 't', 'e', 's', 't',
+                0x02,
+                0x0b, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 'a', 0x00,
+                0x0b, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 'b', 0x00
+        };
+        bytes(expectedRegistry, encoder.registryData(registry), "registry data vector");
+
+        RegistryTags group = new RegistryTags("minecraft:test", 3, List.of(
+                new RegistryTag("minecraft:tag", new int[] {0, 2})
+        ));
+        byte[] expectedTags = {
+                0x0d,
+                0x01,
+                0x0e, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 't', 'e', 's', 't',
+                0x01,
+                0x0d, 'm', 'i', 'n', 'e', 'c', 'r', 'a', 'f', 't', ':', 't', 'a', 'g',
+                0x02, 0x00, 0x02
+        };
+        bytes(expectedTags, encoder.tags(List.of(group)), "tags vector");
+        bytes(new byte[] {0x0d, 0x00}, encoder.tags(List.of()), "empty tags vector");
+
+        expectIllegalArgument(
+                () -> encoder.tags(List.of(group, new RegistryTags("minecraft:test", 3, List.of()))),
+                "duplicate tagged registry");
+    }
+
+    private void configurationCatalog() throws Exception {
+        Java776ConfigurationCatalog pending = Java776ConfigurationCatalog.pendingCore();
+        equal(List.of(), pending.registries(), "pending catalog sends no registry data");
+        equal(List.of(), pending.tags(), "pending catalog sends no tag group");
+        check(!pending.coversEveryCategory(), "pending catalog is not a complete registry catalog");
+
+        equal(27, Category.values().length, "declared dynamic registry categories");
+        equal(
+                "CHAT_TYPE,BIOME,DIALOG,DAMAGE_TYPE,TRIM_MATERIAL,TRIM_PATTERN,BANNER_PATTERN,"
+                        + "ENCHANTMENT,PAINTING_VARIANT,JUKEBOX_SONG,INSTRUMENT,WOLF_VARIANT,"
+                        + "WOLF_SOUND_VARIANT,CAT_VARIANT,CAT_SOUND_VARIANT,CHICKEN_VARIANT,"
+                        + "CHICKEN_SOUND_VARIANT,COW_VARIANT,COW_SOUND_VARIANT,FROG_VARIANT,"
+                        + "PIG_VARIANT,PIG_SOUND_VARIANT,ZOMBIE_NAUTILUS_VARIANT,WORLD_CLOCK,"
+                        + "TIMELINE,DIMENSION_TYPE,SULFUR_CUBE_ARCHETYPE",
+                String.join(",", Arrays.stream(Category.values()).map(Enum::name).toList()),
+                "deterministic declared category order"
+        );
+
+        expectIllegalArgument(
+                () -> new RegistryData("minecraft:test", List.of(
+                        new RegistryEntryRef("minecraft:a"),
+                        new RegistryEntryRef("minecraft:a"))),
+                "duplicate registry entry");
+        expectIllegalArgument(() -> new RegistryEntryRef(""), "empty entry identifier");
+        expectIllegalArgument(
+                () -> new RegistryEntryRef("a".repeat(257)),
+                "oversized entry identifier");
+        expectIllegalArgument(() -> new RegistryTag("minecraft:tag", new int[] {-1}), "negative tag index");
+        expectIllegalArgument(
+                () -> new RegistryTags("minecraft:test", 2, List.of(
+                        new RegistryTag("minecraft:tag", new int[0]),
+                        new RegistryTag("minecraft:tag", new int[0]))),
+                "duplicate tag");
+        expectIllegalArgument(
+                () -> new RegistryTags("minecraft:test", 2, List.of(
+                        new RegistryTag("minecraft:tag", new int[] {2}))),
+                "tag index outside its registry");
+        expectIllegalArgument(
+                () -> Java776ConfigurationCatalog.of(
+                        List.of(
+                                new RegistryData("minecraft:test", List.of()),
+                                new RegistryData("minecraft:test", List.of())),
+                        List.of()),
+                "catalog declares one registry twice");
+        expectIllegalArgument(
+                () -> Java776ConfigurationCatalog.of(
+                        List.of(new RegistryData("minecraft:test", List.of(
+                                new RegistryEntryRef("minecraft:a")))),
+                        List.of(new RegistryTags("minecraft:test", 2, List.of()))),
+                "tag group contradicts its registry size");
+
+        Java776ConfigurationCatalog catalog = Java776ConfigurationCatalog.of(
+                List.of(new RegistryData("minecraft:test", List.of(new RegistryEntryRef("minecraft:a")))),
+                List.of(new RegistryTags("minecraft:test", 1, List.of(
+                        new RegistryTag("minecraft:tag", new int[] {0}))))
+        );
+        equal(1, catalog.registries().size(), "catalog preserves its registry list");
+        equal("minecraft:test", catalog.registries().get(0).registryId(), "catalog registry identifier");
+        check(!catalog.coversEveryCategory(), "partial catalog is not a complete registry catalog");
+    }
+
+    private void playDisconnect() throws Exception {
+        JavaPacketReader disconnect = new JavaPacketReader(encoder.playDisconnect("not ready"));
+        equal(0x20, disconnect.readVarInt(), "play disconnect id");
+        equal("not ready", readPlainNbtText(disconnect.readRemaining()), "play disconnect reason");
     }
 
     private void positionCorrection() throws Exception {

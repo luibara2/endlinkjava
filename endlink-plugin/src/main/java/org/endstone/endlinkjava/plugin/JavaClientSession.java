@@ -20,9 +20,12 @@ import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
 import org.endstone.endlinkjava.auth.SessionVerificationRequest;
 import org.endstone.endlinkjava.auth.SessionVerifier;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
+import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.DecodedServerbound;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.EncryptionResponse;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.FinishConfiguration;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.Handshake;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.HandshakeIntent;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginAcknowledged;
@@ -71,6 +74,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final int MAX_CONFIGURATION_PACKETS = 16;
     private static final String DEVELOPMENT_DISCONNECT =
             "EndlinkJava authenticated successfully, but standalone terrain translation is not ready yet.";
+    private static final Java776ConfigurationCatalog CONFIGURATION_CATALOG =
+            Java776ConfigurationCatalog.pendingCore();
 
     private final Socket socket;
     private final EndlinkJavaConfig config;
@@ -272,6 +277,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private void handleConfiguration(Handshake handshake, AuthenticatedProfile authenticated)
             throws IOException {
         setStageDeadline(config.configurationTimeout());
+        writePacket(encoder.brandMessage(Java776ClientboundEncoder.BRAND), FRAME_BYTES);
         writePacket(encoder.selectKnownPacks(), FRAME_BYTES);
 
         ClientSettings settings = null;
@@ -300,8 +306,21 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
 
         writePacket(encoder.enabledFeatures(List.of(Java776ClientboundEncoder.VANILLA_FEATURE)), FRAME_BYTES);
+        for (RegistryData registry : CONFIGURATION_CATALOG.registries()) {
+            writePacket(encoder.registryData(registry), FRAME_BYTES);
+        }
+        writePacket(encoder.tags(CONFIGURATION_CATALOG.tags()), FRAME_BYTES);
         openFrontend(handshake, authenticated, settings);
-        sendConfigurationDisconnect(DEVELOPMENT_DISCONNECT);
+
+        // Both directions complete the configuration state, then the session fails closed in PLAY.
+        // Join Game is deliberately never sent: the vanilla registry catalog and the Bedrock
+        // block-state correlation it depends on are still pending provenance review, so an
+        // incoherent world must not be shown.
+        sendFinishConfiguration();
+        setStageDeadline(config.configurationTimeout());
+        requirePacket(FinishConfiguration.class, readDecoded(FRAME_BYTES), "finish configuration");
+        state.receivedFinishConfiguration();
+        sendPlayDisconnect(DEVELOPMENT_DISCONNECT);
     }
 
     private void openFrontend(Handshake handshake, AuthenticatedProfile profile, ClientSettings settings)
@@ -359,6 +378,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                     }
                 } else if (phase == JavaConnectionPhase.CONFIGURATION) {
                     stream.writePacket(encoder.configurationDisconnect(reason), FRAME_BYTES);
+                } else if (phase == JavaConnectionPhase.PLAY) {
+                    stream.writePacket(encoder.playDisconnect(reason), FRAME_BYTES);
                 }
             } catch (IOException | RuntimeException exception) {
                 // Closing the socket is the fail-closed fallback when a disconnect cannot be encoded.
@@ -520,11 +541,21 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
     }
 
-    private void sendConfigurationDisconnect(String reason) throws IOException {
+    private void sendFinishConfiguration() throws IOException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            outboundTransitionIndeterminate = true;
+            packets.writePacket(encoder.finishConfiguration(), FRAME_BYTES);
+            state.sentFinishConfiguration();
+            outboundTransitionIndeterminate = false;
+        }
+    }
+
+    private void sendPlayDisconnect(String reason) throws IOException {
         synchronized (outboundProtocolLock) {
             requireOutboundOpen();
             outboundClosing = true;
-            packets.writePacket(encoder.configurationDisconnect(reason), FRAME_BYTES);
+            packets.writePacket(encoder.playDisconnect(reason), FRAME_BYTES);
         }
     }
 
