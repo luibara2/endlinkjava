@@ -16,7 +16,7 @@ dependencies {
 }
 
 def endlinkCompileJar = rootProject.file("../endlink/dist/Endlink.jar")
-def expectedEndlinkSha256 = "9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9"
+def expectedEndlinkSha256 = "62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4"
 def verifyEndlinkCompileJar = tasks.register("verifyEndlinkCompileJar") {
     group = LifecycleBasePlugin.VERIFICATION_GROUP
     description = "Checks the pinned sibling Endlink API compile input."
@@ -60,11 +60,11 @@ def verifyEndlinkCompileJar = tasks.register("verifyEndlinkCompileJar") {
             }
             def manifest = new java.util.jar.Manifest(zip.getInputStream(manifestEntry))
             def attributes = manifest.mainAttributes
-            if (attributes.getValue("Endlink-Plugin-API-Version") != "1") {
-                throw new GradleException("Endlink compile jar must expose plugin API version 1")
+            if (attributes.getValue("Endlink-Plugin-API-Version") != "2") {
+                throw new GradleException("Endlink compile jar must expose plugin API version 2")
             }
-            if (attributes.getValue("Implementation-Version") != "0.4.1") {
-                throw new GradleException("Endlink compile jar must be version 0.4.1")
+            if (attributes.getValue("Implementation-Version") != "0.4.2") {
+                throw new GradleException("Endlink compile jar must be version 0.4.2")
             }
         }
     }

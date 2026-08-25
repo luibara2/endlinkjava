@@ -21,20 +21,20 @@
   ],
   "sources": [
     {
-      "source_id": "endlink-api-1",
+      "source_id": "endlink-api-2",
       "role": "test-oracle",
       "url": "https://github.com/luibara2/endlink",
-      "revision": "commit:1285bac308ff026bf9ce6ad69606215accce4325",
+      "revision": "commit:ec5c6930be5405632d2cd8e476b407de111d32ee",
       "license": "Apache-2.0",
       "license_url": "https://github.com/luibara2/endlink/blob/main/LICENSE",
       "digests": [
         {
           "algorithm": "sha1",
-          "value": "1285bac308ff026bf9ce6ad69606215accce4325"
+          "value": "ec5c6930be5405632d2cd8e476b407de111d32ee"
         },
         {
           "algorithm": "sha256",
-          "value": "9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9"
+          "value": "62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4"
         }
       ]
     }
@@ -44,7 +44,7 @@
     "tool": "EndlinkJava executable test-vector authorship procedure",
     "tool_revision": "procedure:endlink-plugin-integration-v1",
     "command": null,
-    "environment": "JDK 17 loopback sockets, generated ephemeral keys, injected fake verifier, and pinned Endlink API 1 test classes",
+    "environment": "JDK 17 loopback sockets, generated ephemeral keys, injected fake verifier, and pinned Endlink API 2 test classes",
     "steps": [
       "Construct Java client frames, identities, profiles, timeouts, and socket races locally from the project protocol specification.",
       "Implement a minimal fake Endlink acceptor/connection against the pinned public host contract.",

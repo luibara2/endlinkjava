@@ -53,7 +53,7 @@ def standaloneJar = tasks.register("standaloneJar", Jar) {
                 "Automatic-Module-Name": "org.endstone.endlinkjava",
                 "Implementation-Title": "EndlinkJava",
                 "Implementation-Version": project.version,
-                "Endlink-Plugin-API-Version": 1,
+                "Endlink-Plugin-API-Version": 2,
                 "EndlinkJava-SPI-Version": rootProject.ext.endlinkjavaSpiVersion,
                 "EndlinkJava-Core-API-Version": rootProject.ext.endlinkjavaCoreApiVersion,
                 "EndlinkJava-Latest-Java-Protocol": rootProject.ext.latestJavaProtocol

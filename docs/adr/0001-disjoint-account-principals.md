@@ -1,6 +1,6 @@
 # ADR 0001: disjoint account principals and Bedrock XUID claims
 
-- Status: accepted
+- Status: accepted; implemented in pinned Endlink API 2
 - Date: 2026-08-25
 - Owners: Endlink and EndlinkJava
 
@@ -60,8 +60,8 @@ claimed Login Start UUID or name. The `*` prefix remains presentation-only.
 - A backend that requires a genuine Xbox XUID may reject a direct frontend. Such a backend is not
   compatible with a self-signed proxy login; EndlinkJava must fail the join rather than fabricate a
   credential.
-- The change requires an Endlink API/version pin update and tests that inspect the actual forged
-  login claims, not only internal objects.
+- The change is pinned to Endlink API 2; tests inspect the actual forged login claims, not only
+  internal objects.
 
 ## Rejected alternatives
 
@@ -75,7 +75,7 @@ claimed Login Start UUID or name. The `*` prefix remains presentation-only.
 
 ## Verification
 
-The implementation must prove all of the following before Gate 4 is complete:
+The pinned Endlink API 2 implementation proves the identity-boundary portion of Gate 4 with:
 
 - two sessions with the same authority-qualified principal cannot be admitted concurrently;
 - the same UUID under two frontend namespaces produces different principals;

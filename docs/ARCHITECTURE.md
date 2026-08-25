@@ -75,7 +75,7 @@ construct a self-signed Bedrock login chain, or receive a trusted-authentication
 
 ## Required Endlink frontend API
 
-The API is versioned independently of EndlinkJava. The current API-1 attachment spike passes
+The API is versioned independently of EndlinkJava. The current API-2 attachment boundary passes
 Cloudburst `BedrockPacket` objects at the packet boundary because that is Endlink's canonical backend
 model; those host classes are compile-only and are not bundled. Before terrain translation is
 declared complete, registry/palette snapshots and edition-neutral lifecycle events must be added so
@@ -84,7 +84,8 @@ translation logic does not depend on listener internals. The API must settle the
 1. Register and close a frontend connection with the verified remote address.
 2. Create a frontend player from an authenticated Java UUID and profile name without accepting a
    caller-supplied Bedrock login JWT or XUID.
-3. Keep authenticated identity, internal synthetic identity, and displayed name as distinct fields.
+3. Keep authenticated UUID, authority-qualified principal, genuine XUID claim, and displayed name
+   as distinct fields.
 4. Deliver canonical client actions to the selected backend and receive canonical backend events.
 5. Expose the selected backend's edition version, network protocol, dimensions, block/item/biome
    registries, and current runtime palettes as immutable session snapshots.
@@ -160,8 +161,10 @@ silently remove `*` or truncate names into collisions.
 
 [ADR 0001](adr/0001-disjoint-account-principals.md) requires authority-qualified internal principals
 and forbids synthesizing an XUID for a Java account. Endlink must send an empty direct-frontend XUID
-while using `direct-frontend:<frontend-id>:<Mojang UUID>` for account correlation. Gate 4 remains open
-until that Endlink contract is implemented, pinned, and exercised through the forged backend login.
+while using `direct-frontend:<frontend-id>:<Mojang UUID>` for account correlation. Endlink API 2 now
+implements that contract, and its regression tests inspect the forged backend identity, XUID, and
+PlayFab claims. The remaining Gate 4 evidence is tracked separately from this completed identity
+boundary.
 
 ## Version evolution
 

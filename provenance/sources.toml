@@ -48,6 +48,28 @@ risk = "The pinned commit is local-only until published; the build verifies both
 notes = "Endlink standaloneJar/test passed; the exact host jar is required only for EndlinkJava compilation and integration tests."
 
 [[source]]
+id = "endlink-api-2"
+description = "Versioned Endlink 0.4.2 host API with disjoint direct-frontend principals and Xbox claims"
+classification = "permissive-reference"
+url = "https://github.com/luibara2/endlink"
+revision = "commit:ec5c6930be5405632d2cd8e476b407de111d32ee"
+digests = [
+  "git-sha1:ec5c6930be5405632d2cd8e476b407de111d32ee",
+  "sha256:62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4",
+]
+license = "Apache-2.0"
+license_url = "https://github.com/luibara2/endlink/blob/main/LICENSE"
+acquired = "2026-08-25"
+usage = ["compile-only host API version 2", "integration tests", "disjoint principal/runtime claim contract"]
+manifest_roles = ["test-oracle"]
+distribution = "installed separately; Endlink, Cloudburst, and Netty classes are not bundled in EndlinkJava"
+transformation = "none"
+reviewer = "Automated identity-boundary and plugin-contract review"
+status = "approved-compile-only"
+risk = "The pinned commit is local-only until published; the build verifies both commit-derived jar SHA-256 and manifest API/version fields."
+notes = "Endlink test/assemble passed; direct frontends use an authority-qualified principal and empty XUID/PlayFab claims."
+
+[[source]]
 id = "gradle-9.7.0"
 description = "Gradle build tool and generated wrapper bootstrap"
 classification = "permissive-reference"
