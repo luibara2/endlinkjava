@@ -2,12 +2,17 @@
 
 Independent Minecraft: Java Edition frontend for Endlink.
 
-> **Status:** the standalone jar now contains a bounded Java TCP listener, status/ping, protocol-776
-> online-mode encryption, Mojang session verification, the complete configuration state in both
-> directions, and the direct Endlink plugin lifecycle. It deliberately disconnects in the play state
-> instead of sending Join Game, because the vanilla registry catalog, terrain, chat, and movement
-> translation are not implemented. It is **not yet usable for gameplay** and advertises no supported
-> protocol combination.
+> **Status:** a Java player can now join, stand on ground, walk and look around, and exchange chat
+> and commands with the Bedrock backend. The jar contains the Java listener, status/ping, protocol-776
+> online-mode encryption, Mojang session verification, the full configuration state, the generated
+> Java 26.2 registry catalog, the join sequence, chunk and light encoding, keepalives, and the direct
+> Endlink plugin lifecycle.
+>
+> **The world you see is not the backend's world.** Terrain is a flat placeholder. Endlink delivers
+> chunks as hashed Bedrock runtime block ids and protocol 2168 ships no semantic block-state palette,
+> so EndlinkJava cannot yet say what a backend block *is*. Solving that is the next milestone. Until
+> then this is a working end-to-end path, not a finished proxy, and no protocol combination is
+> advertised as supported.
 
 This is a new Apache-2.0 implementation. It does not package, load, link, or derive implementation
 code or mapping data from ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock.

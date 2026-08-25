@@ -232,16 +232,39 @@ This document records independently implementable wire facts. It does not reprod
 - **LEAVE-006**: On a server-side close, use Login Disconnect `0x00`, Configuration Disconnect `0x02`, or Play Disconnect `0x20` for the current stable outbound state, flush with a deadline, then close TCP. Hard-close without a packet when encryption, compression, or a state-registry transition is indeterminate.
 - **LEAVE-007**: Endlink frontend close is idempotent and occurs exactly once. Authentication failure closes without ever attaching it.
 
+## Authoritative confirmation from the official generator
+
+On 2026-08-25 the hash-pinned official 26.2 server artifact
+(`sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a`) was run locally with `--reports`, which is the use
+`docs/PROVENANCE_POLICY.md` permits for an `authoritative-reference-only` source. Neither the jar nor
+the reports are committed. Two results are recorded here as facts.
+
+- **CONFIRM-001**: Every packet identifier this document records was checked against the generated
+  packet report and matched exactly, in all five states and both directions. That covers
+  `WIRE-012` .. `WIRE-016`, `AUTH-001` .. `AUTH-007`, `CONFIG-001` .. `CONFIG-012`, and
+  `PLAY-001` .. `PLAY-020`. No identifier needed correcting.
+- **CONFIRM-002**: The vanilla datapack carries exactly the 27 dynamic registry directories
+  `CONFIG-022` names, confirming both the count and the category list. Their wire identifiers are
+  `minecraft:<directory>`, with the biome registry at `minecraft:worldgen/biome`.
+
 ## UNKNOWN and RELEASE-GATE items
 
 - **UNKNOWN-001**: Protocol 776 requires the trailing Login Success session UUID. The reference sends the all-zero UUID, but its intended vanilla meaning was not established.
-- **UNKNOWN-002**: The exact protocol-776 ordered registry entry identifiers and resulting dynamic numeric IDs are version data outside this wire study.
+- **UNKNOWN-002**: *Superseded by `CONFIRM-002` and `GATE-JAVA-776-001`.* The entry identifiers are now
+  extracted by a reproducible project generator. The resulting numeric ids are **not** a vanilla
+  ordering: the client numbers entries by their position in the Registry Data packets EndlinkJava
+  sends, so the emitted order is itself the contract and is fixed by sorting each registry.
 - **UNKNOWN-003**: The minimum registry/tag subset accepted by an unmodified 26.2 client was not established. The reference sends all 27 dynamic registries and tags.
 - **UNKNOWN-004**: The semantic validation algorithm for the protocol-776 chat checksum was not established.
 - **UNKNOWN-005**: Java feet-position to Bedrock movement-position Y conversion requires Bedrock-side verification.
 - **UNKNOWN-006**: The reference successfully sends an empty Join Game world list, but vanilla-client behavior must be confirmed in EndlinkJava's exact initial sequence.
 
-- **GATE-JAVA-776-001**: Pin and provenance-record the generated registry entry order, Java block-state IDs, biome IDs, and block-entity IDs for protocol 776.
+- **GATE-JAVA-776-001**: *Partly met.* The registry entry order, biome ids, and the default state ids
+  of the fourteen blocks the terrain encoder names are generated, pinned, and manifested by
+  `provenance/java-776-generated-catalog.source.json`; the generator reproduces byte for byte.
+  Outstanding: the full Java block-state table needed for real terrain, block-entity ids, tag
+  memberships, and **maintainer ratification of the redistribution decision**, which no automated
+  review can supply.
 - **GATE-JAVA-776-002**: A stock paid-account 26.2 client completes encryption, Session Server authentication, Login Acknowledged, known-pack negotiation, configuration, and initial Play transition.
 - **GATE-JAVA-776-003**: Confirm whether stock 26.2 always returns `minecraft/core/26.2`; if it does not, implement and provenance-review full registry NBT.
 - **GATE-JAVA-776-004**: Confirm the Login Success session UUID value with a real client and a captured state assertion.
