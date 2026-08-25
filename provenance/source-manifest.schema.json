@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:endlinkjava:provenance:source-manifest:1",
+  "title": "EndlinkJava source artifact manifest",
+  "description": "Provenance for one generated, observed, fixture, or third-party-influenced artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_id",
+    "artifact_path",
+    "description",
+    "classification",
+    "distribution",
+    "contains_third_party_expression",
+    "game_targets",
+    "sources",
+    "generation",
+    "output",
+    "review"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "artifact_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "artifact_path": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "(^|[\\\\/])\\.\\.([\\\\/]|$)"
+      }
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "classification": {
+      "enum": [
+        "generated-facts",
+        "project-observation",
+        "project-authored-synthetic",
+        "approved-third-party-expression"
+      ]
+    },
+    "distribution": {
+      "enum": [
+        "runtime",
+        "test-only",
+        "build-only",
+        "documentation-only",
+        "not-distributed"
+      ]
+    },
+    "contains_third_party_expression": {
+      "type": "boolean"
+    },
+    "game_targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["edition", "version", "protocol"],
+        "properties": {
+          "edition": {
+            "enum": ["java", "bedrock", "cross-edition", "not-applicable"]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "protocol": {
+            "oneOf": [
+              { "type": "integer", "minimum": 0 },
+              { "type": "null" }
+            ]
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "role",
+          "url",
+          "revision",
+          "license",
+          "license_url",
+          "digests"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "role": {
+            "enum": [
+              "authoritative-reference",
+              "generator-input",
+              "test-oracle",
+              "observation-subject",
+              "copied-expression"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "license": {
+            "type": "string",
+            "minLength": 1
+          },
+          "license_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "digests": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["algorithm", "value"],
+              "properties": {
+                "algorithm": {
+                  "enum": ["sha256", "sha1"]
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]+$"
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": { "algorithm": { "const": "sha256" } }
+                  },
+                  "then": {
+                    "properties": { "value": { "minLength": 64, "maxLength": 64 } }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": { "algorithm": { "const": "sha1" } }
+                  },
+                  "then": {
+                    "properties": { "value": { "minLength": 40, "maxLength": 40 } }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "tool",
+        "tool_revision",
+        "command",
+        "environment",
+        "steps",
+        "reproducible"
+      ],
+      "properties": {
+        "method": {
+          "enum": [
+            "manual-independent-authorship",
+            "deterministic-generator",
+            "black-box-minimization",
+            "approved-copy-or-modification"
+          ]
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "reproducible": {
+          "type": "boolean"
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "size_bytes"],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reviewer",
+        "reviewed_on",
+        "redistribution_approved",
+        "notes"
+      ],
+      "properties": {
+        "status": {
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewer": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "reviewed_on": {
+          "oneOf": [
+            { "type": "string", "format": "date" },
+            { "type": "null" }
+          ]
+        },
+        "redistribution_approved": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

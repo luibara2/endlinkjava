@@ -1,0 +1,55 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "replace-me",
+  "artifact_path": "replace/with/repository/relative/path",
+  "description": "Replace with the artifact's precise purpose and contents.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "replace-me",
+      "role": "generator-input",
+      "url": "https://example.invalid/replace-me",
+      "revision": "replace-with-immutable-revision",
+      "license": "replace-with-exact-license-or-terms",
+      "license_url": "https://example.invalid/replace-me-license",
+      "digests": [
+        {
+          "algorithm": "sha256",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "replace-with-project-owned-tool",
+    "tool_revision": "replace-with-immutable-revision",
+    "command": "replace-with-reproducible-command",
+    "environment": "replace-with-JDK-and-platform-requirements",
+    "steps": [
+      "Replace with an exact extraction, minimization, normalization, and sanitization description."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "size_bytes": 0
+  },
+  "review": {
+    "status": "pending",
+    "reviewer": null,
+    "reviewed_on": null,
+    "redistribution_approved": false,
+    "notes": "Template only. Zero digests and placeholder values block approval."
+  }
+}
