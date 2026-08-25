@@ -8,6 +8,9 @@ Independent Minecraft: Java Edition frontend for Endlink.
 > Java 26.2 registry catalog, the join sequence, chunk and light encoding, keepalives, and the direct
 > Endlink plugin lifecycle.
 >
+> A stock 26.2 client has connected once and exposed a real bug (fixed in `7347716`); the retry is
+> still outstanding, so nothing past the configuration state has yet faced a real client.
+>
 > **The world you see is not the backend's world.** Terrain is a flat placeholder. Endlink delivers
 > chunks as hashed Bedrock runtime block ids and protocol 2168 ships no semantic block-state palette,
 > so EndlinkJava cannot yet say what a backend block *is*. Solving that is the next milestone. Until
