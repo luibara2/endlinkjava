@@ -7,7 +7,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        // Deliberately empty: the foundation has no external dependencies.
+        // Deliberately empty: runtime code has no external dependency downloads.
     }
 }
 
@@ -19,5 +19,6 @@ include(
         "java-transport",
         "java-auth",
         "java-protocol-latest",
+        "endlink-plugin",
         "bundle"
 )

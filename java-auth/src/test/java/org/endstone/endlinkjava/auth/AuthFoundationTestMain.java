@@ -7,7 +7,10 @@ package org.endstone.endlinkjava.auth;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -18,6 +21,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -28,6 +32,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
@@ -54,29 +59,45 @@ public final class AuthFoundationTestMain {
         run("profile validation and immutability", this::profileValidation);
         run("strict malformed and oversized JSON rejection", this::jsonBounds);
         run("canonical session request validation", this::sessionRequestValidation);
+        run("authentication admission saturates and refills", this::admissionSaturationAndRefill);
+        run("authentication admission isolates addresses and bounds globally", this::admissionAddressAndGlobalBounds);
+        run("authentication admission applies upstream backoff", this::admissionUpstreamBackoff);
+        run("authentication admission bounds its address cache", this::admissionCacheBound);
+        run("authentication admission is thread safe", this::admissionConcurrency);
         run("HTTP success and request parameters", this::httpSuccess);
         run("HTTP 204 authentication miss", this::httpNoContent);
+        run("HTTP 429 is classified as rate limited", this::httpRateLimited);
+        run("HTTP 429 remains rate limited when its body is truncated", this::httpTruncatedRateLimit);
+        run("observed HTTP 429 survives caller interruption", this::httpInterruptedRateLimit);
         run("HTTP 500 fails closed", this::httpServerFailure);
         run("HTTP response-size bound", this::httpOversize);
         run("HTTP chunked response-size bound", this::httpChunkedOversize);
         run("HTTP request timeout", this::httpTimeout);
         run("HTTP concurrency bound", this::httpConcurrency);
+        run("session verifier closes idempotently", this::verifierClose);
         System.out.println("Java auth foundation tests passed: " + passed);
     }
 
     private void signedSha1Vectors() throws Exception {
-        assertEquals(
-                "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48",
-                signedSha1Of("Notch"),
-                "positive signed hash vector");
-        assertEquals(
-                "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1",
-                signedSha1Of("jeb_"),
-                "negative signed hash vector");
-        assertEquals(
-                "88e16a1019277b15d58faf0541e11910eb756f6",
-                signedSha1Of("simon"),
-                "second positive signed hash vector");
+        InputStream resource = AuthFoundationTestMain.class.getResourceAsStream("signed-sha1-vectors.tsv");
+        if (resource == null) {
+            throw new AssertionError("signed SHA-1 vector resource is missing");
+        }
+        int vectors = 0;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(resource, StandardCharsets.UTF_8))) {
+            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] fields = line.split("\\t", -1);
+                assertEquals(2, fields.length, "signed SHA-1 vector field count");
+                byte[] digest = HexFormat.of().parseHex(fields[0]);
+                assertEquals(fields[1], JavaOnlineCrypto.formatSignedSha1(digest),
+                        "signed SHA-1 representation for " + fields[0]);
+                vectors++;
+            }
+        }
+        assertEquals(4, vectors, "signed SHA-1 vector count");
         expectThrows(IllegalArgumentException.class, () -> JavaOnlineCrypto.formatSignedSha1(new byte[19]));
     }
 
@@ -281,6 +302,131 @@ public final class AuthFoundationTestMain {
                 () -> new JdkSessionVerifier(Duration.ofSeconds(1), Duration.ofSeconds(1), 101));
     }
 
+    private void admissionSaturationAndRefill() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AuthenticationAdmission admission = new AuthenticationAdmission(
+                600,
+                10,
+                60,
+                2,
+                Duration.ofSeconds(5),
+                16,
+                clock::get);
+        InetAddress address = address(10, 0, 0, 1);
+        assertTrue(admission.tryAcquire(address), "first address burst token");
+        assertTrue(admission.tryAcquire(address), "second address burst token");
+        assertTrue(!admission.tryAcquire(address), "address burst saturates");
+        clock.addAndGet(Duration.ofMillis(999).toNanos());
+        assertTrue(!admission.tryAcquire(address), "fractional refill below one token remains rejected");
+        clock.addAndGet(Duration.ofMillis(1).toNanos());
+        assertTrue(admission.tryAcquire(address), "one address token refills after its interval");
+    }
+
+    private void admissionAddressAndGlobalBounds() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AuthenticationAdmission independent = new AuthenticationAdmission(
+                600,
+                10,
+                1,
+                1,
+                Duration.ofSeconds(1),
+                16,
+                clock::get);
+        InetAddress first = address(10, 0, 0, 1);
+        InetAddress second = address(10, 0, 0, 2);
+        assertTrue(independent.tryAcquire(first), "first address admitted");
+        assertTrue(!independent.tryAcquire(first), "first address independently saturated");
+        assertTrue(independent.tryAcquire(second), "second address has an independent bucket");
+
+        AuthenticationAdmission globallyBounded = new AuthenticationAdmission(
+                1,
+                2,
+                600,
+                10,
+                Duration.ofSeconds(1),
+                16,
+                clock::get);
+        assertTrue(globallyBounded.tryAcquire(first), "first global burst token");
+        assertTrue(globallyBounded.tryAcquire(second), "second global burst token");
+        assertTrue(!globallyBounded.tryAcquire(address(10, 0, 0, 3)), "global burst rejects another address");
+        clock.addAndGet(Duration.ofMinutes(1).toNanos());
+        assertTrue(globallyBounded.tryAcquire(address(10, 0, 0, 3)), "global token refills deterministically");
+    }
+
+    private void admissionUpstreamBackoff() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AuthenticationAdmission admission = new AuthenticationAdmission(
+                600,
+                10,
+                600,
+                10,
+                Duration.ofSeconds(5),
+                16,
+                clock::get);
+        InetAddress address = address(192, 0, 2, 1);
+        admission.onUpstreamRateLimited();
+        assertTrue(!admission.tryAcquire(address), "upstream backoff rejects immediately");
+        clock.addAndGet(Duration.ofSeconds(4).toNanos());
+        assertTrue(!admission.tryAcquire(address), "upstream backoff remains active");
+        admission.onUpstreamRateLimited();
+        clock.addAndGet(Duration.ofSeconds(4).toNanos());
+        assertTrue(!admission.tryAcquire(address), "a repeated upstream signal renews full backoff");
+        clock.addAndGet(Duration.ofSeconds(1).toNanos());
+        assertTrue(admission.tryAcquire(address), "renewed upstream backoff expires");
+    }
+
+    private void admissionCacheBound() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AuthenticationAdmission admission = new AuthenticationAdmission(
+                10_000,
+                100,
+                10_000,
+                10,
+                Duration.ofSeconds(1),
+                3,
+                clock::get);
+        for (int index = 0; index < 64; index++) {
+            assertTrue(admission.tryAcquire(address(198, 51, 100, index)), "rotating address admitted");
+            assertTrue(admission.trackedAddressCount() <= 3, "address cache never exceeds its bound");
+        }
+        assertEquals(3, admission.trackedAddressCount(), "address cache reaches but does not exceed bound");
+    }
+
+    private void admissionConcurrency() throws Exception {
+        AtomicLong clock = new AtomicLong();
+        AuthenticationAdmission admission = new AuthenticationAdmission(
+                1,
+                25,
+                1_000,
+                100,
+                Duration.ofSeconds(1),
+                8,
+                clock::get);
+        InetAddress address = address(203, 0, 113, 9);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger admitted = new AtomicInteger();
+        ExecutorService callers = Executors.newFixedThreadPool(16);
+        List<Future<?>> attempts = new ArrayList<>();
+        try {
+            for (int count = 0; count < 100; count++) {
+                attempts.add(callers.submit(() -> {
+                    start.await();
+                    if (admission.tryAcquire(address)) {
+                        admitted.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> attempt : attempts) {
+                attempt.get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            callers.shutdownNow();
+        }
+        assertEquals(25, admitted.get(), "concurrent callers cannot exceed the global burst");
+    }
+
     private void httpSuccess() throws Exception {
         AtomicReference<String> query = new AtomicReference<>();
         try (MockServer server = new MockServer(exchange -> {
@@ -305,6 +451,93 @@ public final class AuthFoundationTestMain {
                     AuthenticationException.Reason.NOT_AUTHENTICATED,
                     () -> server.verifier(Duration.ofSeconds(2), 1)
                             .verify(new SessionVerificationRequest("Player_1", "123abc")));
+        }
+    }
+
+    private void httpRateLimited() throws Exception {
+        try (MockServer server = new MockServer(
+                exchange -> respond(exchange, 429, "rate limited".getBytes(StandardCharsets.UTF_8)))) {
+            expectAuthenticationReason(
+                    AuthenticationException.Reason.RATE_LIMITED,
+                    () -> server.verifier(Duration.ofSeconds(2), 1)
+                            .verify(new SessionVerificationRequest("Player_1", "123abc")));
+        }
+        byte[] oversizedRateLimitBody = new byte[JdkSessionVerifier.MAX_RESPONSE_BYTES + 1];
+        try (MockServer server = new MockServer(exchange -> respond(exchange, 429, oversizedRateLimitBody))) {
+            expectAuthenticationReason(
+                    AuthenticationException.Reason.RATE_LIMITED,
+                    () -> server.verifier(Duration.ofSeconds(2), 1)
+                            .verify(new SessionVerificationRequest("Player_1", "123abc")));
+        }
+    }
+
+    private void httpTruncatedRateLimit() throws Exception {
+        try (MockServer server = new MockServer(exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(429, 64);
+                exchange.getResponseBody().write('x');
+            }
+        })) {
+            expectAuthenticationReason(
+                    AuthenticationException.Reason.RATE_LIMITED,
+                    () -> server.verifier(Duration.ofSeconds(2), 1)
+                            .verify(new SessionVerificationRequest("Player_1", "123abc")));
+        }
+    }
+
+    private void httpInterruptedRateLimit() throws Exception {
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        CountDownLatch statusObserved = new CountDownLatch(1);
+        try (MockServer server = new MockServer(exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(429, 64);
+                exchange.getResponseBody().write('x');
+                exchange.getResponseBody().flush();
+                releaseBody.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+        })) {
+            JdkSessionVerifier verifier = server.verifier(
+                    Duration.ofSeconds(5),
+                    1,
+                    ignored -> statusObserved.countDown()
+            );
+            AtomicReference<AuthenticationException> authenticationFailure = new AtomicReference<>();
+            AtomicReference<Throwable> unexpected = new AtomicReference<>();
+            AtomicReference<Boolean> interruptPreserved = new AtomicReference<>(false);
+            Thread caller = new Thread(() -> {
+                try {
+                    verifier.verify(new SessionVerificationRequest("Player_1", "123abc"));
+                    unexpected.set(new AssertionError("interrupted 429 verification unexpectedly succeeded"));
+                } catch (AuthenticationException exception) {
+                    authenticationFailure.set(exception);
+                    interruptPreserved.set(Thread.currentThread().isInterrupted());
+                } catch (Throwable failure) {
+                    unexpected.set(failure);
+                }
+            }, "endlinkjava-auth-interrupted-429");
+            caller.setDaemon(true);
+            caller.start();
+            try {
+                assertTrue(statusObserved.await(2, TimeUnit.SECONDS), "429 status reached the verifier");
+                caller.interrupt();
+                caller.join(2_000);
+                assertTrue(!caller.isAlive(), "interrupted 429 verifier returned promptly");
+                if (unexpected.get() != null) {
+                    throw new AssertionError("interrupted 429 verifier failed unexpectedly", unexpected.get());
+                }
+                assertEquals(
+                        AuthenticationException.Reason.RATE_LIMITED,
+                        authenticationFailure.get().reason(),
+                        "observed 429 takes precedence over interruption"
+                );
+                assertTrue(Boolean.TRUE.equals(interruptPreserved.get()), "caller interrupt status is preserved");
+            } finally {
+                releaseBody.countDown();
+            }
         }
     }
 
@@ -416,9 +649,42 @@ public final class AuthFoundationTestMain {
         }
     }
 
-    private static String signedSha1Of(String value) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-1").digest(value.getBytes(StandardCharsets.ISO_8859_1));
-        return JavaOnlineCrypto.formatSignedSha1(digest);
+    private void verifierClose() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        try (MockServer server = new MockServer(exchange -> {
+            requests.incrementAndGet();
+            respond(exchange, 200, PROFILE_JSON.getBytes(StandardCharsets.UTF_8));
+        })) {
+            JdkSessionVerifier verifier = server.verifier(Duration.ofSeconds(2), 1);
+            assertEquals(
+                    "Player_1",
+                    verifier.verify(new SessionVerificationRequest("Player_1", "123abc")).username(),
+                    "verifier works before close");
+            verifier.close();
+            verifier.close();
+            assertTrue(verifier.isHttpExecutorShutdown(), "close shuts down the plugin-owned HTTP executor");
+            expectAuthenticationReason(
+                    AuthenticationException.Reason.SERVICE_FAILURE,
+                    () -> verifier.verify(new SessionVerificationRequest("Player_1", "123abc")));
+            assertEquals(1, requests.get(), "closed verifier rejects before contacting upstream");
+        }
+
+        AuthenticatedProfile injectedProfile = new AuthenticatedProfile(
+                UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"), "Player_1", List.of());
+        SessionVerifier injected = ignored -> injectedProfile;
+        injected.close();
+        assertEquals(injectedProfile,
+                injected.verify(new SessionVerificationRequest("Player_1", "123abc")),
+                "default close preserves functional injected verifiers");
+    }
+
+    private static InetAddress address(int first, int second, int third, int fourth) throws IOException {
+        return InetAddress.getByAddress(new byte[] {
+                (byte) first,
+                (byte) second,
+                (byte) third,
+                (byte) fourth
+        });
     }
 
     private static byte[] rsaEncrypt(KeyPair pair, byte[] value) throws Exception {
@@ -527,6 +793,7 @@ public final class AuthFoundationTestMain {
     private static final class MockServer implements AutoCloseable {
         private final HttpServer server;
         private final ExecutorService executor;
+        private final List<JdkSessionVerifier> verifiers = new ArrayList<>();
 
         private MockServer(HttpHandler handler) throws IOException {
             InetAddress loopback = InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
@@ -541,16 +808,30 @@ public final class AuthFoundationTestMain {
             server.start();
         }
 
-        private JdkSessionVerifier verifier(Duration requestTimeout, int concurrency) {
-            return new JdkSessionVerifier(
+        private synchronized JdkSessionVerifier verifier(Duration requestTimeout, int concurrency) {
+            return verifier(requestTimeout, concurrency, ignored -> { });
+        }
+
+        private synchronized JdkSessionVerifier verifier(
+                Duration requestTimeout,
+                int concurrency,
+                java.util.function.IntConsumer responseStatusObserver) {
+            JdkSessionVerifier verifier = new JdkSessionVerifier(
                     java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hasJoined"),
                     Duration.ofSeconds(1),
                     requestTimeout,
-                    concurrency);
+                    concurrency,
+                    responseStatusObserver);
+            verifiers.add(verifier);
+            return verifier;
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
+            for (JdkSessionVerifier verifier : verifiers) {
+                verifier.close();
+            }
+            verifiers.clear();
             server.stop(0);
             executor.shutdownNow();
         }

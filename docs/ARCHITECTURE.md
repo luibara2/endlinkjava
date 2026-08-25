@@ -75,8 +75,11 @@ construct a self-signed Bedrock login chain, or receive a trusted-authentication
 
 ## Required Endlink frontend API
 
-The API must be transport-neutral and versioned independently of internal Endlink packet classes.
-The initial spike must settle these capabilities before translation code depends on them:
+The API is versioned independently of EndlinkJava. The current API-1 attachment spike passes
+Cloudburst `BedrockPacket` objects at the packet boundary because that is Endlink's canonical backend
+model; those host classes are compile-only and are not bundled. Before terrain translation is
+declared complete, registry/palette snapshots and edition-neutral lifecycle events must be added so
+translation logic does not depend on listener internals. The API must settle these capabilities:
 
 1. Register and close a frontend connection with the verified remote address.
 2. Create a frontend player from an authenticated Java UUID and profile name without accepting a
@@ -141,6 +144,13 @@ Production has online mode only. EndlinkJava performs the vanilla encryption cha
 the session with Mojang. It never accepts an offline UUID fallback, Microsoft credentials, refresh
 tokens, or a pre-authenticated username supplied by configuration.
 
+One RSA login key pair belongs to one plugin-enable lifetime. Listener shutdown first prevents late
+accepts, closes every session, interrupts bounded Session Server work, and then drops all key
+references. The JDK's default RSA provider may reject `Destroyable.destroy()`, so EndlinkJava treats
+explicit private-key destruction as best effort and does not claim guaranteed heap zeroization; a
+reload generates fresh material. From the start of Encryption Request emission until AES is fully
+installed, failures are close-only so an ambiguous transition can never emit plaintext.
+
 The Java UUID and profile name used after login come from successful session verification. The
 Bedrock-facing presentation name is formed from that authenticated name and always begins with `*`.
 The prefix does not change the authenticated UUID. A maximum-length Java name must be covered by an
@@ -148,8 +158,11 @@ integration test; if an Endlink/backend field cannot represent the prefixed valu
 return a defined error or use a separately approved collision-safe representation. It must not
 silently remove `*` or truncate names into collisions.
 
-The algorithm for a non-colliding internal synthetic Bedrock identity requires an ADR before Phase 4.
-It must not claim a genuine XUID.
+Endlink API 1 currently derives a stable numeric synthetic XUID from the frontend UUID. Collision is
+cryptographically unlikely but not provably disjoint from the genuine unsigned-XUID namespace, so it
+does not yet pass identity release Gate 4. An ADR and explicit internal identity domain (or a proven
+backend-compatible reserved representation) are required before Phase 4. It must not claim a genuine
+XUID.
 
 ## Version evolution
 

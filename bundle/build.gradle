@@ -8,6 +8,7 @@ dependencies {
     implementation project(":java-transport")
     implementation project(":java-auth")
     implementation project(":java-protocol-latest")
+    implementation project(":endlink-plugin")
 }
 
 tasks.named("jar") {
@@ -20,12 +21,13 @@ def bundledProjects = [
         project(":java-transport"),
         project(":java-auth"),
         project(":java-protocol-latest"),
+        project(":endlink-plugin"),
         project(":bundle")
 ]
 
 def standaloneJar = tasks.register("standaloneJar", Jar) {
     group = LifecycleBasePlugin.BUILD_GROUP
-    description = "Builds the flat EndlinkJava plugin foundation jar."
+    description = "Builds the flat standalone EndlinkJava Endlink-plugin jar."
     archiveFileName = "EndlinkJava.jar"
     destinationDirectory = rootProject.layout.projectDirectory.dir("dist")
     duplicatesStrategy = DuplicatesStrategy.FAIL
@@ -51,6 +53,7 @@ def standaloneJar = tasks.register("standaloneJar", Jar) {
                 "Automatic-Module-Name": "org.endstone.endlinkjava",
                 "Implementation-Title": "EndlinkJava",
                 "Implementation-Version": project.version,
+                "Endlink-Plugin-API-Version": 1,
                 "EndlinkJava-SPI-Version": rootProject.ext.endlinkjavaSpiVersion,
                 "EndlinkJava-Core-API-Version": rootProject.ext.endlinkjavaCoreApiVersion,
                 "EndlinkJava-Latest-Java-Protocol": rootProject.ext.latestJavaProtocol
@@ -70,7 +73,13 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
 
     doLast {
         File artifact = standaloneJar.get().archiveFile.get().asFile
-        def forbiddenPrefixes = ["com/viaversion/", "net/raphimc/"]
+        def forbiddenPrefixes = [
+                "com/viaversion/",
+                "net/raphimc/",
+                "org/endstone/proxy/",
+                "org/cloudburstmc/",
+                "io/netty/"
+        ]
         new java.util.zip.ZipFile(artifact).withCloseable { zip ->
             def names = zip.entries().collect { it.name }
             def nested = names.findAll { it.toLowerCase(Locale.ROOT).endsWith(".jar") }
@@ -79,15 +88,19 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
             }
             def prohibited = names.findAll { name -> forbiddenPrefixes.any { name.startsWith(it) } }
             if (!prohibited.isEmpty()) {
-                throw new GradleException("EndlinkJava.jar contains prohibited Via-family entries: ${prohibited}")
+                throw new GradleException("EndlinkJava.jar contains prohibited host/runtime entries: ${prohibited}")
             }
             def requiredClasses = [
-                    "org/endstone/endlinkjava/bundle/EndlinkJavaRuntime.class",
+                    "org/endstone/endlinkjava/plugin/EndlinkJavaRuntime.class",
                     "org/endstone/endlinkjava/transport/JavaFrameDecoder.class",
+                    "org/endstone/endlinkjava/transport/JavaPacketStream.class",
                     "org/endstone/endlinkjava/auth/JavaOnlineCrypto.class",
+                    "org/endstone/endlinkjava/auth/AuthenticationAdmission.class",
                     "org/endstone/endlinkjava/protocol/latest/LatestJavaProtocolAdapter.class",
                     "org/endstone/endlinkjava/protocol/latest/Java776ServerboundDecoder.class",
-                    "org/endstone/endlinkjava/protocol/latest/Java776ClientboundEncoder.class"
+                    "org/endstone/endlinkjava/protocol/latest/Java776ClientboundEncoder.class",
+                    "org/endstone/endlinkjava/plugin/EndlinkJavaPlugin.class",
+                    "endlink-plugin.properties"
             ]
             def missingClasses = requiredClasses.findAll { !names.contains(it) }
             if (!missingClasses.isEmpty()) {
@@ -97,6 +110,24 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
     }
 }
 
+def standaloneArtifactTest = tasks.register("standaloneArtifactTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Loads the candidate through isolated plugin/host classloaders and runs lifecycle."
+    dependsOn(tasks.named("testClasses"), standaloneJar, verifyStandaloneJar)
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.bundle.StandaloneArtifactTestMain"
+    doFirst {
+        args(
+                standaloneJar.get().archiveFile.get().asFile.absolutePath,
+                rootProject.file("../endlink/dist/Endlink.jar").absolutePath
+        )
+    }
+}
+
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
 tasks.named("check") {
-    dependsOn(verifyStandaloneJar)
+    dependsOn(verifyStandaloneJar, standaloneArtifactTest)
 }

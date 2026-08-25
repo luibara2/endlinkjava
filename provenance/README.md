@@ -36,9 +36,11 @@ Before the source influences a specification, implementation, generator, or test
 2. Pin an immutable release, commit, content-addressed URL, and/or cryptographic digest.
 3. Link the exact licence/terms text and record the complete intended role.
 4. State whether anything is downloaded, executed, transformed, bundled, or redistributed.
-5. Review transitive code and data provenance separately; a repository-level licence is not enough
+5. List only explicitly approved per-artifact roles in `manifest_roles`; an empty list means no
+   source manifest may cite that ledger entry.
+6. Review transitive code and data provenance separately; a repository-level licence is not enough
    for extracted game data.
-6. Set the narrowest approved status and name the reviewer. A pending or blocked status cannot be
+7. Set the narrowest approved status and name the reviewer. A pending or blocked status cannot be
    overridden by a downstream manifest.
 
 Do not replace immutable entries in place after they influence work. Add a new source ID/revision so
@@ -65,6 +67,9 @@ SBOM, and `NOTICE` rather than receiving one manifest per class.
 For a completed manifest:
 
 - `source_id` values exactly match `sources.toml` IDs;
+- a wholly project-authored synthetic fixture may have an empty `sources` array and must set
+  `contains_third_party_expression` to false; every other classification names at least one approved
+  ledger source;
 - every input has an immutable revision and digest where bytes were acquired;
 - the generator/tool revision is immutable;
 - steps describe minimization and sanitization, not merely “converted”;

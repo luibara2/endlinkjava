@@ -1,0 +1,66 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "endlink-plugin-integration-vectors",
+  "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, and direct frontend lifecycle.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    },
+    {
+      "edition": "bedrock",
+      "version": "1.26.40-1.26.44",
+      "protocol": 2168
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "endlink-api-1",
+      "role": "test-oracle",
+      "url": "https://github.com/luibara2/endlink",
+      "revision": "commit:1285bac308ff026bf9ce6ad69606215accce4325",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/luibara2/endlink/blob/main/LICENSE",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "1285bac308ff026bf9ce6ad69606215accce4325"
+        },
+        {
+          "algorithm": "sha256",
+          "value": "9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava executable test-vector authorship procedure",
+    "tool_revision": "procedure:endlink-plugin-integration-v1",
+    "command": null,
+    "environment": "JDK 17 loopback sockets, generated ephemeral keys, injected fake verifier, and pinned Endlink API 1 test classes",
+    "steps": [
+      "Construct Java client frames, identities, profiles, timeouts, and socket races locally from the project protocol specification.",
+      "Implement a minimal fake Endlink acceptor/connection against the pinned public host contract.",
+      "Assert online-only admission, canonical identity replacement, prefix registration, reference release, and bounded teardown without a real account or backend."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "e72c7ce3e5646e3e6078886fe52320754b1ac586ef7d1b304bb53ebbfd2a70b8",
+    "size_bytes": 47418
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated Endlink integration review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The harness is original project test code. Endlink is loaded only as the separately pinned Apache-2.0 host/test API and is never copied into the artifact."
+  }
+}

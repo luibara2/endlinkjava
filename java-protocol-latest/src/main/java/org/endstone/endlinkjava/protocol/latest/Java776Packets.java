@@ -27,6 +27,9 @@ public final class Java776Packets {
         public Handshake {
             Objects.requireNonNull(serverAddress, "serverAddress");
             Objects.requireNonNull(intent, "intent");
+            if (serverAddress.isEmpty() || serverAddress.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("serverAddress is empty or contains a control character");
+            }
             if (serverPort < 0 || serverPort > 65_535) {
                 throw new IllegalArgumentException("serverPort is outside unsigned-short range");
             }

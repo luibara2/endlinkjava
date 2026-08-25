@@ -1,0 +1,5 @@
+# 20-byte two's-complement digest<TAB>lowercase signed hexadecimal representation
+0000000000000000000000000000000000000001	1
+7fffffffffffffffffffffffffffffffffffffff	7fffffffffffffffffffffffffffffffffffffff
+ffffffffffffffffffffffffffffffffffffffff	-1
+8000000000000000000000000000000000000000	-8000000000000000000000000000000000000000

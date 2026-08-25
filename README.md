@@ -2,8 +2,11 @@
 
 Independent Minecraft: Java Edition frontend for Endlink.
 
-> **Status:** build, module, and provenance foundation only. The produced jar is not yet a usable
-> plugin and advertises no playable protocol capability.
+> **Status:** the standalone jar now contains a bounded Java TCP listener, status/ping, protocol-776
+> online-mode encryption, Mojang session verification, configuration admission, and the direct
+> Endlink plugin lifecycle. It deliberately disconnects after authenticated admission because join
+> registries, terrain, chat, and movement translation are not implemented. It is **not yet usable
+> for gameplay** and advertises no supported protocol combination.
 
 This is a new Apache-2.0 implementation. It does not package, load, link, or derive implementation
 code or mapping data from ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock.
@@ -34,6 +37,35 @@ Project documentation:
 - [source ledger and per-artifact manifests](provenance/README.md)
 
 No protocol combination is described as supported until every applicable release gate has passed.
+
+## Development build
+
+EndlinkJava compiles against an exact sibling Endlink API jar but never bundles that jar or any of its
+Cloudburst/Netty classes. Build the pinned Endlink source first, then EndlinkJava:
+
+```powershell
+cd ..\endlink
+.\gradlew.bat standaloneJar test --offline --no-daemon
+
+cd ..\endlinkjava
+.\gradlew.bat clean check assemble --offline --no-daemon
+```
+
+The currently pinned host input is Endlink commit
+`1285bac308ff026bf9ce6ad69606215accce4325`, plugin API 1, with `dist/Endlink.jar` SHA-256
+`9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9`. The build fails if the
+sibling jar differs. The resulting flat plugin is `dist/EndlinkJava.jar`; Endlink remains a separate
+installation and no Endlink, Cloudburst, Netty, or Via-family classes are copied into it.
+
+The generated `config.properties` exposes listener capacity, per-address socket limits, absolute
+handshake/login/configuration deadlines, compression limits, optional Mojang client-IP checking,
+global/per-address authentication attempt buckets, and an upstream-rate-limit backoff. Defaults
+remain online-only and cap Java players below 100.
+
+The `check` lifecycle also validates provenance manifests against their JSON schema, enforces exact
+ledger role/status/source metadata, resolves real artifact paths, requires every executable vector
+harness and test resource to be manifested, and verifies sizes and SHA-256 values. Test-only
+synthetic vectors are not packaged into `EndlinkJava.jar`.
 
 ## Licence
 

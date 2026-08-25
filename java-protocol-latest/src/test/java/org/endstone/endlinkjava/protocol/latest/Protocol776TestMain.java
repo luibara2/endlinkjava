@@ -4,6 +4,9 @@ import org.endstone.endlinkjava.transport.JavaConnectionPhase;
 import org.endstone.endlinkjava.transport.JavaPacketReader;
 import org.endstone.endlinkjava.transport.JavaPacketWriter;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
+
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import org.endstone.endlinkjava.transport.JavaProtocolState;
 
 import java.nio.charset.StandardCharsets;
@@ -79,6 +82,15 @@ public final class Protocol776TestMain {
                 require(Handshake.class,
                         decoder.decode(JavaConnectionPhase.HANDSHAKE, oldStatus).packet()).intent(),
                 "status accepts other protocol probes");
+
+        JavaPacketWriter forwardedHost = new JavaPacketWriter(64);
+        forwardedHost.writeVarInt(0)
+                .writeVarInt(776)
+                .writeString("localhost\0forwarded", 255)
+                .writeShort(25565)
+                .writeVarInt(2);
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.HANDSHAKE, forwardedHost.toByteArray()),
+                "unsupported NUL forwarding host");
     }
 
     private void statusPackets() throws Exception {
@@ -397,6 +409,10 @@ public final class Protocol776TestMain {
         features.requireFullyRead();
         expectIllegalArgument(() -> encoder.enabledFeatures(List.of()), "missing vanilla feature");
 
+        JavaPacketReader disconnect = new JavaPacketReader(encoder.configurationDisconnect("not ready"));
+        equal(0x02, disconnect.readVarInt(), "configuration disconnect id");
+        equal("not ready", readPlainNbtText(disconnect.readRemaining()), "configuration reason");
+
         bytes(new byte[]{3}, encoder.finishConfiguration(), "finish configuration");
     }
 
@@ -434,6 +450,21 @@ public final class Protocol776TestMain {
             return;
         }
         throw new AssertionError(description + "; expected JavaProtocolException");
+    }
+
+    private static String readPlainNbtText(byte[] data) throws Exception {
+        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(data))) {
+            equal(10, input.readUnsignedByte(), "NBT root compound");
+            equal(8, input.readUnsignedByte(), "NBT type tag");
+            equal("type", input.readUTF(), "NBT type name");
+            equal("text", input.readUTF(), "NBT component type");
+            equal(8, input.readUnsignedByte(), "NBT text tag");
+            equal("text", input.readUTF(), "NBT text name");
+            String text = input.readUTF();
+            equal(0, input.readUnsignedByte(), "NBT compound end");
+            equal(0, input.available(), "NBT trailing bytes");
+            return text;
+        }
     }
 
     private static void expectIllegalArgument(ThrowingRunnable action, String description) throws Exception {

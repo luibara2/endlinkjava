@@ -65,7 +65,7 @@ This document records independently implementable wire facts. It does not reprod
 
 - **AUTH-008**: A profile property is name String, value String, then optional signature String. The verified property-count limit is 1,024.
 - **AUTH-009**: The verified username limit is 16 characters. Online account names match `[A-Za-z0-9_]{3,16}`.
-- **AUTH-010**: Generate a 1,024-bit RSA key pair at process startup and a new unpredictable four-byte verify token for each connection.
+- **AUTH-010**: Generate a 1,024-bit RSA key pair for each plugin enable lifetime and a new unpredictable four-byte verify token for each connection.
 - **AUTH-011**: Send an empty server ID, the RSA public key in X.509 SubjectPublicKeyInfo DER form, the token, and `shouldAuthenticate=true`.
 - **AUTH-012**: RSA ciphertexts are the modulus size. Decrypt using RSA PKCS#1 v1.5 padding, require a 16-byte AES secret, require a four-byte token, and compare the token in constant time.
 - **AUTH-013**: After Encryption Response, use `AES/CFB8/NoPadding` with the shared secret as both key and IV. Encryption Response is plaintext; all following bytes are encrypted.
@@ -78,6 +78,9 @@ This document records independently implementable wire facts. It does not reprod
 - **AUTH-020**: Microsoft/Mojang credentials stay in the Java client. EndlinkJava does not request, read, log, or store them.
 - **AUTH-021**: Authenticate the unprefixed Mojang name. After success, expose `*` plus the canonical name to Endlink while retaining the canonical unprefixed profile on the Java connection.
 - **AUTH-022**: Do not attach the Endlink frontend until Session Server verification succeeds.
+- **AUTH-023**: Once writing Encryption Request begins, an indeterminate or incomplete encryption transition is close-only. Do not risk a plaintext Login Disconnect until the AES stream is installed; after installation, all disconnect bytes use that stream.
+- **AUTH-024**: Login timeout is an absolute resource deadline. It closes the socket and interrupts in-flight Session Server verification; verifier implementations must respond promptly to interruption.
+- **AUTH-025**: Once the Session Server's HTTP status is known to be 429, classify the attempt as rate limited even if its body is oversized, truncated, fails, or times out, then apply the configured shared authentication backoff.
 
 ## Directional state facts
 
@@ -226,7 +229,7 @@ This document records independently implementable wire facts. It does not reprod
 - **LEAVE-003**: Maintain one outstanding keepalive ID and require the exact echo. Reject an incorrect or duplicate response.
 - **LEAVE-004**: The protocol does not mandate an interval. The verified reference sends after 10 seconds and times out at 15 seconds.
 - **LEAVE-005**: Java clients send no leave packet. EOF, connection reset, timeout, or local close constitutes leave.
-- **LEAVE-006**: On a server-side close, use Login Disconnect `0x00`, Configuration Disconnect `0x02`, or Play Disconnect `0x20` for the current outbound state, flush with a deadline, then close TCP.
+- **LEAVE-006**: On a server-side close, use Login Disconnect `0x00`, Configuration Disconnect `0x02`, or Play Disconnect `0x20` for the current stable outbound state, flush with a deadline, then close TCP. Hard-close without a packet when encryption, compression, or a state-registry transition is indeterminate.
 - **LEAVE-007**: Endlink frontend close is idempotent and occurs exactly once. Authentication failure closes without ever attaching it.
 
 ## UNKNOWN and RELEASE-GATE items

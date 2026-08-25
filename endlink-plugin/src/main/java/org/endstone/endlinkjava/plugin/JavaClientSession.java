@@ -1,0 +1,630 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import io.netty.util.ReferenceCountUtil;
+import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import org.endstone.proxy.frontend.AuthenticatedFrontendIdentity;
+import org.endstone.proxy.frontend.FrontendAcceptor;
+import org.endstone.proxy.frontend.FrontendConnection;
+import org.endstone.proxy.frontend.FrontendOpenRequest;
+import org.endstone.proxy.frontend.FrontendOpenResult;
+import org.endstone.proxy.frontend.FrontendTransport;
+import org.endstone.endlinkjava.auth.AuthenticatedProfile;
+import org.endstone.endlinkjava.auth.AuthenticationAdmission;
+import org.endstone.endlinkjava.auth.AuthenticationException;
+import org.endstone.endlinkjava.auth.JavaLoginChallenge;
+import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
+import org.endstone.endlinkjava.auth.SessionVerificationRequest;
+import org.endstone.endlinkjava.auth.SessionVerifier;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.DecodedServerbound;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.EncryptionResponse;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.Handshake;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.HandshakeIntent;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginAcknowledged;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginStart;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.PingRequest;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.SelectedKnownPacks;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.StatusRequest;
+import org.endstone.endlinkjava.protocol.latest.Java776ServerboundDecoder;
+import org.endstone.endlinkjava.transport.JavaCompression;
+import org.endstone.endlinkjava.transport.JavaConnectionPhase;
+import org.endstone.endlinkjava.transport.JavaFrameDecoder;
+import org.endstone.endlinkjava.transport.JavaPacketStream;
+import org.endstone.endlinkjava.transport.JavaProtocolException;
+import org.endstone.endlinkjava.transport.JavaProtocolState;
+import org.endstone.endlinkjava.transport.JavaTrafficLimiter;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.security.KeyPair;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import javax.crypto.SecretKey;
+
+/** One stateful Java TCP login, tied to exactly one authenticated Endlink frontend session. */
+final class JavaClientSession implements Runnable, AutoCloseable {
+    private static final int PRE_AUTH_FRAME_BYTES = 8_192;
+    private static final int FRAME_BYTES = 1_048_576;
+    private static final int UNCOMPRESSED_BYTES = 1_048_576;
+    private static final int EXPANSION_RATIO = 64;
+    private static final int FRAME_RATE = 200;
+    private static final int FRAME_BURST = 400;
+    private static final long BYTE_RATE = 2L * 1_024 * 1_024;
+    private static final long BYTE_BURST = 4L * 1_024 * 1_024;
+    private static final int MAX_CONFIGURATION_PACKETS = 16;
+    private static final String DEVELOPMENT_DISCONNECT =
+            "EndlinkJava authenticated successfully, but standalone terrain translation is not ready yet.";
+
+    private final Socket socket;
+    private final EndlinkJavaConfig config;
+    private final FrontendAcceptor frontendAcceptor;
+    private final KeyPair loginKeyPair;
+    private final SessionVerifier sessionVerifier;
+    private final AuthenticationAdmission authenticationAdmission;
+    private final IntSupplier activeConnections;
+    private final ScheduledExecutorService deadlineScheduler;
+    private final Consumer<String> logger;
+    private final Consumer<JavaClientSession> closeListener;
+    private final Object lifecycleLock = new Object();
+    private final Object outboundProtocolLock = new Object();
+    private final Object runnerLifecycleLock = new Object();
+    private final JavaProtocolState state = new JavaProtocolState();
+    private final Java776ServerboundDecoder decoder = new Java776ServerboundDecoder();
+    private final Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(UNCOMPRESSED_BYTES);
+    private final JavaFrameDecoder.FrameAdmission admission = new JavaTrafficLimiter(
+            FRAME_RATE,
+            FRAME_BURST,
+            BYTE_RATE,
+            BYTE_BURST
+    );
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean encryptionBoundaryEntered = new AtomicBoolean();
+    private final AtomicBoolean encryptionEstablished = new AtomicBoolean();
+    private final AtomicReference<JavaLoginChallenge> challenge = new AtomicReference<>();
+    private final AtomicReference<Thread> runnerThread = new AtomicReference<>();
+
+    private volatile JavaPacketStream packets;
+    private FrontendConnection frontendConnection;
+    private ScheduledFuture<?> deadlineTask;
+    private long deadlineGeneration;
+    private boolean outboundClosing;
+    private boolean outboundTransitionIndeterminate;
+
+    JavaClientSession(
+            Socket socket,
+            EndlinkJavaConfig config,
+            FrontendAcceptor frontendAcceptor,
+            KeyPair loginKeyPair,
+            SessionVerifier sessionVerifier,
+            AuthenticationAdmission authenticationAdmission,
+            IntSupplier activeConnections,
+            ScheduledExecutorService deadlineScheduler,
+            Consumer<String> logger,
+            Consumer<JavaClientSession> closeListener
+    ) {
+        this.socket = java.util.Objects.requireNonNull(socket, "socket");
+        this.config = java.util.Objects.requireNonNull(config, "config");
+        this.frontendAcceptor = java.util.Objects.requireNonNull(frontendAcceptor, "frontendAcceptor");
+        this.loginKeyPair = java.util.Objects.requireNonNull(loginKeyPair, "loginKeyPair");
+        this.sessionVerifier = java.util.Objects.requireNonNull(sessionVerifier, "sessionVerifier");
+        this.authenticationAdmission = java.util.Objects.requireNonNull(
+                authenticationAdmission,
+                "authenticationAdmission"
+        );
+        this.activeConnections = java.util.Objects.requireNonNull(activeConnections, "activeConnections");
+        this.deadlineScheduler = java.util.Objects.requireNonNull(deadlineScheduler, "deadlineScheduler");
+        this.logger = java.util.Objects.requireNonNull(logger, "logger");
+        this.closeListener = java.util.Objects.requireNonNull(closeListener, "closeListener");
+    }
+
+    @Override
+    public void run() {
+        Thread runner = Thread.currentThread();
+        synchronized (runnerLifecycleLock) {
+            if (!runnerThread.compareAndSet(null, runner)) {
+                close("Java session was submitted more than once");
+                return;
+            }
+        }
+        String closeReason = "Java connection closed";
+        try {
+            packets = new JavaPacketStream(socket.getInputStream(), socket.getOutputStream());
+            setStageDeadline(config.handshakeTimeout());
+            Handshake handshake = requirePacket(
+                    Handshake.class,
+                    readDecoded(PRE_AUTH_FRAME_BYTES),
+                    "handshake"
+            );
+            if (handshake.intent() == HandshakeIntent.STATUS) {
+                state.selectStatus();
+                handleStatus();
+                closeReason = "Status query complete";
+            } else {
+                state.selectLogin();
+                handleLogin(handshake);
+                closeReason = DEVELOPMENT_DISCONNECT;
+            }
+        } catch (SocketTimeoutException exception) {
+            closeReason = "Java protocol timeout";
+            tryDisconnect(closeReason);
+        } catch (AuthenticationException exception) {
+            closeReason = authenticationMessage(exception.reason());
+            tryDisconnect(closeReason);
+        } catch (JavaProtocolException | EOFException exception) {
+            closeReason = "Invalid Java protocol sequence";
+            tryDisconnect(closeReason);
+        } catch (IOException exception) {
+            if (!closed.get()) {
+                closeReason = "Java connection I/O failure";
+            }
+        } catch (RuntimeException exception) {
+            closeReason = "Internal EndlinkJava session failure";
+            safeLog("Closed one Java connection after an internal failure: " + concise(exception));
+            tryDisconnect(closeReason);
+        } finally {
+            close(closeReason);
+            synchronized (runnerLifecycleLock) {
+                runnerThread.compareAndSet(runner, null);
+            }
+        }
+    }
+
+    private void handleStatus() throws IOException {
+        requirePacket(StatusRequest.class, readDecoded(PRE_AUTH_FRAME_BYTES), "status request");
+        writePacket(
+                encoder.statusResponse(new Java776ClientboundEncoder.StatusSnapshot(
+                        config.statusDescription(),
+                        config.maximumPlayers(),
+                        Math.min(activeConnections.getAsInt(), config.maximumPlayers())
+                )),
+                PRE_AUTH_FRAME_BYTES
+        );
+
+        byte[] pingFrame = packets.readPacket(PRE_AUTH_FRAME_BYTES, admission);
+        if (pingFrame == null) {
+            return;
+        }
+        PingRequest ping = requirePacket(PingRequest.class, decoder.decode(state.inbound(), pingFrame), "status ping");
+        writePacket(encoder.pingResponse(ping.payload()), PRE_AUTH_FRAME_BYTES);
+    }
+
+    private void handleLogin(Handshake handshake) throws IOException, AuthenticationException {
+        setStageDeadline(config.loginTimeout());
+        LoginStart login = requirePacket(LoginStart.class, readDecoded(PRE_AUTH_FRAME_BYTES), "login start");
+
+        JavaLoginChallenge loginChallenge = JavaLoginChallenge.create();
+        if (!challenge.compareAndSet(null, loginChallenge)) {
+            loginChallenge.close();
+            throw new IllegalStateException("login challenge already exists");
+        }
+        sendEncryptionRequest(loginChallenge);
+        byte[] responseFrame = packets.readPacket(PRE_AUTH_FRAME_BYTES, admission);
+        if (responseFrame == null) {
+            throw new EOFException("Java connection ended before the encryption response");
+        }
+        EncryptionResponse response = requirePacket(
+                EncryptionResponse.class,
+                decoder.decode(state.inbound(), responseFrame),
+                "encryption response"
+        );
+        InetSocketAddress remote = remoteAddress();
+        if (!authenticationAdmission.tryAcquire(remote.getAddress())) {
+            throw new AuthenticationException(
+                    AuthenticationException.Reason.OVERLOADED,
+                    "authentication attempt rate limit reached"
+            );
+        }
+
+        JavaLoginChallenge consumed = challenge.getAndSet(null);
+        if (consumed == null) {
+            throw new AuthenticationException(
+                    AuthenticationException.Reason.INVALID_INPUT,
+                    "login challenge was closed before its response"
+            );
+        }
+        SecretKey sharedSecret = consumed.consume(
+                loginKeyPair.getPrivate(),
+                response.encryptedSharedSecret(),
+                response.encryptedVerifyToken()
+        );
+        enableEncryption(sharedSecret);
+
+        String digest = JavaOnlineCrypto.serverDigest("", sharedSecret, loginKeyPair.getPublic());
+        AuthenticatedProfile authenticated;
+        try {
+            authenticated = sessionVerifier.verify(new SessionVerificationRequest(
+                    login.username(),
+                    digest,
+                    config.verifyClientIp() ? remote.getAddress() : null
+            ));
+        } catch (AuthenticationException exception) {
+            if (exception.reason() == AuthenticationException.Reason.RATE_LIMITED) {
+                authenticationAdmission.onUpstreamRateLimited();
+            }
+            throw exception;
+        }
+
+        enableCompression();
+        sendLoginSuccess(authenticated);
+
+        requirePacket(LoginAcknowledged.class, readDecoded(FRAME_BYTES), "login acknowledgment");
+        state.receivedLoginAcknowledged();
+        handleConfiguration(handshake, authenticated);
+    }
+
+    private void handleConfiguration(Handshake handshake, AuthenticatedProfile authenticated)
+            throws IOException {
+        setStageDeadline(config.configurationTimeout());
+        writePacket(encoder.selectKnownPacks(), FRAME_BYTES);
+
+        ClientSettings settings = null;
+        boolean selectedPacks = false;
+        for (int count = 0; count < MAX_CONFIGURATION_PACKETS && (settings == null || !selectedPacks); count++) {
+            DecodedServerbound decoded = readDecoded(FRAME_BYTES);
+            if (decoded.packet() instanceof ClientSettings value) {
+                if (settings != null) {
+                    throw new JavaProtocolException("Client settings were sent more than once");
+                }
+                settings = value;
+            } else if (decoded.packet() instanceof SelectedKnownPacks packs) {
+                if (selectedPacks) {
+                    throw new JavaProtocolException("Known packs were selected more than once");
+                }
+                if (!packs.packs().equals(List.of(Java776ClientboundEncoder.CORE_PACK))) {
+                    throw new JavaProtocolException("Java client did not select the required core pack");
+                }
+                selectedPacks = true;
+            } else {
+                throw new JavaProtocolException("Unexpected packet before frontend admission");
+            }
+        }
+        if (settings == null || !selectedPacks) {
+            throw new JavaProtocolException("Required Java configuration packets were not received");
+        }
+
+        writePacket(encoder.enabledFeatures(List.of(Java776ClientboundEncoder.VANILLA_FEATURE)), FRAME_BYTES);
+        openFrontend(handshake, authenticated, settings);
+        sendConfigurationDisconnect(DEVELOPMENT_DISCONNECT);
+    }
+
+    private void openFrontend(Handshake handshake, AuthenticatedProfile profile, ClientSettings settings)
+            throws JavaProtocolException {
+        FrontendOpenRequest request = new FrontendOpenRequest(
+                new AuthenticatedFrontendIdentity(profile.profileId(), profile.username()),
+                remoteAddress(),
+                virtualHost(handshake),
+                settings.locale()
+        );
+        FrontendOpenResult result = frontendAcceptor.open(request, new DiscardingFrontendTransport());
+        if (result instanceof FrontendOpenResult.Rejected rejected) {
+            throw new JavaProtocolException("Endlink rejected the authenticated frontend: " + rejected.code());
+        }
+        FrontendConnection connection = ((FrontendOpenResult.Accepted) result).connection();
+        boolean attached;
+        synchronized (lifecycleLock) {
+            attached = !closed.get() && frontendConnection == null;
+            if (attached) {
+                frontendConnection = connection;
+            }
+        }
+        if (!attached) {
+            closeFrontend(connection, "Java connection closed during frontend admission");
+            throw new JavaProtocolException("Java connection closed during frontend admission");
+        }
+    }
+
+    private DecodedServerbound readDecoded(int maximumFrameBytes) throws IOException {
+        byte[] frame = packets.readPacket(maximumFrameBytes, admission);
+        if (frame == null) {
+            throw new EOFException("Java connection ended before the next required packet");
+        }
+        return decoder.decode(state.inbound(), frame);
+    }
+
+    private void tryDisconnect(String reason) {
+        JavaPacketStream stream = packets;
+        if (stream == null || closed.get()) {
+            return;
+        }
+        synchronized (outboundProtocolLock) {
+            if (closed.get() || outboundClosing) {
+                return;
+            }
+            outboundClosing = true;
+            if (outboundTransitionIndeterminate) {
+                return;
+            }
+            try {
+                JavaConnectionPhase phase = state.outbound();
+                if (phase == JavaConnectionPhase.LOGIN) {
+                    if (encryptionEstablished.get() || !encryptionBoundaryEntered.get()) {
+                        stream.writePacket(encoder.loginDisconnect(reason), PRE_AUTH_FRAME_BYTES);
+                    }
+                } else if (phase == JavaConnectionPhase.CONFIGURATION) {
+                    stream.writePacket(encoder.configurationDisconnect(reason), FRAME_BYTES);
+                }
+            } catch (IOException | RuntimeException exception) {
+                // Closing the socket is the fail-closed fallback when a disconnect cannot be encoded.
+                safeLog("Could not send a final Java disconnect packet: " + concise(exception));
+            }
+        }
+    }
+
+    void close(String reason) {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        state.close();
+        JavaLoginChallenge pending = challenge.getAndSet(null);
+        if (pending != null) {
+            pending.close();
+        }
+        FrontendConnection connection;
+        ScheduledFuture<?> deadline;
+        synchronized (lifecycleLock) {
+            connection = frontendConnection;
+            frontendConnection = null;
+            deadline = deadlineTask;
+            deadlineTask = null;
+            deadlineGeneration++;
+        }
+        if (deadline != null) {
+            deadline.cancel(false);
+        }
+        closeTransport();
+        if (connection != null) {
+            closeFrontend(connection, safeReason(reason));
+        }
+        try {
+            closeListener.accept(this);
+        } catch (RuntimeException exception) {
+            safeLog("Failed to retire one closed Java session: " + concise(exception));
+        }
+    }
+
+    void closeTransport() {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // Socket may already have been closed by the peer or listener.
+        }
+    }
+
+    void disconnectAndClose(String reason) {
+        try {
+            tryDisconnect(reason);
+        } catch (RuntimeException exception) {
+            safeLog("Could not send a graceful Java disconnect: " + concise(exception));
+        } finally {
+            close(reason);
+        }
+    }
+
+    boolean frontendAttached() {
+        synchronized (lifecycleLock) {
+            return !closed.get() && frontendConnection != null;
+        }
+    }
+
+    @Override
+    public void close() {
+        close("Java connection closed");
+    }
+
+    private void setStageDeadline(java.time.Duration timeout) throws IOException {
+        socket.setSoTimeout(Math.toIntExact(timeout.toMillis()));
+        ScheduledFuture<?> previous;
+        synchronized (lifecycleLock) {
+            if (closed.get()) {
+                throw new IOException("Java connection closed while setting its stage deadline");
+            }
+            long generation = ++deadlineGeneration;
+            ScheduledFuture<?> replacement = deadlineScheduler.schedule(
+                    () -> expireStageDeadline(generation),
+                    timeout.toMillis(),
+                    TimeUnit.MILLISECONDS
+            );
+            previous = deadlineTask;
+            deadlineTask = replacement;
+        }
+        if (previous != null) {
+            previous.cancel(false);
+        }
+    }
+
+    private void expireStageDeadline(long generation) {
+        synchronized (lifecycleLock) {
+            if (closed.get() || deadlineGeneration != generation) {
+                return;
+            }
+            deadlineTask = null;
+            deadlineGeneration++;
+        }
+        synchronized (runnerLifecycleLock) {
+            close("Java protocol stage deadline exceeded");
+            Thread runner = runnerThread.get();
+            if (runner != null) {
+                runner.interrupt();
+            }
+        }
+    }
+
+    private void sendEncryptionRequest(JavaLoginChallenge loginChallenge) throws IOException, AuthenticationException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            encryptionBoundaryEntered.set(true);
+            packets.writePacket(
+                    encoder.encryptionRequest(loginKeyPair.getPublic().getEncoded(), loginChallenge.verifyToken()),
+                    PRE_AUTH_FRAME_BYTES
+            );
+        }
+    }
+
+    private void enableEncryption(SecretKey sharedSecret) throws IOException, AuthenticationException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            packets.enableEncryption(
+                    JavaOnlineCrypto.newDecryptCipher(sharedSecret),
+                    JavaOnlineCrypto.newEncryptCipher(sharedSecret)
+            );
+            encryptionEstablished.set(true);
+        }
+    }
+
+    private void enableCompression() throws IOException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            outboundTransitionIndeterminate = true;
+            packets.writePacket(encoder.setCompression(config.compressionThreshold()), PRE_AUTH_FRAME_BYTES);
+            packets.enableCompression(new JavaCompression(
+                    config.compressionThreshold(),
+                    FRAME_BYTES,
+                    UNCOMPRESSED_BYTES,
+                    EXPANSION_RATIO
+            ));
+            outboundTransitionIndeterminate = false;
+        }
+    }
+
+    private void sendLoginSuccess(AuthenticatedProfile authenticated) throws IOException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            outboundTransitionIndeterminate = true;
+            packets.writePacket(encoder.loginSuccess(loginProfile(authenticated)), FRAME_BYTES);
+            state.sentLoginSuccess();
+            outboundTransitionIndeterminate = false;
+        }
+    }
+
+    private void writePacket(byte[] packet, int maximumFrameBytes) throws IOException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            packets.writePacket(packet, maximumFrameBytes);
+        }
+    }
+
+    private void sendConfigurationDisconnect(String reason) throws IOException {
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            outboundClosing = true;
+            packets.writePacket(encoder.configurationDisconnect(reason), FRAME_BYTES);
+        }
+    }
+
+    private void requireOutboundOpen() throws IOException {
+        if (closed.get() || outboundClosing) {
+            throw new IOException("Java session is already closing");
+        }
+    }
+
+    private InetSocketAddress remoteAddress() {
+        return (InetSocketAddress) socket.getRemoteSocketAddress();
+    }
+
+    private static String virtualHost(Handshake handshake) {
+        String host = handshake.serverAddress();
+        if (handshake.serverPort() == 25_565) {
+            return host;
+        }
+        if (host.indexOf(':') >= 0 && !(host.startsWith("[") && host.endsWith("]"))) {
+            host = "[" + host + "]";
+        }
+        return host + ":" + handshake.serverPort();
+    }
+
+    private static LoginProfile loginProfile(AuthenticatedProfile authenticated) {
+        List<ProfileProperty> properties = authenticated.properties().stream()
+                .map(property -> new ProfileProperty(
+                        property.name(),
+                        property.value(),
+                        property.signature()
+                ))
+                .toList();
+        return new LoginProfile(
+                authenticated.profileId(),
+                authenticated.username(),
+                properties,
+                UUID.randomUUID()
+        );
+    }
+
+    private static <T> T requirePacket(Class<T> type, DecodedServerbound decoded, String expected)
+            throws JavaProtocolException {
+        if (!type.isInstance(decoded.packet())) {
+            throw new JavaProtocolException("Expected " + expected + " packet");
+        }
+        return type.cast(decoded.packet());
+    }
+
+    private static String authenticationMessage(AuthenticationException.Reason reason) {
+        return switch (reason) {
+            case NOT_AUTHENTICATED, INVALID_RESPONSE, NONCE_MISMATCH, INVALID_INPUT, CRYPTOGRAPHIC_FAILURE ->
+                    "Java account authentication failed";
+            case SERVICE_FAILURE, RATE_LIMITED, TIMEOUT, OVERLOADED, INTERRUPTED ->
+                    "Java session authentication service is unavailable";
+        };
+    }
+
+    private void closeFrontend(FrontendConnection connection, String reason) {
+        try {
+            connection.close(reason);
+        } catch (RuntimeException exception) {
+            safeLog("Endlink frontend close failed during Java cleanup: " + concise(exception));
+        }
+    }
+
+    private void safeLog(String message) {
+        try {
+            logger.accept(message);
+        } catch (RuntimeException ignored) {
+            // Transport cleanup cannot depend on the host logger still accepting messages.
+        }
+    }
+
+    private static String safeReason(CharSequence reason) {
+        String value = reason == null ? "Java connection closed" : reason.toString();
+        if (value.isBlank()) {
+            return "Java connection closed";
+        }
+        StringBuilder safe = new StringBuilder(Math.min(value.length(), 256));
+        for (int index = 0; index < value.length() && safe.length() < 256; index++) {
+            char character = value.charAt(index);
+            safe.append(Character.isISOControl(character) ? ' ' : character);
+        }
+        return safe.toString();
+    }
+
+    private static String concise(Exception exception) {
+        String message = exception.getMessage();
+        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
+    }
+
+    private final class DiscardingFrontendTransport implements FrontendTransport {
+        @Override
+        public void sendToFrontend(BedrockPacket packet) {
+            ReferenceCountUtil.release(packet);
+        }
+
+        @Override
+        public void disconnectFrontend(CharSequence reason) {
+            close(safeReason(reason));
+        }
+    }
+}

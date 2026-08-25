@@ -1,0 +1,42 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-transport-vectors",
+  "artifact_path": "java-transport/src/test/java/org/endstone/endlinkjava/transport/TransportTestMain.java",
+  "description": "Executable project-owned vectors for Java primitives, malformed framing, compression bounds, traffic admission, encryption segmentation, and protocol-state transitions.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "protocol-independent transport primitives",
+      "protocol": null
+    }
+  ],
+  "sources": [],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava executable test-vector authorship procedure",
+    "tool_revision": "procedure:java-transport-v1",
+    "command": null,
+    "environment": "JDK 17 source; in-memory synthetic byte streams only",
+    "steps": [
+      "Choose integer and length boundary values directly from the project-owned primitive constraints.",
+      "Construct malformed and segmented frames without packet captures or upstream fixtures.",
+      "Derive expected admission, compression, cipher-stream, and state-machine results from local invariants."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "e93a366e2a72ff149ec577e445333226ff6023331dda404d2e4917aa05abba1c",
+    "size_bytes": 35453
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated independent-authorship review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "All inputs are small synthetic boundary constructions; no traffic capture or upstream fixture is present."
+  }
+}

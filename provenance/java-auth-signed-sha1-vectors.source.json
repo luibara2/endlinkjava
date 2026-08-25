@@ -1,0 +1,42 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-auth-signed-sha1-vectors",
+  "artifact_path": "java-auth/src/test/resources/org/endstone/endlinkjava/auth/signed-sha1-vectors.tsv",
+  "description": "Four synthetic boundary cases for Minecraft's signed 20-byte server-digest hexadecimal representation.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava signed two's-complement vector procedure",
+    "tool_revision": "procedure:signed-sha1-v1",
+    "command": null,
+    "environment": "UTF-8 text; no game binary, capture, account, service response, or third-party fixture input",
+    "steps": [
+      "Construct the positive-one, maximum-positive, negative-one, and minimum-negative values directly as 20-byte two's-complement boundaries.",
+      "Derive lowercase hexadecimal expectations from sign and magnitude, omitting positive leading zeroes and prefixing negative magnitudes with a minus sign.",
+      "Encode one digest and expectation per tab-separated UTF-8 line, preceded by the project-authored format comment."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "82d6d4273b6299f104fb1051004067b013ddc24a4f61a10223d50d54ea87bf31",
+    "size_bytes": 334
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated independent-authorship review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The cases are mathematical boundary constructions. They replace commonly circulated username/hash examples and contain no copied names, expected values, traffic, or game content."
+  }
+}

@@ -15,8 +15,8 @@ protocol number being available upstream does not automatically expand support.
   status.
 - **Future**: desired scope with no compatibility promise or release date.
 
-The repository currently contains only the build, module, and provenance foundation, so no row is
-yet **Supported**.
+The repository currently contains a tested listener/authentication/direct-admission foundation, but
+no Java client can enter playable state. No row is yet **Supported**.
 
 ## Java frontend
 

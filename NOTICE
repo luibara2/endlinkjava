@@ -1,6 +1,5 @@
 EndlinkJava
 Copyright 2026 luibara2
 
-This initial foundation has no bundled third-party runtime dependencies. EndlinkJava is intended to
-run as an Endlink plugin; Endlink is installed and distributed separately under the Apache License,
-Version 2.0.
+This distribution has no bundled third-party runtime dependencies. EndlinkJava runs as an Endlink
+plugin; Endlink is installed and distributed separately under the Apache License, Version 2.0.

@@ -3,6 +3,9 @@ package org.endstone.endlinkjava.protocol.latest;
 import org.endstone.endlinkjava.transport.JavaPacketWriter;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -87,6 +90,10 @@ public final class Java776ClientboundEncoder {
 
     public byte[] configurationKeepAlive(long id) throws JavaProtocolException {
         return packet(0x04, output -> output.writeLong(id));
+    }
+
+    public byte[] configurationDisconnect(String reason) throws JavaProtocolException {
+        return packet(0x02, output -> output.writeBytes(plainTextNbt(reason)));
     }
 
     public byte[] selectKnownPacks() throws JavaProtocolException {
@@ -185,11 +192,33 @@ public final class Java776ClientboundEncoder {
     }
 
     private static String plainTextJson(String reason) {
+        requireReason(reason);
+        return "{\"text\":\"" + jsonEscape(reason) + "\"}";
+    }
+
+    private static byte[] plainTextNbt(String reason) throws JavaProtocolException {
+        requireReason(reason);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(reason.length() + 32);
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            output.writeByte(10); // unnamed root compound
+            output.writeByte(8);
+            output.writeUTF("type");
+            output.writeUTF("text");
+            output.writeByte(8);
+            output.writeUTF("text");
+            output.writeUTF(reason);
+            output.writeByte(0);
+        } catch (IOException exception) {
+            throw new JavaProtocolException("Unable to encode plain NBT text component", exception);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void requireReason(String reason) {
         Objects.requireNonNull(reason, "reason");
         if (reason.length() > 4096 || reason.chars().anyMatch(character -> character == 0)) {
             throw new IllegalArgumentException("reason is too long or contains NUL");
         }
-        return "{\"text\":\"" + jsonEscape(reason) + "\"}";
     }
 
     private static String jsonEscape(String value) {

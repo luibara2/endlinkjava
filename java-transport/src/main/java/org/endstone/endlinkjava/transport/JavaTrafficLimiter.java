@@ -65,6 +65,20 @@ public final class JavaTrafficLimiter implements JavaFrameDecoder.FrameAdmission
         return true;
     }
 
+    @Override
+    public synchronized boolean allowDecoded(int declaredFrameBytes, int decodedBytes) {
+        if (declaredFrameBytes < 1 || decodedBytes < 1 || decodedBytes > burstBytes) {
+            return false;
+        }
+        refill();
+        long additionalBytes = Math.max(0L, (long) decodedBytes - declaredFrameBytes);
+        if (byteTokens < additionalBytes) {
+            return false;
+        }
+        byteTokens -= additionalBytes;
+        return true;
+    }
+
     private void refill() {
         long now = nanoTime.getAsLong();
         long elapsed = now - lastRefill;

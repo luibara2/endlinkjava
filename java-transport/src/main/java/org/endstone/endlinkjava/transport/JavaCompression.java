@@ -42,7 +42,18 @@ public final class JavaCompression {
 
     /** Decodes the bytes inside an outer frame into packet ID plus payload. */
     public byte[] decode(byte[] compressedFrame) throws JavaProtocolException {
+        return decode(compressedFrame, JavaFrameDecoder.FrameAdmission.unlimited());
+    }
+
+    /**
+     * Decodes one compressed frame after charging its declared decoded size before allocation.
+     */
+    public byte[] decode(
+            byte[] compressedFrame,
+            JavaFrameDecoder.FrameAdmission admission
+    ) throws JavaProtocolException {
         Objects.requireNonNull(compressedFrame, "compressedFrame");
+        Objects.requireNonNull(admission, "admission");
         if (compressedFrame.length < 1 || compressedFrame.length > maxFrameBytes) {
             throw new JavaProtocolException("Compressed frame length exceeds its limit");
         }
@@ -69,6 +80,9 @@ public final class JavaCompression {
         if (payload.length == 0
                 || (long) uncompressedLength > (long) payload.length * maxExpansionRatio) {
             throw new JavaProtocolException("Compressed packet exceeds the expansion-ratio limit");
+        }
+        if (!admission.allowDecoded(compressedFrame.length, uncompressedLength)) {
+            throw new JavaProtocolException("Connection decoded-byte rate limit exceeded");
         }
 
         byte[] result = new byte[uncompressedLength];

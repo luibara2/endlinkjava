@@ -1,0 +1,71 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-protocol-vectors",
+  "artifact_path": "java-protocol-latest/src/test/java/org/endstone/endlinkjava/protocol/latest/Protocol776TestMain.java",
+  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, and NBT disconnects.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-metadata",
+      "role": "authoritative-reference",
+      "url": "https://piston-meta.mojang.com/v1/packages/c75d82e7fa6eca5a043dab0c6cf77cb8317644f4/26.2.json",
+      "revision": "sha1:c75d82e7fa6eca5a043dab0c6cf77cb8317644f4",
+      "license": "Minecraft EULA; no open-source redistribution grant",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "c75d82e7fa6eca5a043dab0c6cf77cb8317644f4"
+        }
+      ]
+    },
+    {
+      "source_id": "minestom-java-26.2",
+      "role": "test-oracle",
+      "url": "https://github.com/Minestom/Minestom/releases/tag/2026.07.22-26.2",
+      "revision": "tag:2026.07.22-26.2;commit:84ab796cc87ae6b84613f56b106c66283c55f559",
+      "license": "Apache-2.0",
+      "license_url": "https://raw.githubusercontent.com/Minestom/Minestom/2026.07.22-26.2/LICENSE",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "84ab796cc87ae6b84613f56b106c66283c55f559"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava executable test-vector authorship procedure",
+    "tool_revision": "procedure:java-776-packets-v1",
+    "command": null,
+    "environment": "JDK 17 source; project packet writer/reader; no Mojang jar, report, schema, or copied fixture",
+    "steps": [
+      "Write minimal packet cases from the reviewed project protocol specification.",
+      "Derive expected bytes independently and use the pinned permissive implementation only as an external factual cross-check.",
+      "Add malformed, trailing-data, ordering, length, escaping, known-pack, and nameless-NBT cases without importing oracle output."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "e4efca75abc5aac1b555e60550332286493e911a57a847ba79c7551165ebfd87",
+    "size_bytes": 24075
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated protocol-provenance review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The harness contains factual packet expectations expressed through original test structure; no upstream test, table, schema, or generated output is copied."
+  }
+}

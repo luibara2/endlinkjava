@@ -126,6 +126,14 @@ public final class JavaFrameDecoder {
     public interface FrameAdmission {
         boolean allow(int declaredFrameBytes);
 
+        /**
+         * Charges bytes revealed only after a compressed frame header is decoded, before the
+         * uncompressed allocation is made. The outer-frame bytes have already been admitted.
+         */
+        default boolean allowDecoded(int declaredFrameBytes, int decodedBytes) {
+            return true;
+        }
+
         /** Explicitly disables rate admission for bounded local decoding such as unit tests. */
         static FrameAdmission unlimited() {
             return ignored -> true;

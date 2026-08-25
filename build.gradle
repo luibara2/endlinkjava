@@ -50,6 +50,341 @@ tasks.named("check") {
             ":java-transport:check",
             ":java-auth:check",
             ":java-protocol-latest:check",
-            ":bundle:verifyStandaloneJar"
+            ":endlink-plugin:check",
+            ":bundle:check"
     )
+}
+
+def sourceManifestFiles = fileTree(rootProject.file("provenance")) {
+    include("*.source.json")
+}
+def manifestedTestArtifactTrees = rootProject.subprojects.collect { candidateProject ->
+    fileTree(candidateProject.file("src/test")) {
+        include("java/**/*TestMain.java")
+        include("resources/**")
+    }
+}
+def manifestedTestArtifacts = files(manifestedTestArtifactTrees)
+
+def jsonTypeMatches = { Object value, String expected ->
+    switch (expected) {
+        case "object":
+            return value instanceof Map
+        case "array":
+            return value instanceof List
+        case "string":
+            return value instanceof String
+        case "integer":
+            return value instanceof Number
+                    && new BigDecimal(value.toString()).stripTrailingZeros().scale() <= 0
+        case "boolean":
+            return value instanceof Boolean
+        case "null":
+            return value == null
+        default:
+            throw new GradleException("Unsupported JSON Schema type in source-manifest schema: ${expected}")
+    }
+}
+
+def validateJsonValue
+validateJsonValue = { Object value, Map schema, String location ->
+    if (schema.containsKey("type")) {
+        List<String> accepted = schema.type instanceof List ? schema.type : [schema.type.toString()]
+        if (!accepted.any { expected -> jsonTypeMatches(value, expected) }) {
+            throw new GradleException("${location} does not match JSON Schema type ${accepted}")
+        }
+    }
+    if (schema.containsKey("const") && value != schema.const) {
+        throw new GradleException("${location} does not match JSON Schema const ${schema.const}")
+    }
+    if (schema.containsKey("enum") && !schema.enum.contains(value)) {
+        throw new GradleException("${location} is not one of the JSON Schema enum values")
+    }
+    if (value instanceof String) {
+        if (schema.containsKey("minLength") && value.length() < schema.minLength) {
+            throw new GradleException("${location} is shorter than JSON Schema minLength")
+        }
+        if (schema.containsKey("maxLength") && value.length() > schema.maxLength) {
+            throw new GradleException("${location} is longer than JSON Schema maxLength")
+        }
+        if (schema.containsKey("pattern")
+                && !java.util.regex.Pattern.compile(schema.pattern.toString()).matcher(value).find()) {
+            throw new GradleException("${location} does not match its JSON Schema pattern")
+        }
+        if (schema.format == "uri") {
+            try {
+                if (!new java.net.URI(value).isAbsolute()) {
+                    throw new IllegalArgumentException("URI is not absolute")
+                }
+            } catch (Exception exception) {
+                throw new GradleException("${location} is not an absolute URI", exception)
+            }
+        } else if (schema.format == "date") {
+            try {
+                java.time.LocalDate.parse(value)
+            } catch (java.time.format.DateTimeParseException exception) {
+                throw new GradleException("${location} is not an ISO date", exception)
+            }
+        }
+    }
+    if (value instanceof Number && schema.containsKey("minimum")
+            && new BigDecimal(value.toString()) < new BigDecimal(schema.minimum.toString())) {
+        throw new GradleException("${location} is below its JSON Schema minimum")
+    }
+    if (value instanceof List) {
+        if (schema.containsKey("minItems") && value.size() < schema.minItems) {
+            throw new GradleException("${location} has fewer than the JSON Schema minItems")
+        }
+        if (schema.items instanceof Map) {
+            value.eachWithIndex { item, index ->
+                validateJsonValue(item, schema.items, "${location}[${index}]")
+            }
+        }
+    }
+    if (value instanceof Map) {
+        if (schema.required instanceof List) {
+            schema.required.each { required ->
+                if (!value.containsKey(required)) {
+                    throw new GradleException("${location} is missing required property ${required}")
+                }
+            }
+        }
+        Map properties = schema.properties instanceof Map ? schema.properties : [:]
+        if (schema.additionalProperties == false) {
+            value.keySet().each { key ->
+                if (!properties.containsKey(key)) {
+                    throw new GradleException("${location} contains additional property ${key}")
+                }
+            }
+        }
+        properties.each { key, propertySchema ->
+            if (value.containsKey(key)) {
+                validateJsonValue(value[key], propertySchema, "${location}.${key}")
+            }
+        }
+    }
+    if (schema.oneOf instanceof List) {
+        int matches = 0
+        schema.oneOf.each { candidate ->
+            try {
+                validateJsonValue(value, candidate, location)
+                matches++
+            } catch (GradleException ignored) {
+                // Exactly one candidate must validate.
+            }
+        }
+        if (matches != 1) {
+            throw new GradleException("${location} matches ${matches} JSON Schema oneOf branches")
+        }
+    }
+    if (schema.not instanceof Map) {
+        boolean forbiddenMatch = false
+        try {
+            validateJsonValue(value, schema.not, location)
+            forbiddenMatch = true
+        } catch (GradleException ignored) {
+            // A failed nested validation means the not condition is satisfied.
+        }
+        if (forbiddenMatch) {
+            throw new GradleException("${location} matches a forbidden JSON Schema shape")
+        }
+    }
+    if (schema.allOf instanceof List) {
+        schema.allOf.each { nested -> validateJsonValue(value, nested, location) }
+    }
+    if (schema.containsKey("if")) {
+        boolean conditionMatches = true
+        try {
+            validateJsonValue(value, schema["if"], location)
+        } catch (GradleException ignored) {
+            conditionMatches = false
+        }
+        Map selected = conditionMatches ? schema["then"] : schema["else"]
+        if (selected instanceof Map) {
+            validateJsonValue(value, selected, location)
+        }
+    }
+}
+
+def parseSourceLedger = { File ledgerFile ->
+    def parser = new groovy.json.JsonSlurper()
+    List<Map> entries = []
+    Map current = null
+    String pendingKey = null
+    StringBuilder pendingValue = null
+    ledgerFile.readLines("UTF-8").eachWithIndex { rawLine, zeroBasedLine ->
+        String line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) {
+            return
+        }
+        if (pendingKey != null) {
+            pendingValue.append(line)
+            if (line.endsWith("]")) {
+                String jsonArray = pendingValue.toString().replaceFirst(/,\s*]$/, "]")
+                Object parsed = parser.parseText(jsonArray)
+                if (!(parsed instanceof List) || !parsed.every { item -> item instanceof String }) {
+                    throw new GradleException("Ledger ${pendingKey} must be an array of strings")
+                }
+                current[pendingKey] = parsed
+                pendingKey = null
+                pendingValue = null
+            }
+            return
+        }
+        if (line == "[[source]]") {
+            current = [:]
+            entries.add(current)
+            return
+        }
+        def assignment = line =~ /^([a-z][a-z0-9_]*)\s*=\s*(.+)$/
+        if (!assignment.matches()) {
+            throw new GradleException(
+                    "Unsupported source-ledger syntax at line ${zeroBasedLine + 1}: ${rawLine}")
+        }
+        if (current == null) {
+            return
+        }
+        String key = assignment.group(1)
+        if (current.containsKey(key)) {
+            throw new GradleException("Duplicate ledger key ${key} at line ${zeroBasedLine + 1}")
+        }
+        String encodedValue = assignment.group(2).trim()
+        if (encodedValue.startsWith("[") && !encodedValue.endsWith("]")) {
+            pendingKey = key
+            pendingValue = new StringBuilder(encodedValue)
+            return
+        }
+        Object parsed = parser.parseText(encodedValue)
+        if (!(parsed instanceof String)
+                && (!(parsed instanceof List) || !parsed.every { item -> item instanceof String })) {
+            throw new GradleException("Ledger source value ${key} must be a string or string array")
+        }
+        current[key] = parsed
+    }
+    if (pendingKey != null) {
+        throw new GradleException("Unterminated source-ledger array ${pendingKey}")
+    }
+    return entries
+}
+
+tasks.register("verifySourceManifests") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Validates source manifests, ledger approvals, artifact coverage, and exact hashes."
+    inputs.files(sourceManifestFiles, manifestedTestArtifacts)
+    inputs.files(
+            rootProject.file("provenance/source-manifest.schema.json"),
+            rootProject.file("provenance/sources.toml")
+    )
+    outputs.upToDateWhen { false }
+
+    doLast {
+        def manifests = sourceManifestFiles.files.sort { first, second -> first.name <=> second.name }
+        if (manifests.isEmpty()) {
+            throw new GradleException("At least one completed provenance/*.source.json manifest is required")
+        }
+        def json = new groovy.json.JsonSlurper()
+        Map schema = json.parse(rootProject.file("provenance/source-manifest.schema.json"))
+        def ledgerEntries = [:]
+        parseSourceLedger(rootProject.file("provenance/sources.toml")).each { source ->
+            String sourceId = source.id
+            if (ledgerEntries.containsKey(sourceId)) {
+                throw new GradleException("Duplicate source ledger ID: ${sourceId}")
+            }
+            ledgerEntries[sourceId] = [
+                    url        : source.url,
+                    revision   : source.revision,
+                    license    : source.license,
+                    license_url: source.license_url,
+                    digests    : source.digests as Set,
+                    usage      : source.usage as Set,
+                    manifest_roles: source.manifest_roles as Set,
+                    status     : source.status
+            ]
+        }
+        def allowedStatusesByRole = [
+                "authoritative-reference": ["approved-reference-only"] as Set,
+                "generator-input"        : ["approved-local-analysis-only"] as Set,
+                "test-oracle"            : ["approved-test-only", "approved-compile-only"] as Set,
+                "observation-subject"    : ["approved-local-analysis-only", "approved-runtime-service"] as Set,
+                "copied-expression"      : ["approved-copied-expression"] as Set
+        ]
+        java.nio.file.Path repositoryRoot = rootProject.projectDir.toPath().toRealPath()
+        Set<String> manifestedPaths = [] as Set
+        manifests.each { manifestFile ->
+            Map manifest = json.parse(manifestFile)
+            validateJsonValue(manifest, schema, manifestFile.name)
+            if (manifest.review.status != "approved"
+                    || manifest.review?.redistribution_approved != true
+                    || !(manifest.review?.reviewer instanceof String)
+                    || manifest.review.reviewer.isBlank()
+                    || !(manifest.review?.reviewed_on instanceof String)) {
+                throw new GradleException("Source manifest is not approved: ${manifestFile.name}")
+            }
+            manifest.sources.each { source ->
+                def ledger = ledgerEntries[source.source_id]
+                if (ledger == null) {
+                    throw new GradleException("Unknown source ID ${source.source_id} in ${manifestFile.name}")
+                }
+                Set<String> allowedStatuses = allowedStatusesByRole[source.role]
+                if (allowedStatuses == null || !allowedStatuses.contains(ledger.status)) {
+                    throw new GradleException(
+                            "Ledger source ${source.source_id} status ${ledger.status} is not approved for role ${source.role}")
+                }
+                if (!ledger.manifest_roles.contains(source.role)) {
+                    throw new GradleException(
+                            "Ledger source ${source.source_id} is not approved for manifest role ${source.role}")
+                }
+                ["url", "revision", "license", "license_url"].each { field ->
+                    if (source[field] != ledger[field]) {
+                        throw new GradleException(
+                                "Source ${source.source_id} ${field} differs from the approved ledger entry")
+                    }
+                }
+                Set<String> manifestDigests = source.digests.collect { digest ->
+                    "${digest.algorithm}:${digest.value}"
+                } as Set
+                Set<String> ledgerDigests = ledger.digests.collect { digest ->
+                    digest.startsWith("git-sha1:") ? digest.substring(4) : digest
+                } as Set
+                if (manifestDigests != ledgerDigests) {
+                    throw new GradleException(
+                            "Source ${source.source_id} digests differ from the approved ledger entry")
+                }
+            }
+
+            java.nio.file.Path lexicalArtifact = repositoryRoot.resolve(manifest.artifact_path.toString()).normalize()
+            if (!lexicalArtifact.startsWith(repositoryRoot) || !java.nio.file.Files.isRegularFile(lexicalArtifact)) {
+                throw new GradleException(
+                        "Manifest artifact is missing or lexically outside the repository: ${lexicalArtifact}")
+            }
+            java.nio.file.Path artifact = lexicalArtifact.toRealPath()
+            if (!artifact.startsWith(repositoryRoot)) {
+                throw new GradleException("Manifest artifact is missing or outside the repository: ${artifact}")
+            }
+            String relativePath = repositoryRoot.relativize(artifact).toString().replace('\\', '/')
+            if (!manifestedPaths.add(relativePath)) {
+                throw new GradleException("More than one source manifest claims ${relativePath}")
+            }
+            byte[] content = java.nio.file.Files.readAllBytes(artifact)
+            String digest = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(content))
+            if (manifest.output?.size_bytes != content.length || manifest.output?.sha256 != digest) {
+                throw new GradleException(
+                        "Manifest output mismatch for ${manifest.artifact_path}: size=${content.length}, sha256=${digest}")
+            }
+        }
+        Set<String> requiredPaths = manifestedTestArtifacts.files
+                .findAll { artifact -> artifact.isFile() }
+                .collect { artifact ->
+                    repositoryRoot.relativize(artifact.toPath().toRealPath()).toString().replace('\\', '/')
+                } as Set
+        Set<String> missingPaths = requiredPaths - manifestedPaths
+        if (!missingPaths.isEmpty()) {
+            throw new GradleException("Test vector artifacts have no source manifest: ${missingPaths.sort()}")
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(tasks.named("verifySourceManifests"))
 }

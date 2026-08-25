@@ -87,7 +87,7 @@
     },
     "sources": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -267,5 +267,25 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "classification": { "const": "project-authored-synthetic" }
+        },
+        "required": ["classification"]
+      },
+      "then": {
+        "properties": {
+          "contains_third_party_expression": { "const": false }
+        }
+      },
+      "else": {
+        "properties": {
+          "sources": { "minItems": 1 }
+        }
+      }
+    }
+  ]
 }

@@ -16,6 +16,7 @@ public final class AuthenticationException extends Exception {
         NOT_AUTHENTICATED,
         INVALID_RESPONSE,
         SERVICE_FAILURE,
+        RATE_LIMITED,
         TIMEOUT,
         OVERLOADED,
         INTERRUPTED

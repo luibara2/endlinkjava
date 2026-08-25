@@ -1,4 +1,8 @@
-package org.endstone.endlinkjava.bundle;
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
 
 import org.endstone.endlinkjava.core.module.ProtocolModuleLoadReport;
 import org.endstone.endlinkjava.core.module.ProtocolModuleLoader;
@@ -10,28 +14,17 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
-/**
- * Minimal runtime foundation shared by the future Endlink plugin entry point.
- *
- * <p>The default module location is relative to the Endlink configuration directory. Calling code
- * supplies the resolved path so tests and non-default deployments never depend on the process
- * working directory.</p>
- */
-public final class EndlinkJavaRuntime implements AutoCloseable {
-    public static final Path DEFAULT_PROTOCOL_MODULE_DIRECTORY = Path.of("plugins", "EndlinkJava", "protocols");
-
+/** Owns the built-in and optional protocol modules for one plugin lifecycle. */
+final class EndlinkJavaRuntime implements AutoCloseable {
     private final ProtocolModuleLoader moduleLoader;
     private final ProtocolModuleLoadReport loadReport;
 
-    private EndlinkJavaRuntime(
-            ProtocolModuleLoader moduleLoader,
-            ProtocolModuleLoadReport loadReport
-    ) {
+    private EndlinkJavaRuntime(ProtocolModuleLoader moduleLoader, ProtocolModuleLoadReport loadReport) {
         this.moduleLoader = moduleLoader;
         this.loadReport = loadReport;
     }
 
-    public static EndlinkJavaRuntime load(Path protocolModuleDirectory) throws IOException {
+    static EndlinkJavaRuntime load(Path protocolModuleDirectory) throws IOException {
         ProtocolModuleLoader loader = new ProtocolModuleLoader(
                 List.of(new LatestJavaProtocolModule()),
                 Set.of(LatestJavaProtocolAdapter.PROTOCOL_VERSION)
@@ -49,11 +42,11 @@ public final class EndlinkJavaRuntime implements AutoCloseable {
         }
     }
 
-    public ProtocolModuleLoader moduleLoader() {
+    ProtocolModuleLoader moduleLoader() {
         return moduleLoader;
     }
 
-    public ProtocolModuleLoadReport loadReport() {
+    ProtocolModuleLoadReport loadReport() {
         return loadReport;
     }
 

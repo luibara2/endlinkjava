@@ -1,0 +1,61 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "standalone-artifact-lifecycle-vectors",
+  "artifact_path": "bundle/src/test/java/org/endstone/endlinkjava/bundle/StandaloneArtifactTestMain.java",
+  "description": "Executable isolated-classloader fixture proving the candidate jar loads against a separate pinned Endlink host and retires its real listener.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "not-applicable",
+      "version": "Endlink plugin API 1",
+      "protocol": null
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "endlink-api-1",
+      "role": "test-oracle",
+      "url": "https://github.com/luibara2/endlink",
+      "revision": "commit:1285bac308ff026bf9ce6ad69606215accce4325",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/luibara2/endlink/blob/main/LICENSE",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "1285bac308ff026bf9ce6ad69606215accce4325"
+        },
+        {
+          "algorithm": "sha256",
+          "value": "9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava executable test-vector authorship procedure",
+    "tool_revision": "procedure:standalone-artifact-lifecycle-v1",
+    "command": null,
+    "environment": "JDK 17 reflection, isolated URL classloaders, loopback TCP, exact candidate and pinned host jars",
+    "steps": [
+      "Load Endlink.jar in a host classloader and EndlinkJava.jar only in its child classloader.",
+      "Create minimal dynamic proxies for the versioned public plugin and frontend contracts.",
+      "Enable, bind, connect, disable, and prove refusal after shutdown while checking class code sources remain separate."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "ed4b2876fa18fe546c2f19cb486ae7b220a75c2b7b78707b8fd068789710f4a2",
+    "size_bytes": 12013
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated standalone-artifact review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "The fixture contains original reflective test logic only; the Endlink jar remains an external compile/test host and is not redistributed."
+  }
+}

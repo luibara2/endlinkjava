@@ -1,0 +1,42 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "core-module-loader-vectors",
+  "artifact_path": "endlinkjava-core/src/test/java/org/endstone/endlinkjava/core/module/ProtocolModuleLoaderTestMain.java",
+  "description": "Executable synthetic fixtures for module discovery, metadata validation, collisions, lifecycle cleanup, and rejection isolation.",
+  "classification": "project-authored-synthetic",
+  "distribution": "test-only",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "not-applicable",
+      "version": "EndlinkJava SPI 1",
+      "protocol": null
+    }
+  ],
+  "sources": [],
+  "generation": {
+    "method": "manual-independent-authorship",
+    "tool": "EndlinkJava executable test-vector authorship procedure",
+    "tool_revision": "procedure:core-module-loader-v1",
+    "command": null,
+    "environment": "JDK 17 source; synthetic modules and metadata only",
+    "steps": [
+      "Construct valid and invalid module descriptors directly from the project-owned SPI contract.",
+      "Exercise deterministic discovery, duplicate claims, API bounds, cleanup, and immutable result behavior.",
+      "Keep all identities, paths, module implementations, and expected diagnostics synthetic."
+    ],
+    "reproducible": false
+  },
+  "output": {
+    "sha256": "12446c7436925436cd58a7b3672daa91b26de3c83006890046bd412bd9445bac",
+    "size_bytes": 23051
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "Automated independent-authorship review",
+    "reviewed_on": "2026-08-25",
+    "redistribution_approved": true,
+    "notes": "Project-authored executable harness; no external module, fixture, or copied test expression is included."
+  }
+}

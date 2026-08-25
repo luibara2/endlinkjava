@@ -1,12 +1,24 @@
 package org.endstone.endlinkjava.transport;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.crypto.Cipher;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /** JDK-only hostile-input and round-trip tests for the pre-authentication transport surface. */
 public final class TransportTestMain {
@@ -31,7 +43,15 @@ public final class TransportTestMain {
         test("compressed packets round trip", this::compressedRoundTrip);
         test("compression threshold is enforced", this::compressionThreshold);
         test("compression bombs and malformed zlib fail", this::invalidCompression);
+        test("decoded bytes are admitted before inflate allocation", this::decodedByteAdmission);
         test("directional protocol transitions do not collapse", this::directionalStates);
+        test("blocking stream reads exactly one plain frame", this::blockingPlainFrames);
+        test("blocking stream distinguishes EOF and rejects malformed frames", this::blockingFailures);
+        test("blocking stream applies admission before payload reads", this::blockingAdmission);
+        test("blocking stream applies packet compression", this::blockingCompression);
+        test("blocking stream switches to stateful AES CFB8 at a boundary", this::blockingEncryption);
+        test("blocking stream composes compression with AES", this::blockingCompressionAndEncryption);
+        test("blocking stream serializes concurrent writes", this::blockingSerializedWrites);
         System.out.println("Java transport tests passed: " + passed);
     }
 
@@ -257,6 +277,35 @@ public final class TransportTestMain {
         expectProtocol(() -> permissive.decode(trailing.toByteArray()), "trailing compressed bytes");
     }
 
+    private void decodedByteAdmission() throws Exception {
+        JavaCompression compression = new JavaCompression(1, 4096, 4096, 4096);
+        byte[] packet = new byte[1024];
+        Arrays.fill(packet, (byte) 7);
+        byte[] frame = compression.encodeFrame(packet);
+        AtomicInteger outerBytes = new AtomicInteger();
+        AtomicInteger decodedBytes = new AtomicInteger();
+        JavaFrameDecoder.FrameAdmission admission = new JavaFrameDecoder.FrameAdmission() {
+            @Override
+            public boolean allow(int declaredFrameBytes) {
+                outerBytes.set(declaredFrameBytes);
+                return true;
+            }
+
+            @Override
+            public boolean allowDecoded(int declaredFrameBytes, int declaredDecodedBytes) {
+                equal(outerBytes.get(), declaredFrameBytes, "decoded admission retains outer declaration");
+                decodedBytes.set(declaredDecodedBytes);
+                return false;
+            }
+        };
+
+        JavaPacketStream stream = stream(new TrackingInput(frame, 3));
+        stream.enableCompression(compression);
+        expectProtocol(() -> stream.readPacket(4096, admission), "decoded-byte admission rejection");
+        check(outerBytes.get() > 0 && outerBytes.get() < packet.length, "compressed outer frame is smaller");
+        equal(packet.length, decodedBytes.get(), "admission sees decoded allocation size");
+    }
+
     private void directionalStates() throws Exception {
         JavaProtocolState state = new JavaProtocolState();
         state.selectLogin();
@@ -282,6 +331,226 @@ public final class TransportTestMain {
         expectProtocol(state::selectStatus, "transition after close");
     }
 
+    private void blockingPlainFrames() throws Exception {
+        byte[] firstPacket = new byte[]{0x01, 2, 3};
+        byte[] secondPacket = new byte[]{0x04, 5, 6, 7};
+        byte[] firstFrame = JavaFrames.encode(firstPacket, 64);
+        byte[] secondFrame = JavaFrames.encode(secondPacket, 64);
+        TrackingInput input = new TrackingInput(concatenate(firstFrame, secondFrame), Integer.MAX_VALUE);
+        TrackingOutput output = new TrackingOutput();
+        JavaPacketStream stream = new JavaPacketStream(input, output);
+
+        bytes(firstPacket, stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "first blocking packet");
+        equal(firstFrame.length, input.position(), "first read stopped at the exact frame boundary");
+        bytes(secondPacket, stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "second blocking packet");
+        equal(null, stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()), "clean EOF");
+
+        stream.writePacket(firstPacket, 64);
+        bytes(firstFrame, output.toByteArray(), "plain blocking write");
+        check(output.flushes() == 1, "packet write flushes once");
+        check(!input.closed() && !output.closed(), "packet stream does not close caller streams");
+    }
+
+    private void blockingFailures() throws Exception {
+        byte[] packet = new byte[300];
+        for (int index = 0; index < packet.length; index++) {
+            packet[index] = (byte) (index * 13);
+        }
+        byte[] encoded = JavaFrames.encode(packet, 512);
+        JavaPacketStream fragmented = stream(new TrackingInput(encoded, 1));
+        bytes(packet, fragmented.readPacket(512, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "one-byte fragmented frame");
+
+        equal(null, stream(new TrackingInput(new byte[0], 1))
+                .readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()), "empty clean EOF");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{(byte) 0x80}, 1))
+                .readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()), "partial length EOF");
+        JavaPacketStream partialPayload = stream(new TrackingInput(new byte[]{2, 1}, 1));
+        expectProtocol(() -> partialPayload.readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "partial payload EOF");
+        expectProtocol(() -> partialPayload.readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "failed read side remains poisoned");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{0}, 1))
+                .readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()), "zero frame length");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{9}, 1))
+                .readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()), "caller frame limit");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{(byte) 0x81, 0, 1}, 1))
+                .readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()), "overlong frame length");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{
+                        (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0
+                }, 1)).readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "six-byte frame length");
+        expectProtocol(() -> stream(new TrackingInput(new byte[]{
+                        (byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x10
+                }, 1)).readPacket(8, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "frame length exceeds 32 bits");
+    }
+
+    private void blockingAdmission() throws Exception {
+        byte[] encoded = JavaFrames.encode(new byte[]{1, 2, 3, 4}, 64);
+        TrackingInput input = new TrackingInput(encoded, Integer.MAX_VALUE);
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger declared = new AtomicInteger();
+        JavaFrameDecoder.FrameAdmission reject = bytes -> {
+            calls.incrementAndGet();
+            declared.set(bytes);
+            return false;
+        };
+        expectProtocol(() -> stream(input).readPacket(64, reject), "frame admission rejection");
+        equal(1, calls.get(), "admission call count");
+        equal(4, declared.get(), "admission sees declared bytes");
+        equal(1, input.position(), "rejected admission does not read or allocate the payload");
+    }
+
+    private void blockingCompression() throws Exception {
+        JavaCompression compression = new JavaCompression(16, 4096, 4096, 1024);
+        byte[] packet = new byte[512];
+        packet[0] = 0x21;
+        for (int index = 1; index < packet.length; index++) {
+            packet[index] = (byte) (index % 5);
+        }
+
+        TrackingOutput encoded = new TrackingOutput();
+        JavaPacketStream writer = new JavaPacketStream(new TrackingInput(new byte[0], 1), encoded);
+        writer.enableCompression(compression);
+        check(writer.compressionEnabled(), "compression transition visible");
+        expectProtocol(() -> writer.writePacket(packet, 1), "compressed write uses current caller limit");
+        equal(0, encoded.toByteArray().length, "rejected compressed write emits no bytes");
+        writer.writePacket(packet, 4096);
+        expectThrows(IllegalStateException.class, () -> writer.enableCompression(compression),
+                "compression transition is one-time");
+
+        JavaPacketStream reader = stream(new TrackingInput(encoded.toByteArray(), 2));
+        reader.enableCompression(compression);
+        bytes(packet, reader.readPacket(4096, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "compressed blocking packet");
+    }
+
+    private void blockingEncryption() throws Exception {
+        byte[] keyBytes = new byte[16];
+        for (int index = 0; index < keyBytes.length; index++) {
+            keyBytes[index] = (byte) (index * 9 + 1);
+        }
+        SecretKey key = new SecretKeySpec(keyBytes, "AES");
+        byte[] inboundPlain = new byte[]{0x01, 2};
+        byte[] inboundEncryptedA = new byte[]{0x02, 3, 4};
+        byte[] inboundEncryptedB = new byte[]{0x03, 5, 6, 7};
+        byte[] inboundPlainFrame = JavaFrames.encode(inboundPlain, 64);
+        byte[] inboundEncryptedFrames = concatenate(
+                JavaFrames.encode(inboundEncryptedA, 64),
+                JavaFrames.encode(inboundEncryptedB, 64));
+        byte[] encryptedInboundSuffix = cipher(Cipher.ENCRYPT_MODE, key).update(inboundEncryptedFrames);
+
+        TrackingInput input = new TrackingInput(
+                concatenate(inboundPlainFrame, encryptedInboundSuffix), Integer.MAX_VALUE);
+        TrackingOutput output = new TrackingOutput();
+        JavaPacketStream stream = new JavaPacketStream(input, output);
+        byte[] outboundPlain = new byte[]{0x04, 8};
+        byte[] outboundEncryptedA = new byte[]{0x05, 9, 10};
+        byte[] outboundEncryptedB = new byte[]{0x06, 11, 12, 13};
+        byte[] outboundPlainFrame = JavaFrames.encode(outboundPlain, 64);
+
+        bytes(inboundPlain,
+                stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "plain packet before AES transition");
+        equal(inboundPlainFrame.length, input.position(), "plain read did not consume encrypted suffix");
+        stream.writePacket(outboundPlain, 64);
+
+        stream.enableEncryption(cipher(Cipher.DECRYPT_MODE, key), cipher(Cipher.ENCRYPT_MODE, key));
+        check(stream.encryptionEnabled(), "encryption transition visible");
+        expectThrows(IllegalStateException.class,
+                () -> stream.enableEncryption(cipher(Cipher.DECRYPT_MODE, key), cipher(Cipher.ENCRYPT_MODE, key)),
+                "encryption transition is one-time");
+        bytes(inboundEncryptedA,
+                stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "first encrypted inbound frame");
+        bytes(inboundEncryptedB,
+                stream.readPacket(64, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "second encrypted inbound frame preserves cipher state");
+        stream.writePacket(outboundEncryptedA, 64);
+        stream.writePacket(outboundEncryptedB, 64);
+
+        byte[] outputBytes = output.toByteArray();
+        bytes(outboundPlainFrame, Arrays.copyOf(outputBytes, outboundPlainFrame.length),
+                "plain write before AES transition");
+        byte[] encryptedOutput = Arrays.copyOfRange(outputBytes, outboundPlainFrame.length, outputBytes.length);
+        byte[] decryptedOutput = cipher(Cipher.DECRYPT_MODE, key).update(encryptedOutput);
+        JavaFrameDecoder decoder = decoder(64);
+        List<byte[]> frames = new ArrayList<>();
+        decoder.accept(decryptedOutput, frames::add);
+        decoder.endOfInput();
+        equal(2, frames.size(), "encrypted outbound frame count");
+        bytes(outboundEncryptedA, frames.get(0), "first encrypted outbound frame");
+        bytes(outboundEncryptedB, frames.get(1), "second encrypted outbound frame");
+        check(!input.closed() && !output.closed(), "AES transition does not transfer stream ownership");
+    }
+
+    private void blockingSerializedWrites() throws Exception {
+        YieldingOutput output = new YieldingOutput();
+        JavaPacketStream stream = new JavaPacketStream(new TrackingInput(new byte[0], 1), output);
+        byte[] first = new byte[2048];
+        byte[] second = new byte[2048];
+        first[0] = 1;
+        second[0] = 2;
+        Arrays.fill(first, 1, first.length, (byte) 0x55);
+        Arrays.fill(second, 1, second.length, (byte) 0x2a);
+
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService callers = Executors.newFixedThreadPool(2);
+        Future<?> firstWrite = callers.submit(() -> {
+            start.await();
+            stream.writePacket(first, 4096);
+            return null;
+        });
+        Future<?> secondWrite = callers.submit(() -> {
+            start.await();
+            stream.writePacket(second, 4096);
+            return null;
+        });
+        try {
+            start.countDown();
+            firstWrite.get(5, TimeUnit.SECONDS);
+            secondWrite.get(5, TimeUnit.SECONDS);
+        } finally {
+            callers.shutdownNow();
+        }
+
+        JavaFrameDecoder decoder = decoder(4096);
+        List<byte[]> frames = new ArrayList<>();
+        decoder.accept(output.toByteArray(), frames::add);
+        decoder.endOfInput();
+        equal(2, frames.size(), "serialized write frame count");
+        boolean firstOrder = Arrays.equals(first, frames.get(0)) && Arrays.equals(second, frames.get(1));
+        boolean secondOrder = Arrays.equals(second, frames.get(0)) && Arrays.equals(first, frames.get(1));
+        check(firstOrder || secondOrder, "concurrent writes remain whole frames");
+    }
+
+    private void blockingCompressionAndEncryption() throws Exception {
+        JavaCompression compression = new JavaCompression(16, 4096, 4096, 1024);
+        byte[] keyBytes = new byte[16];
+        Arrays.fill(keyBytes, (byte) 0x6d);
+        SecretKey key = new SecretKeySpec(keyBytes, "AES");
+        byte[] packet = new byte[768];
+        packet[0] = 0x31;
+        for (int index = 1; index < packet.length; index++) {
+            packet[index] = (byte) (index % 11);
+        }
+
+        TrackingOutput wire = new TrackingOutput();
+        JavaPacketStream writer = new JavaPacketStream(new TrackingInput(new byte[0], 1), wire);
+        writer.enableEncryption(cipher(Cipher.DECRYPT_MODE, key), cipher(Cipher.ENCRYPT_MODE, key));
+        writer.enableCompression(compression);
+        writer.writePacket(packet, 4096);
+
+        JavaPacketStream reader = stream(new TrackingInput(wire.toByteArray(), 3));
+        reader.enableEncryption(cipher(Cipher.DECRYPT_MODE, key), cipher(Cipher.ENCRYPT_MODE, key));
+        reader.enableCompression(compression);
+        bytes(packet, reader.readPacket(4096, JavaFrameDecoder.FrameAdmission.unlimited()),
+                "compressed and encrypted packet round trip");
+    }
+
     private static byte[] varInt(int value) throws JavaProtocolException {
         return new JavaPacketWriter(5).writeVarInt(value).toByteArray();
     }
@@ -297,6 +566,16 @@ public final class TransportTestMain {
 
     private static JavaFrameDecoder decoder(int maxFrameBytes) {
         return new JavaFrameDecoder(maxFrameBytes, JavaFrameDecoder.FrameAdmission.unlimited());
+    }
+
+    private static JavaPacketStream stream(InputStream input) {
+        return new JavaPacketStream(input, new TrackingOutput());
+    }
+
+    private static Cipher cipher(int mode, SecretKey key) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/CFB8/NoPadding");
+        cipher.init(mode, key, new IvParameterSpec(key.getEncoded()));
+        return cipher;
     }
 
     private static byte[] concatenate(byte[]... arrays) {
@@ -358,5 +637,104 @@ public final class TransportTestMain {
     @FunctionalInterface
     private interface ThrowingRunnable {
         void run() throws Exception;
+    }
+
+    private static final class TrackingInput extends InputStream {
+        private final byte[] bytes;
+        private final int maximumChunk;
+        private int position;
+        private boolean closed;
+
+        private TrackingInput(byte[] bytes, int maximumChunk) {
+            this.bytes = bytes.clone();
+            if (maximumChunk < 1) {
+                throw new IllegalArgumentException("maximumChunk must be positive");
+            }
+            this.maximumChunk = maximumChunk;
+        }
+
+        @Override
+        public int read() {
+            if (position == bytes.length) {
+                return -1;
+            }
+            return bytes[position++] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] destination, int offset, int length) {
+            java.util.Objects.checkFromIndexSize(offset, length, destination.length);
+            if (length == 0) {
+                return 0;
+            }
+            if (position == bytes.length) {
+                return -1;
+            }
+            int count = Math.min(Math.min(length, maximumChunk), bytes.length - position);
+            System.arraycopy(bytes, position, destination, offset, count);
+            position += count;
+            return count;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+
+        private int position() {
+            return position;
+        }
+
+        private boolean closed() {
+            return closed;
+        }
+    }
+
+    private static class TrackingOutput extends OutputStream {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private int flushes;
+        private boolean closed;
+
+        @Override
+        public void write(int value) {
+            bytes.write(value);
+        }
+
+        @Override
+        public void write(byte[] source, int offset, int length) {
+            bytes.write(source, offset, length);
+        }
+
+        @Override
+        public void flush() {
+            flushes++;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+
+        byte[] toByteArray() {
+            return bytes.toByteArray();
+        }
+
+        private int flushes() {
+            return flushes;
+        }
+
+        private boolean closed() {
+            return closed;
+        }
+    }
+
+    private static final class YieldingOutput extends TrackingOutput {
+        @Override
+        public void write(byte[] source, int offset, int length) {
+            for (int index = 0; index < length; index++) {
+                super.write(source[offset + index]);
+                Thread.yield();
+            }
+        }
     }
 }

@@ -13,7 +13,8 @@ evidence tied to the exact source commit and artifact SHA-256. Until then the su
 - No mechanical translation, decompilation, diff-derived behavior, copied packet table, copied
   mapping, copied test, or copied comment entered the repository.
 - Every external influence has an immutable entry in `provenance/sources.toml`.
-- Every generated or data-bearing runtime artifact has a completed per-artifact source manifest.
+- Every generated or data-bearing runtime artifact and every golden vector set has a completed
+  per-artifact source manifest.
 - Entries marked pending, blocked, rejected, or reference-only are absent from redistributed output.
 - A maintainer reviewed any Mojang-derived factual data against the intended distribution policy.
 

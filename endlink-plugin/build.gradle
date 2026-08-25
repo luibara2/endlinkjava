@@ -1,0 +1,110 @@
+plugins {
+    id "java-library"
+}
+
+dependencies {
+    implementation project(":endlinkjava-api")
+    implementation project(":endlinkjava-core")
+    implementation project(":java-transport")
+    implementation project(":java-auth")
+    implementation project(":java-protocol-latest")
+
+    // Endlink supplies its API and Cloudburst packet model to plugin classloaders at runtime. Its
+    // locally built standalone jar is compile-only and is explicitly excluded from EndlinkJava.jar.
+    compileOnly files(rootProject.file("../endlink/dist/Endlink.jar"))
+    testImplementation files(rootProject.file("../endlink/dist/Endlink.jar"))
+}
+
+def endlinkCompileJar = rootProject.file("../endlink/dist/Endlink.jar")
+def expectedEndlinkSha256 = "9a7f7fdd893eaf75753c4825450a9aa3c54239e20c64838a2a39651a123c49b9"
+def verifyEndlinkCompileJar = tasks.register("verifyEndlinkCompileJar") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Checks the pinned sibling Endlink API compile input."
+    inputs.file(endlinkCompileJar)
+    inputs.property("expectedEndlinkSha256", expectedEndlinkSha256)
+    doLast {
+        if (!endlinkCompileJar.isFile()) {
+            throw new GradleException(
+                    "Missing ../endlink/dist/Endlink.jar; build pinned Endlink before EndlinkJava"
+            )
+        }
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        endlinkCompileJar.withInputStream { input ->
+            byte[] buffer = new byte[16 * 1024]
+            int count
+            while ((count = input.read(buffer)) >= 0) {
+                if (count > 0) {
+                    digest.update(buffer, 0, count)
+                }
+            }
+        }
+        def actualSha256 = digest.digest().encodeHex().toString()
+        if (actualSha256 != expectedEndlinkSha256) {
+            throw new GradleException(
+                    "Endlink compile jar SHA-256 ${actualSha256} does not match the pinned API input"
+            )
+        }
+        new java.util.zip.ZipFile(endlinkCompileJar).withCloseable { zip ->
+            for (String required : [
+                    "org/endstone/proxy/plugin/EndlinkPlugin.class",
+                    "org/endstone/proxy/frontend/FrontendAcceptor.class",
+                    "org/cloudburstmc/protocol/bedrock/packet/BedrockPacket.class"
+            ]) {
+                if (zip.getEntry(required) == null) {
+                    throw new GradleException("Endlink compile jar is missing ${required}")
+                }
+            }
+            def manifestEntry = zip.getEntry("META-INF/MANIFEST.MF")
+            if (manifestEntry == null) {
+                throw new GradleException("Endlink compile jar has no manifest")
+            }
+            def manifest = new java.util.jar.Manifest(zip.getInputStream(manifestEntry))
+            def attributes = manifest.mainAttributes
+            if (attributes.getValue("Endlink-Plugin-API-Version") != "1") {
+                throw new GradleException("Endlink compile jar must expose plugin API version 1")
+            }
+            if (attributes.getValue("Implementation-Version") != "0.4.1") {
+                throw new GradleException("Endlink compile jar must be version 0.4.1")
+            }
+        }
+    }
+}
+
+tasks.named("compileJava") {
+    dependsOn(verifyEndlinkCompileJar)
+}
+
+tasks.named("compileTestJava") {
+    dependsOn(verifyEndlinkCompileJar)
+}
+
+def pluginTest = tasks.register("pluginTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the dependency-free Endlink plugin and Java-listener integration tests."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.plugin.PluginTestMain"
+}
+
+tasks.named("test") {
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn(pluginTest)
+}
+
+tasks.named("jar") {
+    archiveBaseName = "endlinkjava-endlink-plugin"
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava.plugin",
+                "Implementation-Title": "EndlinkJava Endlink plugin",
+                "Implementation-Version": project.version
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}
