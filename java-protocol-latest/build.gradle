@@ -1,0 +1,22 @@
+plugins {
+    id "java-library"
+}
+
+dependencies {
+    api project(":endlinkjava-api")
+}
+
+tasks.named("jar") {
+    archiveBaseName = "endlinkjava-protocol-latest"
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava.protocol.latest",
+                "Implementation-Title": "EndlinkJava latest Java protocol adapter",
+                "Implementation-Version": project.version
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}

@@ -1,0 +1,89 @@
+plugins {
+    id "java"
+}
+
+dependencies {
+    implementation project(":endlinkjava-api")
+    implementation project(":endlinkjava-core")
+    implementation project(":java-protocol-latest")
+}
+
+tasks.named("jar") {
+    enabled = false
+}
+
+def bundledProjects = [
+        project(":endlinkjava-api"),
+        project(":endlinkjava-core"),
+        project(":java-protocol-latest"),
+        project(":bundle")
+]
+
+def standaloneJar = tasks.register("standaloneJar", Jar) {
+    group = LifecycleBasePlugin.BUILD_GROUP
+    description = "Builds the flat EndlinkJava plugin foundation jar."
+    archiveFileName = "EndlinkJava.jar"
+    destinationDirectory = rootProject.layout.projectDirectory.dir("dist")
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+
+    dependsOn(bundledProjects.collect { it.tasks.named("classes") })
+    bundledProjects.each { bundledProject ->
+        from(bundledProject.sourceSets.main.output)
+    }
+
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+    from(rootProject.file("NOTICE")) {
+        into("META-INF")
+        rename { "NOTICE-endlinkjava.txt" }
+    }
+
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava",
+                "Implementation-Title": "EndlinkJava",
+                "Implementation-Version": project.version,
+                "EndlinkJava-SPI-Version": rootProject.ext.endlinkjavaSpiVersion,
+                "EndlinkJava-Core-API-Version": rootProject.ext.endlinkjavaCoreApiVersion,
+                "EndlinkJava-Latest-Java-Protocol": rootProject.ext.latestJavaProtocol
+        )
+    }
+}
+
+tasks.named("assemble") {
+    dependsOn(standaloneJar)
+}
+
+def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Rejects nested jars and prohibited Via-family package namespaces."
+    dependsOn(standaloneJar)
+    inputs.file(standaloneJar.flatMap { it.archiveFile })
+
+    doLast {
+        File artifact = standaloneJar.get().archiveFile.get().asFile
+        def forbiddenPrefixes = ["com/viaversion/", "net/raphimc/"]
+        new java.util.zip.ZipFile(artifact).withCloseable { zip ->
+            def names = zip.entries().collect { it.name }
+            def nested = names.findAll { it.toLowerCase(Locale.ROOT).endsWith(".jar") }
+            if (!nested.isEmpty()) {
+                throw new GradleException("EndlinkJava.jar contains nested jars: ${nested}")
+            }
+            def prohibited = names.findAll { name -> forbiddenPrefixes.any { name.startsWith(it) } }
+            if (!prohibited.isEmpty()) {
+                throw new GradleException("EndlinkJava.jar contains prohibited Via-family entries: ${prohibited}")
+            }
+            if (!names.contains("org/endstone/endlinkjava/bundle/EndlinkJavaRuntime.class")) {
+                throw new GradleException("EndlinkJava.jar is missing its runtime bootstrap")
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyStandaloneJar)
+}

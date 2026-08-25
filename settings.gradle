@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        // This foundation uses only Gradle's built-in plugins.
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        // Deliberately empty: the foundation has no external dependencies.
+    }
+}
+
+rootProject.name = "endlinkjava-standalone"
+
+include(
+        "endlinkjava-api",
+        "endlinkjava-core",
+        "java-protocol-latest",
+        "bundle"
+)

@@ -1,0 +1,33 @@
+// Apply this after setting endlinkjavaModuleId and endlinkjavaModuleClass in a compatibility project.
+apply plugin: "java-library"
+
+for (String propertyName : ["endlinkjavaModuleId", "endlinkjavaModuleClass"]) {
+    if (!project.hasProperty(propertyName) || project.property(propertyName).toString().isBlank()) {
+        throw new GradleException("A protocol module must define ${propertyName} before applying protocol-module.gradle")
+    }
+}
+
+dependencies {
+    compileOnly project(":endlinkjava-api")
+}
+
+tasks.named("jar") {
+    archiveFileName = "EndlinkJava-Protocol-${project.property("endlinkjavaModuleId")}.jar"
+    destinationDirectory = rootProject.layout.projectDirectory.dir("dist/protocols")
+    manifest {
+        attributes(
+                "EndlinkJava-Module-Class": project.property("endlinkjavaModuleClass"),
+                "EndlinkJava-Module-Id": project.property("endlinkjavaModuleId"),
+                "EndlinkJava-Module-Version": project.version,
+                "EndlinkJava-SPI-Version": rootProject.ext.endlinkjavaSpiVersion,
+                "EndlinkJava-Core-API-Min": project.findProperty("endlinkjavaCoreApiMin")
+                        ?: rootProject.ext.endlinkjavaCoreApiVersion,
+                "EndlinkJava-Core-API-Max": project.findProperty("endlinkjavaCoreApiMax")
+                        ?: rootProject.ext.endlinkjavaCoreApiVersion
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}

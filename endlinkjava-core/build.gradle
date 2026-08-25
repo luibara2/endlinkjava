@@ -1,0 +1,39 @@
+plugins {
+    id "java-library"
+}
+
+dependencies {
+    api project(":endlinkjava-api")
+}
+
+tasks.named("jar") {
+    archiveBaseName = "endlinkjava-core"
+    manifest {
+        attributes(
+                "Automatic-Module-Name": "org.endstone.endlinkjava.core",
+                "Implementation-Title": "EndlinkJava core",
+                "Implementation-Version": project.version
+        )
+    }
+    from(rootProject.file("LICENSE")) {
+        into("META-INF")
+        rename { "LICENSE-endlinkjava.txt" }
+    }
+}
+
+def foundationTest = tasks.register("foundationTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the JDK-only protocol module loader tests."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.core.module.ProtocolModuleLoaderTestMain"
+}
+
+tasks.named("test") {
+    // Tests are intentionally a JDK-only executable harness until a reviewed test dependency exists.
+    failOnNoDiscoveredTests = false
+}
+
+tasks.named("check") {
+    dependsOn(foundationTest)
+}

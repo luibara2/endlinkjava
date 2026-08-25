@@ -1,0 +1,49 @@
+plugins {
+    id "base"
+}
+
+group = "org.endstone.endlinkjava"
+version = "0.1.0-SNAPSHOT"
+
+ext {
+    endlinkjavaSpiVersion = 1
+    endlinkjavaCoreApiVersion = 1
+    latestJavaProtocol = 776
+}
+
+allprojects {
+    group = rootProject.group
+    version = rootProject.version
+}
+
+subprojects {
+    plugins.withType(JavaPlugin).configureEach {
+        java {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.release = 17
+            options.encoding = "UTF-8"
+            options.compilerArgs.add("-parameters")
+        }
+
+        tasks.withType(Javadoc).configureEach {
+            options.encoding = "UTF-8"
+        }
+
+        tasks.withType(Jar).configureEach {
+            preserveFileTimestamps = false
+            reproducibleFileOrder = true
+        }
+    }
+}
+
+tasks.named("assemble") {
+    dependsOn(":bundle:standaloneJar")
+}
+
+tasks.named("check") {
+    dependsOn(":endlinkjava-core:check", ":bundle:verifyStandaloneJar")
+}
