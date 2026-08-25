@@ -158,11 +158,10 @@ integration test; if an Endlink/backend field cannot represent the prefixed valu
 return a defined error or use a separately approved collision-safe representation. It must not
 silently remove `*` or truncate names into collisions.
 
-Endlink API 1 currently derives a stable numeric synthetic XUID from the frontend UUID. Collision is
-cryptographically unlikely but not provably disjoint from the genuine unsigned-XUID namespace, so it
-does not yet pass identity release Gate 4. An ADR and explicit internal identity domain (or a proven
-backend-compatible reserved representation) are required before Phase 4. It must not claim a genuine
-XUID.
+[ADR 0001](adr/0001-disjoint-account-principals.md) requires authority-qualified internal principals
+and forbids synthesizing an XUID for a Java account. Endlink must send an empty direct-frontend XUID
+while using `direct-frontend:<frontend-id>:<Mojang UUID>` for account correlation. Gate 4 remains open
+until that Endlink contract is implemented, pinned, and exercised through the forged backend login.
 
 ## Version evolution
 
