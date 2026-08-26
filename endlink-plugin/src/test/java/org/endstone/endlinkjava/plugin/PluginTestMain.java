@@ -15,6 +15,22 @@ import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
+import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
+import org.cloudburstmc.protocol.bedrock.data.clock.InitializeRegistryData;
+import org.cloudburstmc.protocol.bedrock.data.clock.SyncStateData;
+import org.cloudburstmc.protocol.bedrock.data.clock.SyncWorldClockStateData;
+import org.cloudburstmc.protocol.bedrock.data.clock.WorldClockData;
+import org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldClock;
+import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
@@ -22,6 +38,16 @@ import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
+import org.cloudburstmc.protocol.bedrock.data.PredictionType;
+import org.cloudburstmc.math.vector.Vector3i;
+import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerSlotType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryActionData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryTransactionType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.ItemUseTransaction;
+import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
+import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
@@ -153,8 +179,22 @@ public final class PluginTestMain {
         test("tab list changes relay to the Java client", this::tabListRelay);
         test("a Java client's movement becomes the input a Bedrock client would send",
                 this::bedrockMovementInput);
+        test("the keys a Java client is holding become the input the backend simulates from",
+                this::bedrockMovementInputFromKeys);
+        test("the backend's corrections and launches reach the Java client",
+                this::backendMovementCorrections);
+        test("a Bedrock inventory becomes a Java one, hotbar and all", this::bedrockInventoryLayout);
+        test("the inventory, the held slot and the time relay to the Java client",
+                this::inventoryAndClockRelay);
+        test("a Bedrock world clock becomes a Java one, stopped when it is stopped",
+                this::bedrockWorldClocks);
         test("the entity tracker names, moves and forgets an entity", this::bedrockEntityTracker);
         test("another player's body is drawn, moved and removed", this::playerBodyRelay);
+        test("using, releasing and dropping match a real client's own packets",
+                this::bedrockItemActions);
+        test("a Java slot is addressed the way a stack request addresses it",
+                this::bedrockRequestSlots);
+        test("a block action rides the next input tick", this::bedrockBlockActionsRideTheInput);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -816,7 +856,7 @@ public final class PluginTestMain {
                 "and it is the radius this session renders");
 
         // Input must not flow before the backend says the player exists.
-        handshake.sendInput(1, 2, 3, 0, 0, true, false);
+        handshake.sendInput(1, 2, 3, 0, 0, true, false, null);
         equal(5, captured.size(), "no input is sent before the spawn confirmation");
 
         PlayStatusPacket spawn = new PlayStatusPacket();
@@ -855,7 +895,7 @@ public final class PluginTestMain {
         check(handshake.handle(searching), "a backend still searching is consumed");
         equal(8, captured.size(), "and not answered, because it is not ready yet");
 
-        handshake.sendInput(10.5, 64, -3.25, 90, 10, true, false);
+        handshake.sendInput(10.5, 64, -3.25, 90, 10, true, false, null);
         PlayerAuthInputPacket input = (PlayerAuthInputPacket) captured.get(8);
         equal(10.5F, input.getPosition().getX(), "input carries the position");
         equal(1L, input.getTick(), "input ticks start at one");
@@ -863,7 +903,7 @@ public final class PluginTestMain {
                 "and the flags a real client sets on every tick");
 
         // Half a block further along Z, which facing west (yaw 90) is a step to the player's left.
-        handshake.sendInput(10.5, 64, -2.75, 90, 10, true, false);
+        handshake.sendInput(10.5, 64, -2.75, 90, 10, true, false, null);
         PlayerAuthInputPacket moved = (PlayerAuthInputPacket) captured.get(9);
         equal(2L, moved.getTick(), "input ticks advance");
         check(Math.abs(moved.getDelta().getZ() - 0.5F) < 1e-4F,
@@ -876,6 +916,17 @@ public final class PluginTestMain {
         // player nowhere.
         equal(Vector2f.ZERO, moved.getAnalogMoveVector(), "a keyboard client holds no analogue stick");
         equal(Vector2f.from(10F, 90F), moved.getInteractRotation(), "the rotation is repeated");
+
+        // A backend's correction names the tick it is answering about, and that tick is seconds old.
+        // What the player did since it has to be replayed on top of the answer, or a player who is
+        // simply walking is corrected backwards, walks forward, and is corrected again - which is
+        // what a correction that "re-applies the movement and corrects it again" is.
+        equal(Vector3f.from(10.5F, 64F, -3.25F), handshake.reportedPositionAt(1L),
+                "the position reported on a tick is remembered, so a correction can be measured"
+                        + " against the tick it names rather than against where the player is now");
+        equal(Vector3f.from(10.5F, 64F, -2.75F), handshake.reportedPositionAt(2L), "and the next");
+        check(handshake.reportedPositionAt(0L) == null, "ticks run from one");
+        check(handshake.reportedPositionAt(9_999L) == null, "a tick never sent is not invented");
         check(Math.abs(moved.getCameraOrientation().length() - 1F) < 1e-4F,
                 "and the camera orientation is a unit vector, not nothing");
         check(moved.getCameraOrientation().getX() < -0.9F,
@@ -1871,7 +1922,7 @@ public final class PluginTestMain {
         BedrockMovementInput movement = new BedrockMovementInput();
 
         // The first tick has nothing to measure against, so it is a standing tick by construction.
-        BedrockMovementInput.Tick first = movement.next(0, 64, 0, 0F, true, false, 50L);
+        BedrockMovementInput.Tick first = movement.next(0, 64, 0, 0F, true, false, null, 50L);
         check(first.delta().getX() == 0F && first.delta().getZ() == 0F,
                 "the first tick moved nothing horizontally");
         check(first.delta().getY() < 0F,
@@ -1883,7 +1934,7 @@ public final class PluginTestMain {
         check(!first.input().contains(PlayerAuthInputData.UP), "and nothing is being held");
 
         // Facing south (yaw 0), walking forward is +Z at about a walk's pace.
-        BedrockMovementInput.Tick forward = movement.next(0, 64, 0.13, 0F, true, false, 100L);
+        BedrockMovementInput.Tick forward = movement.next(0, 64, 0.13, 0F, true, false, null, 100L);
         check(Math.abs(forward.delta().getZ() - 0.13F) < 1e-4F, "the delta is the tick's movement");
         check(forward.input().contains(PlayerAuthInputData.UP), "walking forward holds UP");
         check(!forward.input().contains(PlayerAuthInputData.DOWN)
@@ -1895,23 +1946,23 @@ public final class PluginTestMain {
 
         // Facing west (yaw 90), the same forward walk is -X in the world.
         BedrockMovementInput movingWest = new BedrockMovementInput();
-        movingWest.next(0, 64, 0, 90F, true, false, 150L);
-        BedrockMovementInput.Tick west = movingWest.next(-0.13, 64, 0, 90F, true, false, 200L);
+        movingWest.next(0, 64, 0, 90F, true, false, null, 150L);
+        BedrockMovementInput.Tick west = movingWest.next(-0.13, 64, 0, 90F, true, false, null, 200L);
         check(west.input().contains(PlayerAuthInputData.UP),
                 "forward is forward whichever way the player faces");
         check(Math.abs(west.move().getY() - 1F) < 1e-4F, "and the move vector says so");
 
         // Strafing: positive strafe is to the player's left, which facing south is +X.
         BedrockMovementInput strafing = new BedrockMovementInput();
-        strafing.next(0, 64, 0, 0F, true, false, 250L);
-        BedrockMovementInput.Tick left = strafing.next(0.13, 64, 0, 0F, true, false, 300L);
+        strafing.next(0, 64, 0, 0F, true, false, null, 250L);
+        BedrockMovementInput.Tick left = strafing.next(0.13, 64, 0, 0F, true, false, null, 300L);
         check(left.input().contains(PlayerAuthInputData.LEFT), "moving to the player's left holds LEFT");
         check(!left.input().contains(PlayerAuthInputData.UP), "and not forward");
 
         // A diagonal is named twice: by each axis, and in its own right.
         BedrockMovementInput diagonal = new BedrockMovementInput();
-        diagonal.next(0, 64, 0, 0F, true, false, 350L);
-        BedrockMovementInput.Tick both = diagonal.next(0.09, 64, 0.09, 0F, true, false, 400L);
+        diagonal.next(0, 64, 0, 0F, true, false, null, 350L);
+        BedrockMovementInput.Tick both = diagonal.next(0.09, 64, 0.09, 0F, true, false, null, 400L);
         check(both.input().contains(PlayerAuthInputData.UP)
                         && both.input().contains(PlayerAuthInputData.LEFT)
                         && both.input().contains(PlayerAuthInputData.UP_LEFT),
@@ -1919,42 +1970,647 @@ public final class PluginTestMain {
 
         // Leaving the ground upwards is a jump, and only on the tick it starts.
         BedrockMovementInput jumping = new BedrockMovementInput();
-        jumping.next(0, 64, 0, 0F, true, false, 450L);
-        BedrockMovementInput.Tick leaving = jumping.next(0, 64.42, 0, 0F, false, false, 500L);
+        jumping.next(0, 64, 0, 0F, true, false, null, 450L);
+        BedrockMovementInput.Tick leaving = jumping.next(0, 64.42, 0, 0F, false, false, null, 500L);
         check(leaving.input().contains(PlayerAuthInputData.START_JUMPING)
                         && leaving.input().contains(PlayerAuthInputData.JUMPING),
                 "the tick that leaves the ground upwards is a jump");
         check(!leaving.input().contains(PlayerAuthInputData.VERTICAL_COLLISION),
                 "and it is no longer standing on anything");
-        BedrockMovementInput.Tick rising = jumping.next(0, 64.75, 0, 0F, false, false, 550L);
+        BedrockMovementInput.Tick rising = jumping.next(0, 64.75, 0, 0F, false, false, null, 550L);
         check(!rising.input().contains(PlayerAuthInputData.START_JUMPING),
                 "the ticks after it are not");
 
         // A collision the client reports is passed on, because the backend simulates against it.
         BedrockMovementInput colliding = new BedrockMovementInput();
-        check(colliding.next(0, 64, 0, 0F, true, true, 600L).input()
+        check(colliding.next(0, 64, 0, 0F, true, true, null, 600L).input()
                         .contains(PlayerAuthInputData.HORIZONTAL_COLLISION),
                 "a horizontal collision reaches the backend");
 
         // Nothing a Java client sends arrives exactly once a tick, so the movement between two calls
         // is divided by the time that actually passed rather than assumed to be one tick's worth.
         BedrockMovementInput paced = new BedrockMovementInput();
-        paced.next(0, 64, 0, 0F, true, false, 1_000L);
-        BedrockMovementInput.Tick fourTicks = paced.next(0, 64, 0.52, 0F, true, false, 1_200L);
+        paced.next(0, 64, 0, 0F, true, false, null, 1_000L);
+        BedrockMovementInput.Tick fourTicks = paced.next(0, 64, 0.52, 0F, true, false, null, 1_200L);
         check(Math.abs(fourTicks.delta().getZ() - 0.13F) < 1e-4F,
                 "four ticks of walking in one call is still one tick of delta");
         check(fourTicks.input().contains(PlayerAuthInputData.UP), "and it is still walking forward");
         BedrockMovementInput.Tick sameMillisecond =
-                paced.next(0, 64, 0.65, 0F, true, false, 1_200L);
+                paced.next(0, 64, 0.65, 0F, true, false, null, 1_200L);
         check(Math.abs(sameMillisecond.delta().getZ() - 0.13F) < 1e-4F,
                 "and two calls in the same millisecond are one tick apart, not none");
 
         // Drift far below a walk is not a held key.
         BedrockMovementInput drifting = new BedrockMovementInput();
-        drifting.next(0, 64, 0, 0F, true, false, 650L);
-        BedrockMovementInput.Tick drift = drifting.next(0.0004, 64, 0.0004, 0F, true, false, 700L);
+        drifting.next(0, 64, 0, 0F, true, false, null, 650L);
+        BedrockMovementInput.Tick drift = drifting.next(0.0004, 64, 0.0004, 0F, true, false, null, 700L);
         equal(Vector2f.ZERO, drift.move(), "a tick that barely moved holds nothing");
         check(!drift.input().contains(PlayerAuthInputData.UP), "and presses nothing");
+    }
+
+    /**
+     * The keys a Java client is holding are the very thing a Bedrock backend simulates from, and it
+     * sends them itself. Inferring them from how far the player had moved could see neither sprint
+     * nor the difference between walking and being thrown.
+     */
+    private void bedrockMovementInputFromKeys() throws Exception {
+        BedrockMovementInput movement = new BedrockMovementInput();
+        BedrockMovementInput.Keys none = BedrockMovementInput.Keys.of(0);
+
+        // Sprinting forward. The delta is still measured, because it is the velocity the backend
+        // rewinds against, but what is held is what the client says it is holding.
+        BedrockMovementInput.Tick sprint = movement.next(0, 64, 0, 0F, true, false,
+                BedrockMovementInput.Keys.of(0x01 | 0x40), 50L);
+        check(sprint.input().contains(PlayerAuthInputData.UP), "forward is held");
+        check(sprint.input().contains(PlayerAuthInputData.SPRINTING)
+                        && sprint.input().contains(PlayerAuthInputData.SPRINT_DOWN),
+                "and sprint is held, which is the difference between 5.6 m/s and 4.3");
+        check(sprint.input().contains(PlayerAuthInputData.START_SPRINTING),
+                "the tick it starts on says so");
+        check(Math.abs(sprint.move().getY() - 1F) < 1e-4F, "the move vector is a full axis forward");
+
+        BedrockMovementInput.Tick stillSprinting = movement.next(0, 64, 0.28, 0F, true, false,
+                BedrockMovementInput.Keys.of(0x01 | 0x40), 100L);
+        check(!stillSprinting.input().contains(PlayerAuthInputData.START_SPRINTING),
+                "and the ticks after it do not");
+        check(stillSprinting.input().contains(PlayerAuthInputData.SPRINTING), "but it is still held");
+
+        BedrockMovementInput.Tick released = movement.next(0, 64, 0.4, 0F, true, false, none, 150L);
+        check(released.input().contains(PlayerAuthInputData.STOP_SPRINTING),
+                "letting go of sprint is named as well");
+        check(!released.input().contains(PlayerAuthInputData.SPRINTING), "and it is no longer held");
+
+        // Being launched off a plate is not walking. The old inference read the flight as full
+        // forward, so the backend accelerated a player who was pressing nothing.
+        check(!released.input().contains(PlayerAuthInputData.UP),
+                "a player holding nothing holds nothing, however far the tick carried them");
+        check(Math.abs(released.delta().getZ() - 0.12F) < 1e-4F,
+                "while the delta still reports how far that was");
+
+        // Sneak, and a diagonal named by each axis and in its own right.
+        BedrockMovementInput crouching = new BedrockMovementInput();
+        BedrockMovementInput.Tick sneaking = crouching.next(0, 64, 0, 0F, true, false,
+                BedrockMovementInput.Keys.of(0x01 | 0x04 | 0x20), 200L);
+        check(sneaking.input().contains(PlayerAuthInputData.SNEAKING)
+                        && sneaking.input().contains(PlayerAuthInputData.SNEAK_DOWN)
+                        && sneaking.input().contains(PlayerAuthInputData.START_SNEAKING),
+                "sneak is held and named as it starts");
+        check(sneaking.input().contains(PlayerAuthInputData.UP)
+                        && sneaking.input().contains(PlayerAuthInputData.LEFT)
+                        && sneaking.input().contains(PlayerAuthInputData.UP_LEFT),
+                "a forward-left diagonal");
+        check(Math.abs(sneaking.move().getX() - 0.7071F) < 1e-3F
+                        && Math.abs(sneaking.move().getY() - 0.7071F) < 1e-3F,
+                "whose move vector is a unit vector rather than two full axes");
+
+        // A held jump only starts a jump on the tick the player is still standing on something.
+        BedrockMovementInput leaping = new BedrockMovementInput();
+        BedrockMovementInput.Tick takeOff = leaping.next(0, 64, 0, 0F, true, false,
+                BedrockMovementInput.Keys.of(0x10), 250L);
+        check(takeOff.input().contains(PlayerAuthInputData.START_JUMPING)
+                        && takeOff.input().contains(PlayerAuthInputData.JUMPING)
+                        && takeOff.input().contains(PlayerAuthInputData.JUMP_DOWN),
+                "the tick a standing player presses jump");
+        BedrockMovementInput.Tick airborne = leaping.next(0, 64.42, 0, 0F, false, false,
+                BedrockMovementInput.Keys.of(0x10), 300L);
+        check(!airborne.input().contains(PlayerAuthInputData.START_JUMPING),
+                "and not the ticks it spends in the air still holding it");
+        check(airborne.input().contains(PlayerAuthInputData.JUMPING), "which is still held");
+
+        // A player the backend has moved is measured from where they now are, not from where they
+        // were, and the tick that takes the new position up says the teleport landed.
+        BedrockMovementInput corrected = new BedrockMovementInput();
+        corrected.next(0, 64, 0, 0F, true, false, none, 350L);
+        corrected.resettle(0, 64, -40);
+        BedrockMovementInput.Tick landed = corrected.next(0, 64, -40, 0F, true, false, none, 400L);
+        check(Math.abs(landed.delta().getZ()) < 1e-4F,
+                "a correction is not forty blocks of movement in one tick");
+        check(landed.input().contains(PlayerAuthInputData.HANDLE_TELEPORT),
+                "and it is named as the teleport it is");
+        check(!corrected.next(0, 64, -40, 0F, true, false, none, 450L).input()
+                        .contains(PlayerAuthInputData.HANDLE_TELEPORT),
+                "once, on the tick that takes it up");
+    }
+
+    /**
+     * The two editions do not move alike, so the backend's own answer has to reach the Java client.
+     *
+     * <p>Both of these were on the wire and both were dropped, which is how a player running around
+     * the hub found their Bedrock body somewhere else entirely: the backend corrected its own player
+     * and nothing corrected the Java one, and the plate that launched the Bedrock body left the Java
+     * one standing on it.
+     */
+    private void backendMovementCorrections() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
+
+            // A launch plate. It is an event, not a disagreement, so there is no distance to clear:
+            // the player stood on the plate and the plate threw them.
+            SetEntityMotionPacket launch = new SetEntityMotionPacket();
+            launch.setRuntimeEntityId(42L);
+            launch.setMotion(Vector3f.from(-0.36F, 0.85F, -2.67F));
+            acceptor.transport.get().sendToFrontend(launch);
+            Reposition launched = readReposition(client);
+            equal(0x1f, launched.relativeFlags(),
+                    "a launch moves the player nowhere and sets their velocity outright");
+            check(Math.abs(launched.deltaZ() + 2.67) < 1e-3, "and the velocity is the backend's own");
+            check(Math.abs(launched.deltaY() - 0.85) < 1e-3, "on every axis");
+
+            // The backend's own correction of where it has the player, far enough out to be worth
+            // interrupting the client's prediction for.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40F));
+            Reposition pulled = readReposition(client);
+            equal(0, pulled.relativeFlags(), "a correction is absolute");
+            check(Math.abs(pulled.z() + 40) < 1e-3, "and puts the client where the backend has them");
+            check(Math.abs(pulled.y() - 64) < 1e-3, "with Bedrock's eye anchor taken back off");
+            PlayerAuthInputPacket landed = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "the tick that takes the correction up");
+            check(landed.getInputData().contains(PlayerAuthInputData.HANDLE_TELEPORT),
+                    "which tells the backend its own teleport landed");
+
+            // A second correction just behind the first is a backend that disagrees persistently,
+            // and turning that into a teleport every tick is a fight rather than a correction.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -80F));
+            // A correction inside the tolerance is the ordinary state of two editions predicting the
+            // same player, and is left to stand.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40.4F));
+
+            // A teleport the backend meant outright is obeyed however small and whenever it comes.
+            MovePlayerPacket teleport = new MovePlayerPacket();
+            teleport.setRuntimeEntityId(42L);
+            teleport.setMode(MovePlayerPacket.Mode.TELEPORT);
+            teleport.setPosition(Vector3f.from(100.5F, 65.62F, 100.5F));
+            teleport.setRotation(Vector3f.from(0F, 90F, 90F));
+            acceptor.transport.get().sendToFrontend(teleport);
+            Reposition teleported = readReposition(client);
+            check(Math.abs(teleported.x() - 100.5) < 1e-3 && Math.abs(teleported.z() - 100.5) < 1e-3,
+                    "the next thing the client is told is the teleport, so neither correction ran");
+        }
+    }
+
+    /**
+     * The two editions cut the inventory up differently, and the difference is not a copy.
+     *
+     * <p>Bedrock puts the hotbar at the front of its 36 carried slots and Java puts it at the back of
+     * a 46-slot window with the crafting grid and armour in front, so the two halves swap places.
+     * Armour and the off hand arrive as containers of their own.
+     */
+    private void bedrockInventoryLayout() throws Exception {
+        BedrockInventory inventory = new BedrockInventory(Java776Facts.load());
+
+        equal(36, BedrockInventory.javaSlot(ContainerId.INVENTORY, 0).getAsInt(),
+                "Bedrock's first hotbar slot is Java's first hotbar slot");
+        equal(44, BedrockInventory.javaSlot(ContainerId.INVENTORY, 8).getAsInt(),
+                "and its last is Java's last");
+        equal(9, BedrockInventory.javaSlot(ContainerId.INVENTORY, 9).getAsInt(),
+                "the pack begins where Java's does, which is in front of the hotbar rather than behind");
+        equal(35, BedrockInventory.javaSlot(ContainerId.INVENTORY, 35).getAsInt(), "and ends there");
+        check(BedrockInventory.javaSlot(ContainerId.INVENTORY, 36).isEmpty(),
+                "a Bedrock inventory has 36 slots and nothing past them");
+        equal(5, BedrockInventory.javaSlot(ContainerId.ARMOR, 0).getAsInt(),
+                "armour is its own container and lands on the helmet slot");
+        equal(8, BedrockInventory.javaSlot(ContainerId.ARMOR, 3).getAsInt(), "down to the boots");
+        equal(45, BedrockInventory.javaSlot(ContainerId.OFFHAND, 1).getAsInt(),
+                "and the off hand is a container whose one slot Bedrock numbers 1");
+        check(BedrockInventory.javaSlot(60, 0).isEmpty(),
+                "a chest is a window this does not model, and must not land in the player's pack");
+
+        // The item join is by identifier, because the two editions agree on nearly every name.
+        check(inventory.set(36, bedrockItem("minecraft:compass", 1)).isPresent(),
+                "an item the player is given changes the slot");
+        equal(1063, inventory.contents().get(36).itemId(), "and it is the Java compass");
+        check(inventory.set(36, bedrockItem("minecraft:compass", 1)).isEmpty(),
+                "the same item again changes nothing, so nothing is sent");
+        check(inventory.set(37, bedrockItem("minecraft:diamond_sword", 1)).isPresent(), "a sword");
+        equal(964, inventory.contents().get(37).itemId(), "is the Java diamond sword");
+        check(inventory.set(9, bedrockItem("minecraft:stone", 64)).isPresent(), "a stack of stone");
+        equal(64, inventory.contents().get(9).count(), "keeps its count");
+
+        // An item this edition has no counterpart for is left empty rather than drawn as something
+        // else, because a wrong item is worse than an empty slot.
+        check(inventory.set(38, bedrockItem("minecraft:nothing_like_this", 1)).isEmpty(),
+                "an item with no Java counterpart changes nothing");
+        check(inventory.contents().get(38) == null, "and leaves the slot empty");
+        check(inventory.translate(bedrockItem("minecraft:air", 1)).isEmpty(), "air is nothing");
+        check(inventory.translate(null).isEmpty(), "and so is no item at all");
+
+        // The held slot is remembered so the two sides are not told what they already know.
+        check(inventory.holdHotbarSlot(3), "selecting a new hotbar slot is a change");
+        check(!inventory.holdHotbarSlot(3), "and selecting it again is not");
+        equal(3, inventory.heldHotbarSlot(), "which is the slot that is held");
+        check(inventory.rawHotbarItem(0) != null,
+                "the backend's own item is kept beside the translation, for the equipment packet");
+    }
+
+    /**
+     * A Java client is never told the time and so keeps its own, which is why a player who joined an
+     * always-day server watched night fall on it anyway.
+     */
+    private void bedrockWorldClocks() throws Exception {
+        BedrockWorldClocks clocks = new BedrockWorldClocks(Java776Facts.load().catalog());
+        check(clocks.isEmpty(), "nothing is known before the backend says anything");
+
+        List<WorldClock> initial = clocks.apply(new InitializeRegistryData(List.of(
+                new WorldClockData(7L, "overworld", 6_000, true, List.of()),
+                new WorldClockData(8L, "the_end", 18_000, false, List.of()))));
+        equal(2, initial.size(), "both of the backend's clocks are translated");
+        WorldClock overworld = initial.get(0);
+        equal(0, overworld.registryIndex(), "the overworld is the first world clock in the registry");
+        equal(6_000L, overworld.totalTicks(), "carrying the backend's own time");
+        equal(0.0F, overworld.rate(), "and stopped, because the backend's clock is paused");
+        equal(1.0F, initial.get(1).rate(), "a running clock runs");
+        equal(6_000L, clocks.gameTime(), "the game time beside them is the overworld's");
+
+        // A later update names the clock by the backend's own id and by nothing else.
+        List<WorldClock> resumed = clocks.apply(new SyncStateData(List.of(
+                new SyncWorldClockStateData(7L, 12_000, false))));
+        equal(2, resumed.size(), "every clock is sent, not only the one that moved");
+        equal(12_000L, resumed.get(0).totalTicks(), "the overworld moved on");
+        equal(1.0F, resumed.get(0).rate(), "and is running again");
+        check(clocks.apply(new SyncStateData(List.of(
+                new SyncWorldClockStateData(7L, 12_000, false)))).isEmpty(),
+                "the same state again changes nothing, so nothing is sent");
+        check(clocks.apply(new SyncStateData(List.of(
+                new SyncWorldClockStateData(99L, 1, false)))).isEmpty(),
+                "and a clock the backend never introduced is not invented");
+
+        // The game rule overrules the clocks. This hub's own clock says it is running while its
+        // sun stands still, and the rule is what says otherwise.
+        List<WorldClock> stopped = clocks.applyGameRules(
+                List.of(new GameRuleData<>("dodaylightcycle", Boolean.FALSE)));
+        equal(2, stopped.size(), "switching the cycle off changes every clock");
+        equal(0.0F, stopped.get(0).rate(), "each of which now stands still");
+        equal(0.0F, stopped.get(1).rate(), "both of them");
+        equal(12_000L, stopped.get(0).totalTicks(), "at the hour they had reached");
+        check(clocks.applyGameRules(
+                        List.of(new GameRuleData<>("dodaylightcycle", Boolean.FALSE))).isEmpty(),
+                "and saying it again changes nothing");
+        List<WorldClock> running = clocks.applyGameRules(
+                List.of(new GameRuleData<>("dodaylightcycle", Boolean.TRUE)));
+        equal(1.0F, running.get(0).rate(),
+                "switching it back on starts the clocks that were not paused in their own right");
+
+        // A server that only ever states it in Start Game, which is this hub.
+        BedrockWorldClocks fromStartGame = new BedrockWorldClocks(Java776Facts.load().catalog());
+        List<WorldClock> stated = fromStartGame.applyStartGame(
+                1_000, List.of(new GameRuleData<>("dodaylightcycle", Boolean.FALSE)));
+        equal(1, stated.size(), "the overworld clock is stated by Start Game alone");
+        equal(1_000L, stated.get(0).totalTicks(), "standing at the hour the cycle stopped at");
+        equal(0.0F, stated.get(0).rate(), "and stopped");
+        check(new BedrockWorldClocks(Java776Facts.load().catalog())
+                        .applyStartGame(1_000, List.of()).isEmpty(),
+                "a stop time with no rule behind it is not a stopped sun");
+        check(new BedrockWorldClocks(Java776Facts.load().catalog())
+                        .applyStartGame(-1, List.of(
+                                new GameRuleData<>("dodaylightcycle", Boolean.FALSE))).isEmpty(),
+                "and a stop time outside a day is not an hour");
+    }
+
+    /** The same three, end to end: read off the Java socket rather than out of a translator. */
+    private void inventoryAndClockRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // The whole carried inventory, hotbar first, the way a backend sends it.
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(bedrockItem("minecraft:compass", 1));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+
+            JavaPacketReader window = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x12, window.readVarInt(), "container set content id");
+            equal(0, window.readVarInt(), "the player's own window");
+            window.readVarInt();    // the state id, which only has to move
+            equal(46, window.readVarInt(), "a Java player window is 46 slots");
+            for (int slot = 0; slot < 46; slot++) {
+                int count = window.readVarInt();
+                if (slot == 36) {
+                    equal(1, count, "the compass is in the first hotbar slot, which is Java's slot 36");
+                    equal(1063, window.readVarInt(),
+                            "and is the compass, written as its plain registry id, because the"
+                                    + " holder codec adds nothing whatever its name suggests");
+                    equal(0, window.readVarInt(), "with no components added");
+                    equal(0, window.readVarInt(), "and none removed");
+                } else {
+                    equal(0, count, "every other slot is empty, in one byte");
+                }
+            }
+            equal(0, window.readVarInt(), "and nothing on the cursor");
+            window.requireFullyRead();
+
+            // One slot changing is one packet, not a rebuild.
+            InventorySlotPacket single = new InventorySlotPacket();
+            single.setContainerId(ContainerId.INVENTORY);
+            single.setSlot(9);
+            single.setItem(bedrockItem("minecraft:stone", 32));
+            acceptor.transport.get().sendToFrontend(single);
+            JavaPacketReader one = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x14, one.readVarInt(), "container set slot id");
+            equal(0, one.readVarInt(), "the player's own window");
+            one.readVarInt();
+            equal(9, (int) one.readShort(), "Bedrock's slot 9 is Java's slot 9, and the index is a short");
+            equal(32, one.readVarInt(), "a stack of thirty-two");
+            equal(1, one.readVarInt(), "of stone, as its own id");
+
+            // The backend choosing a hotbar slot for the player.
+            PlayerHotbarPacket hotbar = new PlayerHotbarPacket();
+            hotbar.setSelectedHotbarSlot(4);
+            hotbar.setContainerId(ContainerId.INVENTORY);
+            hotbar.setSelectHotbarSlot(true);
+            acceptor.transport.get().sendToFrontend(hotbar);
+            JavaPacketReader held = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x69, held.readVarInt(), "set held slot id");
+            equal(4, held.readVarInt(), "the slot the backend chose");
+            held.requireFullyRead();
+
+            // And the Java client choosing one, which the backend has to be told about.
+            client.send(setCarriedItem(7), FRAME_BYTES);
+            PlayerHotbarPacket chosen = awaitPacket(
+                    acceptor, PlayerHotbarPacket.class, "the player's own hotbar choice");
+            equal(7, chosen.getSelectedHotbarSlot(), "reaches the backend as the slot they chose");
+            MobEquipmentPacket equipped = awaitPacket(
+                    acceptor, MobEquipmentPacket.class, "and as what is now in their hand");
+            equal(7, equipped.getHotbarSlot(), "naming the same slot");
+
+            // The time, which a client that is never told keeps for itself.
+            SyncWorldClocksPacket sync = new SyncWorldClocksPacket();
+            sync.setData(new InitializeRegistryData(List.of(
+                    new WorldClockData(1L, "overworld", 6_000, true, List.of()))));
+            acceptor.transport.get().sendToFrontend(sync);
+            JavaPacketReader time = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x71, time.readVarInt(), "set time id");
+            equal(6_000L, time.readLong(), "the game time");
+            equal(1, time.readVarInt(), "one clock");
+            equal(0, time.readVarInt(),
+                    "the overworld, as its plain registry index: naming the next clock instead"
+                            + " stops the End's sun and leaves the overworld's running");
+            equal(6_000L, time.readVarLong(), "at the backend's own time");
+            equal(0.0F, time.readFloat(), "with no partial tick");
+            equal(0.0F, time.readFloat(),
+                    "and a rate of zero, which is the only thing that stops a Java client's own clock");
+            time.requireFullyRead();
+        }
+    }
+
+    /**
+     * The packets an action becomes, field for field against a real client's own.
+     *
+     * <p>Every expectation here is a line of a capture taken beside this backend rather than a
+     * reading of the protocol, because the reading was wrong: the research this was built from had
+     * item use riding the input packet, and a real 1.26.44 client sends its own
+     * {@code InventoryTransactionPacket} for it. What does ride the input tick is block breaking,
+     * which is the next test.
+     */
+    private void bedrockItemActions() throws Exception {
+        ItemData bow = bedrockItem("minecraft:bow", 1);
+        Vector3f eye = Vector3f.from(0.5F, 99.62001F, 0.5F);
+
+        // Drawing the bow. The capture: ITEM_USE actionType=1 block=(0, 0, 0) face=255
+        // click=(0.0, 0.0, 0.0) trigger=PLAYER_INPUT prediction=FAILURE actions=0.
+        InventoryTransactionPacket air = BedrockItemActions.useOnAir(0, bow, eye);
+        equal(InventoryTransactionType.ITEM_USE, air.getTransactionType(), "using is a transaction");
+        equal(1, air.getActionType(), "on nothing, which is action type 1");
+        equal(Vector3i.ZERO, air.getBlockPosition(), "and names no block");
+        equal(255, air.getBlockFace(), "whose face reads back as 255 rather than -1");
+        equal(eye, air.getPlayerPosition(), "the player is at their eyes, not their feet");
+        equal(Vector3f.ZERO, air.getClickPosition(), "and clicked nowhere on a block");
+        equal(ItemUseTransaction.TriggerType.PLAYER_INPUT, air.getTriggerType(),
+                "a player did this, rather than a simulation tick repeating it");
+        equal(ItemUseTransaction.PredictedResult.FAILURE, air.getClientInteractPrediction(),
+                "and predicted nothing, which is what a real client sends here");
+        equal(0, air.getBlockDefinition().getRuntimeId(), "the block is no block");
+        check(air.getItemInHand() == bow, "the backend's own item goes back, not a translation of it");
+        check(air.getActions().isEmpty(), "and a use carries no legacy actions");
+
+        // Using it on a block. The capture: actionType=0 block=(0, 97, 0) face=1
+        // click=(0.5, 1.0, 0.4972043).
+        InventoryTransactionPacket onBlock = BedrockItemActions.useOnBlock(
+                0, bow, eye, Vector3i.from(0, 97, 0), 1, Vector3f.from(0.5F, 1F, 0.4972043F));
+        equal(0, onBlock.getActionType(), "using on a block is action type 0");
+        equal(Vector3i.from(0, 97, 0), onBlock.getBlockPosition(), "and names the block");
+        equal(1, onBlock.getBlockFace(), "the face it was hit on");
+        equal(Vector3f.from(0.5F, 1F, 0.4972043F), onBlock.getClickPosition(),
+                "and where on that face, which Java measures the same way and so crosses unchanged");
+
+        // Loosing it. The capture: ITEM_RELEASE actionType=0 head=(0.5, 99.62001, 0.5), and the
+        // player position field empty - it is a different branch of the same packet.
+        InventoryTransactionPacket release = BedrockItemActions.release(0, bow, eye);
+        equal(InventoryTransactionType.ITEM_RELEASE, release.getTransactionType(),
+                "letting go is its own transaction type, and it is what fires the bow");
+        equal(0, release.getActionType(), "letting go rather than finishing a consumption");
+        equal(eye, release.getHeadPosition(), "which carries the head position");
+        check(release.getPlayerPosition() == null, "and not the player one");
+
+        // Dropping. The capture: NORMAL with two actions, out of the slot and into the world.
+        ItemData arrows = bedrockItem("minecraft:arrow", 3);
+        InventoryTransactionPacket drop = BedrockItemActions.drop(8, arrows, 1);
+        equal(InventoryTransactionType.NORMAL, drop.getTransactionType(),
+                "dropping from the hotbar is still a legacy transaction on a modern client");
+        equal(2, drop.getActions().size(), "and it is two actions rather than one");
+        InventoryActionData outOfTheSlot = drop.getActions().get(0);
+        equal(InventorySource.Type.CONTAINER, outOfTheSlot.getSource().getType(),
+                "the first leaves the carried container");
+        equal(8, outOfTheSlot.getSlot(), "from the slot it was in");
+        equal(3, outOfTheSlot.getFromItem().getCount(), "which held three");
+        equal(2, outOfTheSlot.getToItem().getCount(), "and now holds two");
+        InventoryActionData intoTheWorld = drop.getActions().get(1);
+        equal(InventorySource.Type.WORLD_INTERACTION, intoTheWorld.getSource().getType(),
+                "the second arrives in the world");
+        equal(InventorySource.Flag.DROP_ITEM, intoTheWorld.getSource().getFlag(),
+                "as a drop rather than anything else");
+        equal(1, intoTheWorld.getToItem().getCount(), "carrying the one that was dropped");
+
+        InventoryTransactionPacket dropAll = BedrockItemActions.drop(8, arrows, Integer.MAX_VALUE);
+        check(dropAll.getActions().get(0).getToItem().isNull(),
+                "dropping the whole stack leaves the slot empty");
+        equal(3, dropAll.getActions().get(1).getToItem().getCount(), "and all three in the world");
+
+        equal(AnimatePacket.Action.SWING_ARM, BedrockItemActions.swing(7L).getAction(),
+                "a swing is a swing");
+    }
+
+    /**
+     * How a stack request names a slot, which is not how a container packet names it.
+     *
+     * <p>A request names the <em>kind</em> of container and the index within the Bedrock container,
+     * so the same carried container is {@code HOTBAR[0]} at one end and {@code INVENTORY[9]} at the
+     * other - which is exactly what the capture of a real click shows.
+     */
+    private void bedrockRequestSlots() throws Exception {
+        equal(ContainerSlotType.HOTBAR,
+                BedrockInventory.bedrockSlot(36).orElseThrow().container(),
+                "Java's first hotbar slot is Bedrock's hotbar");
+        equal(0, BedrockInventory.bedrockSlot(36).orElseThrow().slot(), "and its first slot");
+        equal(ContainerSlotType.INVENTORY,
+                BedrockInventory.bedrockSlot(9).orElseThrow().container(),
+                "Java's first pack slot is Bedrock's inventory");
+        equal(9, BedrockInventory.bedrockSlot(9).orElseThrow().slot(),
+                "numbered 9, because Bedrock's hotbar is the nine before it");
+        equal(ContainerSlotType.ARMOR,
+                BedrockInventory.bedrockSlot(5).orElseThrow().container(), "armour is its own kind");
+        equal(ContainerSlotType.OFFHAND,
+                BedrockInventory.bedrockSlot(45).orElseThrow().container(), "and so is the off hand");
+        equal(1, BedrockInventory.bedrockSlot(45).orElseThrow().slot(),
+                "whose one slot Bedrock numbers 1");
+        check(BedrockInventory.bedrockSlot(0).isEmpty(),
+                "the crafting result has nowhere true to go, and a guess would move a real item");
+        check(BedrockInventory.bedrockSlot(3).isEmpty(), "and neither has the crafting grid");
+
+        // A legacy transaction names the carried slot instead, with no kind beside it.
+        equal(8, BedrockInventory.carriedSlot(44).getAsInt(),
+                "the last hotbar slot is carried slot 8");
+        equal(35, BedrockInventory.carriedSlot(35).getAsInt(), "and the last pack slot is 35");
+        check(BedrockInventory.carriedSlot(45).isEmpty(), "the off hand is not a carried slot");
+
+        // The cursor is a container of its own, and what it holds keeps the backend's stack id.
+        BedrockInventory inventory = new BedrockInventory(Java776Facts.load());
+        equal(0, inventory.cursorNetId(), "an empty cursor names no stack");
+        inventory.holdOnCursor(ItemData.builder()
+                .definition(new SimpleItemDefinition("minecraft:bow", 1, false))
+                .count(1)
+                .netId(1036)
+                .build());
+        equal(1036, inventory.cursorNetId(),
+                "and a full one names the very id the backend gave the stack");
+        inventory.holdOnCursor(null);
+        check(inventory.cursor() == null, "putting it down empties it");
+    }
+
+    /**
+     * Breaking a block is the one action with no packet of its own.
+     *
+     * <p>It hangs off the {@code PlayerAuthInputPacket} the movement relay is already sending every
+     * tick, and that tick raises {@code PERFORM_BLOCK_ACTIONS} to say so. Read off a real client:
+     * {@code input=[PERFORM_BLOCK_ACTIONS, ...] blockActions=[START_BREAK@(0, 97, 0)/1]}.
+     */
+    private void bedrockBlockActionsRideTheInput() throws Exception {
+        List<BedrockPacket> sent = new java.util.ArrayList<>();
+        BedrockClientHandshake handshake =
+                new BedrockClientHandshake(packet -> sent.add(packet), 5, message -> { });
+        // Input only flows once the backend says the player exists, so the join is walked first.
+        handshake.handle(new ResourcePacksInfoPacket());
+        handshake.handle(new ResourcePackStackPacket());
+        StartGamePacket start = new StartGamePacket();
+        start.setRuntimeEntityId(77L);
+        start.setDimensionId(0);
+        handshake.handle(start);
+        PlayStatusPacket spawn = new PlayStatusPacket();
+        spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+        handshake.handle(spawn);
+        check(handshake.spawned(), "the player is spawned, so input flows");
+
+        handshake.sendInput(0, 64, 0, 0F, 0F, true, false, null);
+        PlayerAuthInputPacket quiet = (PlayerAuthInputPacket) sent.get(sent.size() - 1);
+        check(!quiet.getInputData().contains(PlayerAuthInputData.PERFORM_BLOCK_ACTIONS),
+                "an ordinary tick says nothing about blocks");
+        check(quiet.getPlayerActions().isEmpty(), "and carries no block actions");
+
+        handshake.queueBlockAction(PlayerActionType.START_BREAK, Vector3i.from(0, 97, 0), 1);
+        handshake.queueInputFlag(PlayerAuthInputData.START_USING_ITEM);
+        handshake.sendInput(0, 64, 0, 0F, 0F, true, false, null);
+        PlayerAuthInputPacket breaking = (PlayerAuthInputPacket) sent.get(sent.size() - 1);
+        check(breaking.getInputData().contains(PlayerAuthInputData.PERFORM_BLOCK_ACTIONS),
+                "the tick that carries a block action says it does");
+        equal(1, breaking.getPlayerActions().size(), "and carries it");
+        equal(PlayerActionType.START_BREAK, breaking.getPlayerActions().get(0).getAction(),
+                "which is the action the client asked for");
+        equal(Vector3i.from(0, 97, 0), breaking.getPlayerActions().get(0).getBlockPosition(),
+                "at the block it named");
+        equal(1, breaking.getPlayerActions().get(0).getFace(), "on the face it named");
+        check(breaking.getInputData().contains(PlayerAuthInputData.START_USING_ITEM),
+                "a one-tick flag rides the same tick");
+
+        handshake.sendInput(0, 64, 0, 0F, 0F, true, false, null);
+        PlayerAuthInputPacket after = (PlayerAuthInputPacket) sent.get(sent.size() - 1);
+        check(after.getPlayerActions().isEmpty(), "and the tick after it carries neither again");
+        check(!after.getInputData().contains(PlayerAuthInputData.START_USING_ITEM),
+                "because both belong to one tick rather than to a state");
+    }
+
+    private static ItemData bedrockItem(String identifier, int count) {
+        return ItemData.builder()
+                .definition(new SimpleItemDefinition(identifier, 1, false))
+                .count(count)
+                .build();
+    }
+
+    private static byte[] setCarriedItem(int slot) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(16);
+        packet.writeVarInt(0x35).writeShort(slot);
+        return packet.toByteArray();
+    }
+
+    /** One Java {@code player_position}, which is how everything the backend decides reaches it. */
+    private record Reposition(
+            int teleportId,
+            double x,
+            double y,
+            double z,
+            double deltaX,
+            double deltaY,
+            double deltaZ,
+            float yaw,
+            float pitch,
+            int relativeFlags
+    ) {
+    }
+
+    private static Reposition readReposition(Client client) throws Exception {
+        JavaPacketReader reader = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x48, reader.readVarInt(), "player position id");
+        Reposition reposition = new Reposition(
+                reader.readVarInt(),
+                reader.readDouble(),
+                reader.readDouble(),
+                reader.readDouble(),
+                reader.readDouble(),
+                reader.readDouble(),
+                reader.readDouble(),
+                reader.readFloat(),
+                reader.readFloat(),
+                reader.readInt());
+        reader.requireFullyRead();
+        return reposition;
+    }
+
+    private static CorrectPlayerMovePredictionPacket correction(float x, float y, float z) {
+        CorrectPlayerMovePredictionPacket packet = new CorrectPlayerMovePredictionPacket();
+        packet.setPredictionType(PredictionType.PLAYER);
+        packet.setPosition(Vector3f.from(x, y, z));
+        packet.setDelta(Vector3f.ZERO);
+        packet.setOnGround(true);
+        packet.setTick(1L);
+        return packet;
     }
 
     /**

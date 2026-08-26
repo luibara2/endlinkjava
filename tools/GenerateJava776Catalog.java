@@ -197,6 +197,22 @@ public final class GenerateJava776Catalog {
                     .append('\n');
         }
 
+        // The numeric id of every item. A Java item stack names its item by this id and nothing else,
+        // so an inventory cannot be sent without it. Bedrock sends its items by identifier, and the
+        // two editions agree on the great majority of those names, which is what makes the join a
+        // lookup here rather than a hand-written table.
+        Map<String, Integer> items = registryIds.get("minecraft:item");
+        if (items == null || items.isEmpty()) {
+            throw new IllegalStateException("the registry report carries no items");
+        }
+        if (!items.containsKey("minecraft:air")) {
+            throw new IllegalStateException("the item registry has no minecraft:air");
+        }
+        for (Map.Entry<String, Integer> item : new TreeMap<>(items).entrySet()) {
+            text.append("item ").append(item.getKey()).append(' ').append(item.getValue())
+                    .append('\n');
+        }
+
         // Two facts about block states that a translated world cannot be built without, and that no
         // packet carries. Bedrock leaves out the properties these describe and its client works them
         // out locally, so a proxy has to do the same and needs to know where they live in a state id.

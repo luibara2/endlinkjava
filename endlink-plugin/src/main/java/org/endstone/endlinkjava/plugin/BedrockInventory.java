@@ -1,0 +1,295 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerSlotType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
+import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+/**
+ * The player's own inventory, held on this side because the two editions cut it up differently.
+ *
+ * <p>Bedrock sends the inventory as several containers - the 36 carried slots as one, the four
+ * armour pieces as another, the off-hand as a third - and each arrives in its own packet whenever it
+ * changes. Java has one window with every slot in it, numbered its own way, and its
+ * {@code container_set_content} carries all of them at once. So a slot from any of the Bedrock
+ * containers is written into the Java layout here and the whole window is sent, which is also what
+ * makes a single changed slot cheap: it is one {@code container_set_slot} rather than a rebuild.
+ *
+ * <p>The Java layout, which is the game's own and not a choice:
+ *
+ * <pre>
+ *  0      the crafting result
+ *  1-4    the 2x2 crafting grid
+ *  5-8    armour: head, chest, legs, feet
+ *  9-35   the three rows of the pack
+ *  36-44  the hotbar
+ *  45     the off hand
+ * </pre>
+ *
+ * <p>Bedrock numbers its 36 carried slots the other way up - the hotbar is 0-8 and the pack is 9-35
+ * - so the two halves are swapped rather than copied.
+ */
+final class BedrockInventory {
+    /** Every slot of the Java player window, the crafting grid and result included. */
+    static final int JAVA_SLOTS = 46;
+    /** Where the armour begins in the Java window: head, chest, legs, feet. */
+    static final int JAVA_ARMOUR_START = 5;
+    static final int JAVA_ARMOUR_SLOTS = 4;
+    /** Where the pack begins in the Java window, which is where Bedrock's own slot 9 lands. */
+    static final int JAVA_PACK_START = 9;
+    /** Where the hotbar begins in the Java window. Bedrock's slots 0-8 land here. */
+    static final int JAVA_HOTBAR_START = 36;
+    static final int JAVA_HOTBAR_SLOTS = 9;
+    static final int JAVA_OFFHAND = 45;
+    /** The Bedrock carried inventory: hotbar first, then the pack. */
+    static final int BEDROCK_CARRIED_SLOTS = 36;
+
+    private final Java776Facts facts;
+    private final ItemStack[] slots = new ItemStack[JAVA_SLOTS];
+    /**
+     * What the backend actually sent for each slot, kept beside the translation.
+     *
+     * <p>The Java client is shown the translation, but the backend has to be told what the
+     * player is holding in its own terms - a hub opens its menu from the item in the hand, and an
+     * equipment packet claiming an empty hand is a player holding nothing as far as it is
+     * concerned.
+     */
+    private final ItemData[] raw = new ItemData[JAVA_SLOTS];
+    private int heldHotbarSlot;
+    /**
+     * What the player is holding on the cursor, in the backend's own terms.
+     *
+     * <p>Bedrock addresses the cursor as a container of its own with one slot in it, and a request
+     * that moves a stack through it names the stack network id on both sides. So the cursor has to
+     * be modelled here: a click that takes a stack is only half of the move, and the click that
+     * completes it names what the first one picked up.
+     */
+    private ItemData cursor;
+    /**
+     * Whether the backend has said anything about the inventory at all.
+     *
+     * <p>A join sends what was learned before the Java client was ready to hear it, and this is
+     * what separates "the player has nothing" from "nobody has said yet" - the second is what the
+     * client already believes, and telling it again is a packet spent saying nothing.
+     */
+    private boolean known;
+
+    BedrockInventory(Java776Facts facts) {
+        this.facts = facts;
+    }
+
+    /** Whether the backend has said anything about the inventory or the held slot. */
+    boolean isKnown() {
+        return known;
+    }
+
+    /** Which hotbar slot the player is holding, 0..8. */
+    int heldHotbarSlot() {
+        return heldHotbarSlot;
+    }
+
+    /**
+     * Records the held hotbar slot.
+     *
+     * @return true when it changed, which is when the Java client needs telling
+     */
+    boolean holdHotbarSlot(int slot) {
+        if (slot >= 0 && slot < JAVA_HOTBAR_SLOTS) {
+            known = true;
+        }
+        if (slot < 0 || slot >= JAVA_HOTBAR_SLOTS || slot == heldHotbarSlot) {
+            return false;
+        }
+        heldHotbarSlot = slot;
+        return true;
+    }
+
+    /** What the backend sent for the given hotbar slot, in its own terms, or null for nothing. */
+    ItemData rawHotbarItem(int hotbarSlot) {
+        if (hotbarSlot < 0 || hotbarSlot >= JAVA_HOTBAR_SLOTS) {
+            return null;
+        }
+        return raw[JAVA_HOTBAR_START + hotbarSlot];
+    }
+
+    /** The whole Java window as it stands, ready for {@code container_set_content}. */
+    List<ItemStack> contents() {
+        return Arrays.asList(slots.clone());
+    }
+
+    /**
+     * Where one slot of one Bedrock container lands in the Java window, or empty when that container
+     * is not part of the player's own inventory.
+     *
+     * <p>Anything else - a chest, a furnace, the crafting UI's own scratch container - belongs to a
+     * window this does not model, and writing it into the player's inventory would put a chest's
+     * contents in their pack.
+     */
+    static OptionalInt javaSlot(int containerId, int bedrockSlot) {
+        if (bedrockSlot < 0) {
+            return OptionalInt.empty();
+        }
+        if (containerId == ContainerId.INVENTORY) {
+            if (bedrockSlot >= BEDROCK_CARRIED_SLOTS) {
+                return OptionalInt.empty();
+            }
+            // Bedrock puts the hotbar first and Java puts it last.
+            return OptionalInt.of(bedrockSlot < JAVA_HOTBAR_SLOTS
+                    ? JAVA_HOTBAR_START + bedrockSlot
+                    : JAVA_PACK_START + (bedrockSlot - JAVA_HOTBAR_SLOTS));
+        }
+        if (containerId == ContainerId.ARMOR) {
+            return bedrockSlot < JAVA_ARMOUR_SLOTS
+                    ? OptionalInt.of(JAVA_ARMOUR_START + bedrockSlot)
+                    : OptionalInt.empty();
+        }
+        if (containerId == ContainerId.OFFHAND) {
+            // The off-hand container has one slot that matters, and Bedrock numbers it 1, not 0.
+            return bedrockSlot <= 1 ? OptionalInt.of(JAVA_OFFHAND) : OptionalInt.empty();
+        }
+        return OptionalInt.empty();
+    }
+
+    /** What is on the cursor, in the backend's own terms, or null for an empty cursor. */
+    ItemData cursor() {
+        return cursor;
+    }
+
+    /** Records what the cursor now holds, which a click that took a stack has just decided. */
+    void holdOnCursor(ItemData item) {
+        cursor = item == null || item.isNull() || item.getCount() <= 0 ? null : item;
+    }
+
+    /** The stack network id the backend gave whatever is on the cursor, or zero for nothing. */
+    int cursorNetId() {
+        return cursor == null ? 0 : cursor.getNetId();
+    }
+
+    /** What the backend sent for one Java slot, in its own terms, or null for nothing. */
+    ItemData rawItem(int javaSlot) {
+        return javaSlot < 0 || javaSlot >= JAVA_SLOTS ? null : raw[javaSlot];
+    }
+
+    /**
+     * One slot of the Java window as Bedrock addresses it in an item-stack request.
+     *
+     * <p>A request names a slot by the <em>kind</em> of container and the index within the Bedrock
+     * container - {@code HOTBAR[0]} and {@code INVENTORY[9]} are both slots of Bedrock's single
+     * carried container, and the kind is what says which half. So this is not the inverse of
+     * {@link #javaSlot(int, int)}: it carries the kind as well.
+     */
+    record BedrockSlot(ContainerSlotType container, int slot) {
+    }
+
+    /**
+     * Where one Java slot lives on the Bedrock side, or empty for a slot Bedrock has no counterpart
+     * for.
+     *
+     * <p>The crafting result and the 2x2 grid are the empty ones. Bedrock keeps them in a container
+     * of their own that this does not model, and a click on one of them has nowhere true to go.
+     */
+    static Optional<BedrockSlot> bedrockSlot(int javaSlot) {
+        if (javaSlot >= JAVA_HOTBAR_START && javaSlot < JAVA_HOTBAR_START + JAVA_HOTBAR_SLOTS) {
+            return Optional.of(new BedrockSlot(ContainerSlotType.HOTBAR, javaSlot - JAVA_HOTBAR_START));
+        }
+        if (javaSlot >= JAVA_PACK_START && javaSlot < JAVA_HOTBAR_START) {
+            // Bedrock numbers the pack from 9 too, because its hotbar is the nine slots before it.
+            return Optional.of(new BedrockSlot(ContainerSlotType.INVENTORY, javaSlot));
+        }
+        if (javaSlot >= JAVA_ARMOUR_START && javaSlot < JAVA_ARMOUR_START + JAVA_ARMOUR_SLOTS) {
+            return Optional.of(new BedrockSlot(ContainerSlotType.ARMOR, javaSlot - JAVA_ARMOUR_START));
+        }
+        if (javaSlot == JAVA_OFFHAND) {
+            // The off-hand container has one slot that matters, and Bedrock numbers it 1, not 0.
+            return Optional.of(new BedrockSlot(ContainerSlotType.OFFHAND, 1));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The slot within Bedrock's carried container, which is what a legacy transaction names - a
+     * drop, for one. Empty for a Java slot that is not one of the 36 carried ones.
+     */
+    static OptionalInt carriedSlot(int javaSlot) {
+        if (javaSlot >= JAVA_HOTBAR_START && javaSlot < JAVA_HOTBAR_START + JAVA_HOTBAR_SLOTS) {
+            return OptionalInt.of(javaSlot - JAVA_HOTBAR_START);
+        }
+        if (javaSlot >= JAVA_PACK_START && javaSlot < JAVA_HOTBAR_START) {
+            return OptionalInt.of(javaSlot);
+        }
+        return OptionalInt.empty();
+    }
+
+    /**
+     * Puts one item in one Java slot.
+     *
+     * @return the slot, if it changed and the Java client needs telling
+     */
+    OptionalInt set(int javaSlot, ItemData item) {
+        if (javaSlot < 0 || javaSlot >= JAVA_SLOTS) {
+            return OptionalInt.empty();
+        }
+        known = true;
+        ItemStack translated = translate(item).orElse(null);
+        ItemStack previous = slots[javaSlot];
+        raw[javaSlot] = item;
+        if (java.util.Objects.equals(previous, translated)) {
+            return OptionalInt.empty();
+        }
+        slots[javaSlot] = translated;
+        return OptionalInt.of(javaSlot);
+    }
+
+    /**
+     * One Bedrock item as a Java one, or empty for a slot that holds nothing and for an item this
+     * edition has no counterpart for.
+     *
+     * <p>The join is by identifier. Bedrock names an item on the wire and Java names it by a numeric
+     * id, and the two editions agree on the great majority of those names, so the generated item
+     * table answers most of them outright. What it cannot answer - a Bedrock-only item, or one of the
+     * handful whose names genuinely differ - comes back empty and is named once in the log rather
+     * than guessed at, because an item drawn as the wrong item is worse than an empty slot.
+     */
+    Optional<ItemStack> translate(ItemData item) {
+        if (item == null || item.isNull() || item.getCount() <= 0) {
+            return Optional.empty();
+        }
+        ItemDefinition definition = item.getDefinition();
+        if (definition == null) {
+            return Optional.empty();
+        }
+        String identifier = definition.getIdentifier();
+        if (identifier == null || identifier.isEmpty() || "minecraft:air".equals(identifier)) {
+            return Optional.empty();
+        }
+        OptionalInt javaId = facts.itemId(identifier);
+        if (javaId.isEmpty()) {
+            return Optional.empty();
+        }
+        int count = Math.min(item.getCount(),
+                org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.MAX_ITEM_COUNT);
+        return Optional.of(new ItemStack(javaId.getAsInt(), count));
+    }
+
+    /** The identifier of an item the translation could not place, for the log. Never null. */
+    static String nameOf(ItemData item) {
+        if (item == null || item.getDefinition() == null) {
+            return "an item with no definition";
+        }
+        String identifier = item.getDefinition().getIdentifier();
+        return identifier == null || identifier.isEmpty()
+                ? "runtime id " + item.getDefinition().getRuntimeId()
+                : identifier;
+    }
+}

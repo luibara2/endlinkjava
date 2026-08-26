@@ -68,6 +68,9 @@ public final class Protocol776TestMain {
         test("position correction fields", this::positionCorrection);
         test("tab list add and remove vectors", this::tabListVectors);
         test("entity spawn, move and removal vectors", this::entityVectors);
+        test("use, release and drop decode", this::itemActionVectors);
+        test("container click decodes its hashed stacks", this::containerClickVector);
+        test("block interaction acknowledgment", this::blockChangedAckVector);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -981,8 +984,10 @@ public final class Protocol776TestMain {
                 decoder.decode(JavaConnectionPhase.CONFIGURATION, configuration).packet());
         equal(0x40, unhandledConfiguration.packetId(), "unhandled configuration identifier");
 
-        byte[] play = {0x3f, 0x00};
-        equal(0x3f,
+        // 0x44 is custom_click_action, the last serverbound play identifier of protocol 776 and one
+        // this does not translate. It was 0x3f - swing - until swing became a packet this understands.
+        byte[] play = {0x44, 0x00};
+        equal(0x44,
                 require(UnhandledPacket.class,
                         decoder.decode(JavaConnectionPhase.PLAY, play).packet()).packetId(),
                 "unhandled play identifier");
@@ -1014,6 +1019,142 @@ public final class Protocol776TestMain {
         equal(45F, input.readFloat(), "pitch");
         equal(0, input.readInt(), "relative flags");
         input.requireFullyRead();
+    }
+
+    /**
+     * The packets an action arrives as, each read the way the game's own codec reads it.
+     *
+     * <p>The field orders here are not the orders the packets' own field lists suggest, and two of
+     * them were wrong in the notes this was written from: {@code player_action} sends the action
+     * before the block it is about, and {@code use_item_on} sends its hand before the hit result.
+     * Both were read out of the 26.2 server's bytecode.
+     */
+    private void itemActionVectors() throws Exception {
+        JavaPacketWriter swing = new JavaPacketWriter(8);
+        swing.writeVarInt(0x3f).writeVarInt(1);
+        equal(OFF_HAND,
+                require(Swing.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, swing.toByteArray()).packet()).hand(),
+                "swing hand");
+
+        JavaPacketWriter use = new JavaPacketWriter(32);
+        use.writeVarInt(0x43).writeVarInt(0).writeVarInt(7).writeFloat(-180).writeFloat(45);
+        UseItem decodedUse = require(
+                UseItem.class, decoder.decode(JavaConnectionPhase.PLAY, use.toByteArray()).packet());
+        equal(7, decodedUse.sequence(), "use sequence");
+        equal(45F, decodedUse.pitch(), "use pitch");
+
+        JavaPacketWriter useOn = new JavaPacketWriter(64);
+        useOn.writeVarInt(0x42)
+                .writeVarInt(0)
+                .writeLong(Java776ClientboundEncoder.blockPosition(-3, 97, 12))
+                .writeVarInt(1)
+                .writeFloat(0.5F)
+                .writeFloat(1F)
+                .writeFloat(0.25F)
+                .writeBoolean(false)
+                .writeBoolean(false)
+                .writeVarInt(9);
+        UseItemOn decodedUseOn = require(UseItemOn.class,
+                decoder.decode(JavaConnectionPhase.PLAY, useOn.toByteArray()).packet());
+        equal(-3, decodedUseOn.blockX(), "use-on block x");
+        equal(97, decodedUseOn.blockY(), "use-on block y");
+        equal(12, decodedUseOn.blockZ(), "use-on block z");
+        equal(1, decodedUseOn.face(), "use-on face");
+        equal(0.25F, decodedUseOn.cursorZ(), "use-on cursor z");
+        equal(9, decodedUseOn.sequence(), "use-on sequence");
+
+        JavaPacketWriter release = new JavaPacketWriter(32);
+        release.writeVarInt(0x29)
+                .writeVarInt(PlayerActionType.RELEASE_USE_ITEM.ordinal())
+                .writeLong(Java776ClientboundEncoder.blockPosition(0, 0, 0))
+                .writeByte(0)
+                .writeVarInt(11);
+        PlayerAction decodedRelease = require(PlayerAction.class,
+                decoder.decode(JavaConnectionPhase.PLAY, release.toByteArray()).packet());
+        equal(PlayerActionType.RELEASE_USE_ITEM, decodedRelease.action(),
+                "release action");
+        equal(11, decodedRelease.sequence(), "release sequence");
+
+        JavaPacketWriter startBreak = new JavaPacketWriter(32);
+        startBreak.writeVarInt(0x29)
+                .writeVarInt(PlayerActionType.START_DESTROY_BLOCK.ordinal())
+                .writeLong(Java776ClientboundEncoder.blockPosition(0, 97, 0))
+                .writeByte(1)
+                .writeVarInt(12);
+        PlayerAction decodedBreak = require(PlayerAction.class,
+                decoder.decode(JavaConnectionPhase.PLAY, startBreak.toByteArray()).packet());
+        equal(PlayerActionType.START_DESTROY_BLOCK, decodedBreak.action(),
+                "break action");
+        equal(97, decodedBreak.blockY(), "break block y");
+        equal(1, decodedBreak.face(), "break face");
+
+        JavaPacketWriter badAction = new JavaPacketWriter(32);
+        badAction.writeVarInt(0x29).writeVarInt(64).writeLong(0).writeByte(0).writeVarInt(0);
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.PLAY, badAction.toByteArray()),
+                "an unknown player action is refused");
+
+        JavaPacketWriter badFace = new JavaPacketWriter(32);
+        badFace.writeVarInt(0x29).writeVarInt(0).writeLong(0).writeByte(9).writeVarInt(0);
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.PLAY, badFace.toByteArray()),
+                "an out-of-range block face is refused");
+    }
+
+    /**
+     * A click on a slot, whose tail is a map of hashed stacks and one more hashed stack.
+     *
+     * <p>This is the packet whose length cannot be known without reading all of it: the changed
+     * slots are variable in number and each stack is variable in size, so a decoder that skipped the
+     * tail would have no way to tell a well-formed packet from a truncated one.
+     */
+    private void containerClickVector() throws Exception {
+        JavaPacketWriter click = new JavaPacketWriter(128);
+        click.writeVarInt(0x12)
+                .writeVarInt(0)
+                .writeVarInt(4)
+                .writeShort(36)
+                .writeByte(0)
+                .writeVarInt(ContainerClickKind.PICKUP.ordinal())
+                // one changed slot, holding nothing
+                .writeVarInt(1)
+                .writeShort(36)
+                .writeBoolean(false)
+                // the carried stack: eight of item 42, one component added and one removed
+                .writeBoolean(true)
+                .writeVarInt(42)
+                .writeVarInt(8)
+                .writeVarInt(1)
+                .writeVarInt(3)
+                .writeInt(0x1234)
+                .writeVarInt(1)
+                .writeVarInt(5);
+        ContainerClick decoded = require(ContainerClick.class,
+                decoder.decode(JavaConnectionPhase.PLAY, click.toByteArray()).packet());
+        equal(4, decoded.stateId(), "click state id");
+        equal(36, decoded.slot(), "clicked slot");
+        equal(ContainerClickKind.PICKUP, decoded.kind(), "click kind");
+        equal(1, decoded.changedSlots().size(), "changed slot count");
+        check(!decoded.changedSlots().get(0).stack().present(), "changed slot is empty");
+        check(decoded.carried().present(), "carried stack is present");
+        equal(42, decoded.carried().itemId(), "carried item id");
+        equal(8, decoded.carried().count(), "carried count");
+        equal(1, decoded.carried().addedComponents(), "carried added components");
+        equal(1, decoded.carried().removedComponents(), "carried removed components");
+
+        JavaPacketWriter close = new JavaPacketWriter(8);
+        close.writeVarInt(0x13).writeVarInt(0);
+        equal(0, require(ContainerClose.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, close.toByteArray()).packet())
+                        .containerId(),
+                "closed container id");
+    }
+
+    /** The answer that unblocks a Java client's own prediction after it interacts with a block. */
+    private void blockChangedAckVector() throws Exception {
+        JavaPacketReader input = new JavaPacketReader(encoder.blockChangedAck(2));
+        equal(0x04, input.readVarInt(), "block changed ack packet id");
+        equal(2, input.readVarInt(), "the sequence it answers");
+        equal(0, input.remaining(), "and nothing else");
     }
 
     private void test(String name, ThrowingRunnable action) throws Exception {

@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-protocol-vectors",
   "artifact_path": "java-protocol-latest/src/test/java/org/endstone/endlinkjava/protocol/latest/Protocol776TestMain.java",
-  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, join game, chunk data and light including its block entity entries, and NBT disconnects.",
+  "description": "Executable independently authored packet-776 vectors and malformed-input cases for status, login, configuration, settings, known packs, brand, registry data, tags, catalog bounds, join game, chunk data and light including its block entity entries, NBT disconnects, and the serverbound action packets - swing, use, use-on-block, player action and container click - with the acknowledgment that answers their sequences.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -59,13 +59,15 @@
       "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test.",
       "Assert the generated tag groups exist and index the very registries the catalog offers, after a live client refused to load registries without them.",
       "Assert the tab-list packets field by field: the action set a listed addition writes, an empty property list where a Java skin would be, a nullable display name, and the removal packet, with duplicate and over-long entries refused.",
-      "Assert the entity packets field by field: a spawn's quantised zero movement vector in its single byte, the three rotations as bytes of a turn including angles that wrap, the absolute position sync, the head rotation and the removal list."
+      "Assert the entity packets field by field: a spawn's quantised zero movement vector in its single byte, the three rotations as bytes of a turn including angles that wrap, the absolute position sync, the head rotation and the removal list.",
+      "Assert the action packets in the order the 26.2 server's own bytecode reads them, which is not the order their field lists suggest: player_action sends its action before the block it is about, and use_item_on sends its hand before the hit result. Refuse an unknown action and an out-of-range block face.",
+      "Read a container click all the way to its end, including the map of hashed stacks and the carried one, because a packet whose tail is skipped is a packet whose length is not really known; and assert the acknowledgment that unblocks a Java client's own block prediction."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "87c70fa295540f705803a2073342dd80fd150297959faa5820b03c780acfd1f1",
-    "size_bytes": 63298
+    "sha256": "664918abc26065e0d391f5df965bc88d525569538c932e10e60760c072d60cff",
+    "size_bytes": 70770
   },
   "review": {
     "status": "approved",

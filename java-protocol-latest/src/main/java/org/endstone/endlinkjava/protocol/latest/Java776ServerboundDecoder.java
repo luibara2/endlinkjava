@@ -20,6 +20,10 @@ public final class Java776ServerboundDecoder {
     private static final int MAX_PLUGIN_PAYLOAD_BYTES = 32_767;
     private static final int MOVEMENT_FLAGS = 0x03;
     private static final int INPUT_FLAGS = 0x7f;
+    /** {@code ServerboundContainerClickPacket.MAX_SLOT_COUNT}, which the game's own codec caps at. */
+    private static final int MAX_CHANGED_SLOTS = 128;
+    /** The cap the game's own hashed-component codec carries. */
+    private static final int MAX_COMPONENT_HASHES = 256;
     private static final float MINIMUM_CHUNK_RATE = 0.01F;
     private static final float MAXIMUM_CHUNK_RATE = 64F;
 
@@ -122,6 +126,8 @@ public final class Java776ServerboundDecoder {
                     input.readByteArray(4096)
             );
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
+            case 0x12 -> decodeContainerClick(input);
+            case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
             case 0x0d -> new TickEnd();
             case 0x0e -> decodeSettings(input);
             case 0x10 -> new ConfigurationAcknowledged();
@@ -131,9 +137,19 @@ public final class Java776ServerboundDecoder {
             case 0x1f -> decodePositionRotation(input);
             case 0x20 -> decodeRotation(input);
             case 0x21 -> decodeMovementStatus(input);
+            case 0x29 -> decodePlayerAction(input);
             case 0x2a -> decodeEntityAction(input);
             case 0x2b -> new PlayerInput(inputFlags(input.readUnsignedByte()));
             case 0x2c -> new PlayerLoaded();
+            case 0x35 -> new HeldSlot(range(input.readShort(), 0, 8, "hotbar slot"));
+            case 0x3f -> new Swing(hand(input.readVarInt()));
+            case 0x42 -> decodeUseItemOn(input);
+            case 0x43 -> new UseItem(
+                    hand(input.readVarInt()),
+                    nonNegative(input.readVarInt(), "use sequence"),
+                    rotation(input.readFloat()),
+                    rotation(input.readFloat())
+            );
             // As in configuration: an authenticated client sends far more than the MVP translates,
             // and disconnecting on the first unimplemented action would make play unusable.
             default -> new UnhandledPacket(packetId);
@@ -271,6 +287,123 @@ public final class Java776ServerboundDecoder {
         byte[] acknowledged = input.readBytes(3);
         int checksum = input.readUnsignedByte();
         return new ChatMessage(message, timestamp, salt, signature, offset, acknowledged, checksum);
+    }
+
+    /**
+     * A player action. The wire order is the game's own and is not the order the fields are named
+     * in: the action comes first, then the block it is about, then the face, then the sequence.
+     */
+    private PlayerAction decodePlayerAction(JavaPacketReader input) throws JavaProtocolException {
+        int rawAction = input.readVarInt();
+        if (rawAction < 0 || rawAction >= PlayerActionType.values().length) {
+            throw new JavaProtocolException("Unknown player action " + rawAction);
+        }
+        PlayerActionType action = PlayerActionType.values()[rawAction];
+        long packed = input.readLong();
+        int face = range(input.readUnsignedByte(), 0, 5, "block face");
+        int sequence = nonNegative(input.readVarInt(), "action sequence");
+        return new PlayerAction(action, blockX(packed), blockY(packed), blockZ(packed), face, sequence);
+    }
+
+    /**
+     * Using an item on a block. The block hit result is a position, a face, the point on the block
+     * the ray landed on, and two flags - read exactly as {@code FriendlyByteBuf.readBlockHitResult}
+     * reads it.
+     */
+    private UseItemOn decodeUseItemOn(JavaPacketReader input) throws JavaProtocolException {
+        int hand = hand(input.readVarInt());
+        long packed = input.readLong();
+        int face = range(input.readVarInt(), 0, 5, "block face");
+        float cursorX = cursor(input.readFloat());
+        float cursorY = cursor(input.readFloat());
+        float cursorZ = cursor(input.readFloat());
+        boolean insideBlock = input.readBoolean();
+        boolean hitsWorldBorder = input.readBoolean();
+        int sequence = nonNegative(input.readVarInt(), "use sequence");
+        return new UseItemOn(
+                hand,
+                blockX(packed),
+                blockY(packed),
+                blockZ(packed),
+                face,
+                cursorX,
+                cursorY,
+                cursorZ,
+                insideBlock,
+                hitsWorldBorder,
+                sequence
+        );
+    }
+
+    /**
+     * A click on a slot.
+     *
+     * <p>The changed slots and the carried stack are <em>hashes</em> of what the client believes is
+     * there, which a Java server checks its own view against. Nothing here checks them - this side
+     * has no hash of its own to compare against - but they are read in full, because a packet whose
+     * tail is skipped is a packet whose length is not really known.
+     */
+    private ContainerClick decodeContainerClick(JavaPacketReader input) throws JavaProtocolException {
+        int containerId = nonNegative(input.readVarInt(), "container id");
+        int stateId = nonNegative(input.readVarInt(), "container state id");
+        int slot = input.readShort();
+        int button = input.readByte();
+        int rawKind = input.readVarInt();
+        if (rawKind < 0 || rawKind >= ContainerClickKind.values().length) {
+            throw new JavaProtocolException("Unknown container click kind " + rawKind);
+        }
+        ContainerClickKind kind = ContainerClickKind.values()[rawKind];
+        int changedCount = count(input.readVarInt(), MAX_CHANGED_SLOTS, "changed slots");
+        List<ChangedSlot> changed = new ArrayList<>(changedCount);
+        for (int index = 0; index < changedCount; index++) {
+            changed.add(new ChangedSlot(input.readShort(), decodeHashedStack(input)));
+        }
+        return new ContainerClick(
+                containerId, stateId, slot, button, kind, changed, decodeHashedStack(input));
+    }
+
+    /** One hashed stack: present, then the item, the count, and the component hashes on each side. */
+    private HashedStack decodeHashedStack(JavaPacketReader input) throws JavaProtocolException {
+        if (!input.readBoolean()) {
+            return HashedStack.EMPTY;
+        }
+        int itemId = nonNegative(input.readVarInt(), "item id");
+        int itemCount = nonNegative(input.readVarInt(), "item count");
+        int added = count(input.readVarInt(), MAX_COMPONENT_HASHES, "added components");
+        for (int index = 0; index < added; index++) {
+            nonNegative(input.readVarInt(), "component type");
+            input.readInt();
+        }
+        int removed = count(input.readVarInt(), MAX_COMPONENT_HASHES, "removed components");
+        for (int index = 0; index < removed; index++) {
+            nonNegative(input.readVarInt(), "component type");
+        }
+        return new HashedStack(true, itemId, itemCount, added, removed);
+    }
+
+    /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
+    private static int blockX(long packed) {
+        return (int) (packed >> 38);
+    }
+
+    private static int blockY(long packed) {
+        return (int) (packed << 52 >> 52);
+    }
+
+    private static int blockZ(long packed) {
+        return (int) (packed << 26 >> 38);
+    }
+
+    private static int hand(int value) throws JavaProtocolException {
+        return range(value, 0, 1, "hand");
+    }
+
+    /** Where on a block's own face the ray landed, each axis measured from the block's corner. */
+    private static float cursor(float value) throws JavaProtocolException {
+        if (!Float.isFinite(value) || value < -1F || value > 2F) {
+            throw new JavaProtocolException("Block hit cursor is non-finite or outside its block");
+        }
+        return value;
     }
 
     private static void requireId(int actual, int expected, JavaConnectionPhase phase)

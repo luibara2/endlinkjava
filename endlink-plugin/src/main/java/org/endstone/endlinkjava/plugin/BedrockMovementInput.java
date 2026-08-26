@@ -12,7 +12,8 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * Turns where a Java client says it is into what a Bedrock client would have pressed to get there.
+ * Turns what a Java client is holding, and where it says that took it, into what a Bedrock client
+ * would have sent.
  *
  * <p>A modern Bedrock backend does not take a position and put the player at it. It declares no
  * {@code authoritativeMovementMode} at all, which since v818 means server-with-rewind: it runs its
@@ -20,29 +21,28 @@ import java.util.Set;
  * reports. A position with no input in it is a simulation with nothing to do, so the player stands at
  * spawn however far the Java client walks - which is exactly what happened.
  *
- * <p>So the input is reconstructed. A real client's own packet, read off the wire beside this one,
- * carries three things this has to produce:
+ * <p>So the input is reconstructed, and it is reconstructed from the <em>keys</em>. A Java client
+ * since 1.21.2 sends its own key state in {@code player_input} - forward, back, left, right, jump,
+ * sneak and sprint, one bit each - which is the very thing a Bedrock backend simulates from. The
+ * older route here inferred those keys from how far the player had moved since last time, and that
+ * inference is wrong in both directions at once: it cannot see sprint, so the backend walked a
+ * sprinting player and fell a block a second behind; and it reads any movement at all as a held key,
+ * so a player launched off a pressure plate arrived at the backend holding full forward for the
+ * whole flight. The keys are inferred now only for a client that has never sent
+ * {@code player_input}.
  *
- * <ul>
- *   <li>{@code delta}, its own velocity for the tick, which here is simply where it moved to less
- *       where it was;</li>
- *   <li>a move vector, its two analogue axes, which is that movement rotated out of the world and
- *       into the player's own frame;</li>
- *   <li>an input set - {@code UP} while walking forward, {@code VERTICAL_COLLISION} while standing
- *       on something, and {@code BLOCK_BREAKING_DELAY_ENABLED} always, which a real client sets on
- *       every tick it sends.</li>
- * </ul>
- *
- * <p>The delta is per tick, and nothing a Java client sends arrives exactly once a tick: a client
- * standing perfectly still sends nothing at all, and one that is moving sends both a position and a
- * {@code tick_end}. So the movement between two calls is divided by how many ticks' worth of time
- * has actually passed, which is right whatever the cadence and needs no cadence to be guaranteed.
+ * <p>{@link Tick#delta()} stays measured rather than pressed: it is the velocity the client actually
+ * had, which is what the backend rewinds against. Nothing a Java client sends arrives exactly once a
+ * tick - one standing perfectly still sends nothing at all, one that is moving sends both a position
+ * and a {@code tick_end} - so the movement between two calls is divided by how many ticks' worth of
+ * time has actually passed, which is right whatever the cadence and needs no cadence to be
+ * guaranteed.
  */
 final class BedrockMovementInput {
     /**
-     * How far a player must move in one tick for it to count as holding a key. Walking covers about
-     * 0.13 blocks a tick, so this is far below any real movement and above the drift of a client
-     * standing still on a slab.
+     * How far a player must move in one tick for it to count as holding a key, when the keys have to
+     * be inferred at all. Walking covers about 0.13 blocks a tick, so this is far below any real
+     * movement and above the drift of a client standing still on a slab.
      */
     private static final double MOVING_BLOCKS_PER_TICK = 0.003;
 
@@ -83,15 +83,56 @@ final class BedrockMovementInput {
     private double lastZ;
     private boolean lastOnGround;
     private long lastMillis;
+    private boolean wasSprinting;
+    private boolean wasSneaking;
+    private boolean wasJumping;
+    private boolean handledTeleport;
+
+    /**
+     * What the Java client says it is holding, straight off its own {@code player_input} packet.
+     *
+     * <p>The bit for each key is the game's own, read out of {@code Input.STREAM_CODEC} in the
+     * official 26.2 server jar rather than guessed: forward 1, back 2, left 4, right 8, jump 16,
+     * sneak 32, sprint 64.
+     */
+    record Keys(
+            boolean forward,
+            boolean backward,
+            boolean left,
+            boolean right,
+            boolean jump,
+            boolean sneak,
+            boolean sprint
+    ) {
+        static final int FORWARD = 0x01;
+        static final int BACKWARD = 0x02;
+        static final int LEFT = 0x04;
+        static final int RIGHT = 0x08;
+        static final int JUMP = 0x10;
+        static final int SNEAK = 0x20;
+        static final int SPRINT = 0x40;
+
+        static Keys of(int flags) {
+            return new Keys(
+                    (flags & FORWARD) != 0,
+                    (flags & BACKWARD) != 0,
+                    (flags & LEFT) != 0,
+                    (flags & RIGHT) != 0,
+                    (flags & JUMP) != 0,
+                    (flags & SNEAK) != 0,
+                    (flags & SPRINT) != 0);
+        }
+    }
 
     /** One tick of reconstructed input. */
     record Tick(Vector3f delta, Vector2f move, Set<PlayerAuthInputData> input) {
     }
 
     /**
-     * The input for one tick, from where the client now says it is.
+     * The input for one tick, from what the client is holding and where it now says it is.
      *
-     * @param yaw the client's yaw in degrees, which is what the movement is rotated against
+     * @param yaw  the client's yaw in degrees, which is what an inferred movement is rotated against
+     * @param keys what the client says it is holding, or null while it has never said
      */
     Tick next(
             double x,
@@ -100,6 +141,7 @@ final class BedrockMovementInput {
             float yaw,
             boolean onGround,
             boolean horizontalCollision,
+            Keys keys,
             long nowMillis
     ) {
         double ticks = started ? elapsedTicks(nowMillis - lastMillis) : 1;
@@ -114,7 +156,9 @@ final class BedrockMovementInput {
         lastOnGround = onGround;
         lastMillis = nowMillis;
 
-        Vector2f move = moveVector(deltaX, deltaZ, yaw);
+        Vector2f move = keys == null
+                ? inferredMoveVector(deltaX, deltaZ, yaw)
+                : heldMoveVector(keys);
         EnumSet<PlayerAuthInputData> input = EnumSet.noneOf(PlayerAuthInputData.class);
         // A real client sets this on every tick it sends, moving or not.
         input.add(PlayerAuthInputData.BLOCK_BREAKING_DELAY_ENABLED);
@@ -124,6 +168,59 @@ final class BedrockMovementInput {
         if (horizontalCollision) {
             input.add(PlayerAuthInputData.HORIZONTAL_COLLISION);
         }
+        if (handledTeleport) {
+            // The tick that takes up a position the backend gave us says so, the way a real client
+            // does, so the backend reads it as its own teleport landing rather than as a leap.
+            handledTeleport = false;
+            input.add(PlayerAuthInputData.HANDLE_TELEPORT);
+        }
+        addHeldDirections(input, move);
+        if (keys == null) {
+            // Inferred: the only key transition visible from a position alone is leaving the ground.
+            if (wasOnGround && !onGround && deltaY > MOVING_BLOCKS_PER_TICK) {
+                input.add(PlayerAuthInputData.START_JUMPING);
+                input.add(PlayerAuthInputData.JUMPING);
+            }
+        } else {
+            addHeldStates(input, keys, wasOnGround);
+        }
+        return new Tick(
+                Vector3f.from(
+                        (float) deltaX,
+                        (float) (onGround && deltaY == 0 ? GROUNDED_FALL_VELOCITY : deltaY),
+                        (float) deltaZ),
+                move,
+                input);
+    }
+
+    /**
+     * Forgets where the player was, because they are no longer there.
+     *
+     * <p>Called when the backend puts the player somewhere - a teleport, or a correction of its own
+     * simulation. Without this the next tick's delta is the whole distance the player was moved,
+     * divided by one tick, and a backend told the player just travelled forty blocks in fifty
+     * milliseconds refuses it and corrects again, which is a fight rather than a correction.
+     */
+    void resettle(double x, double y, double z) {
+        started = true;
+        lastX = x;
+        lastY = y;
+        lastZ = z;
+        handledTeleport = true;
+    }
+
+    /** The two axes the keys say are held, as a unit vector, or zero for a player holding nothing. */
+    private static Vector2f heldMoveVector(Keys keys) {
+        double forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
+        double strafe = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);
+        double length = Math.sqrt(forward * forward + strafe * strafe);
+        if (length == 0) {
+            return Vector2f.ZERO;
+        }
+        return Vector2f.from((float) (strafe / length), (float) (forward / length));
+    }
+
+    private static void addHeldDirections(EnumSet<PlayerAuthInputData> input, Vector2f move) {
         boolean forward = move.getY() > 0;
         boolean back = move.getY() < 0;
         boolean left = move.getX() > 0;
@@ -153,30 +250,62 @@ final class BedrockMovementInput {
         if (back && right) {
             input.add(PlayerAuthInputData.DOWN_RIGHT);
         }
-        if (wasOnGround && !onGround && deltaY > MOVING_BLOCKS_PER_TICK) {
-            // Leaving the ground upwards is a jump, and only the tick it starts on says so.
-            input.add(PlayerAuthInputData.START_JUMPING);
-            input.add(PlayerAuthInputData.JUMPING);
-        }
-        return new Tick(
-                Vector3f.from(
-                        (float) deltaX,
-                        (float) (onGround && deltaY == 0 ? GROUNDED_FALL_VELOCITY : deltaY),
-                        (float) deltaZ),
-                move,
-                input);
     }
 
     /**
-     * World movement as the two axes a player holds: {@code (x)} left and right, {@code (y)} forward
-     * and back, each in {@code -1..1}.
+     * Sprint, sneak and jump, each as the state it is in and as the moment it changed.
      *
-     * <p>Both editions build world movement the same way - {@code worldX = strafe·cos(yaw) -
-     * forward·sin(yaw)}, {@code worldZ = forward·cos(yaw) + strafe·sin(yaw)} - and that is a rotation,
-     * so undoing it is the same rotation the other way. Positive strafe is to the player's left, the
-     * same sense both editions give it.
+     * <p>Bedrock names both and a backend needs both: the held flag is what its simulation reads
+     * every tick, and the transition is what starts and stops the state it keeps for the player.
+     * Sprint is the one that was costing whole blocks - a Java client sprints at 5.6 m/s where a
+     * backend that was never told simulates a 4.3 m/s walk, so the two drifted apart by more than a
+     * block a second for as long as the player ran.
      */
-    static Vector2f moveVector(double deltaX, double deltaZ, float yaw) {
+    private void addHeldStates(EnumSet<PlayerAuthInputData> input, Keys keys, boolean wasOnGround) {
+        if (keys.sprint()) {
+            input.add(PlayerAuthInputData.SPRINTING);
+            input.add(PlayerAuthInputData.SPRINT_DOWN);
+        }
+        if (keys.sprint() != wasSprinting) {
+            input.add(keys.sprint()
+                    ? PlayerAuthInputData.START_SPRINTING
+                    : PlayerAuthInputData.STOP_SPRINTING);
+        }
+        wasSprinting = keys.sprint();
+
+        if (keys.sneak()) {
+            input.add(PlayerAuthInputData.SNEAKING);
+            input.add(PlayerAuthInputData.SNEAK_DOWN);
+        }
+        if (keys.sneak() != wasSneaking) {
+            input.add(keys.sneak()
+                    ? PlayerAuthInputData.START_SNEAKING
+                    : PlayerAuthInputData.STOP_SNEAKING);
+        }
+        wasSneaking = keys.sneak();
+
+        if (keys.jump()) {
+            input.add(PlayerAuthInputData.JUMPING);
+            input.add(PlayerAuthInputData.JUMP_DOWN);
+            // Only the tick a held jump can act on says so, which is the tick it is still standing.
+            if (!wasJumping && wasOnGround) {
+                input.add(PlayerAuthInputData.START_JUMPING);
+            }
+        }
+        wasJumping = keys.jump();
+    }
+
+    /**
+     * World movement as the two axes a player would have held to produce it: {@code (x)} left and
+     * right, {@code (y)} forward and back, each in {@code -1..1}.
+     *
+     * <p>Only used for a client that has never sent {@code player_input}. Both editions build world
+     * movement the same way - {@code worldX = strafe*cos(yaw) - forward*sin(yaw)},
+     * {@code worldZ = forward*cos(yaw) + strafe*sin(yaw)} - and that is a rotation, so undoing it is
+     * the same rotation the other way. Positive strafe is to the player's left, the same sense both
+     * editions give it.
+     */
+    static Vector2f inferredMoveVector(double deltaX, double deltaZ, float yaw) {
         double radians = yaw * DEGREES_TO_RADIANS;
         double sin = Math.sin(radians);
         double cos = Math.cos(radians);

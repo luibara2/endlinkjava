@@ -6,14 +6,18 @@ package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
+import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.ClientPlayMode;
 import org.cloudburstmc.protocol.bedrock.data.InputInteractionModel;
 import org.cloudburstmc.protocol.bedrock.data.InputMode;
+import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ClientCacheStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ServerboundLoadingScreenPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
+import org.cloudburstmc.protocol.bedrock.data.PlayerBlockActionData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
@@ -23,6 +27,10 @@ import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetLocalPlayerAsInitializedPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -53,6 +61,24 @@ final class BedrockClientHandshake {
      */
     private static final int MAX_CHUNK_RADIUS = 16;
 
+    /**
+     * How many ticks of reported positions are remembered: ten seconds.
+     *
+     * <p>The backend's own rewind history is forty ticks, but its corrections have been measured
+     * arriving three seconds after the tick they name, so remembering only what it remembers
+     * would leave every one of them unmatched.
+     */
+    private static final int REPORTED_HISTORY = 200;
+
+    /**
+     * How many block actions may wait for one tick.
+     *
+     * <p>A real client sends one or two. The cap exists because the queue is filled by the Java
+     * client and drained by the movement relay, and a client that sent block actions faster than the
+     * relay ticks would otherwise grow it without bound.
+     */
+    private static final int MAX_PENDING_BLOCK_ACTIONS = 32;
+
     private final Predicate<BedrockPacket> toBackend;
     private final int chunkRadius;
     private final Consumer<String> logger;
@@ -74,6 +100,34 @@ final class BedrockClientHandshake {
     private volatile int dimension;
     private final BedrockMovementInput movement = new BedrockMovementInput();
     private long tick;
+    /**
+     * Where the player was reported to be on each of the last {@link #REPORTED_HISTORY} ticks,
+     * indexed by tick modulo that, so a correction can be measured against the tick it names
+     * rather than against wherever the player has walked to since.
+     *
+     * <p>The backend answers about a tick that is already seconds old. Comparing its answer with
+     * where the player is <em>now</em> measures the disagreement plus every step taken in the
+     * meantime, which is a disagreement even when there is none.
+     */
+    private final Vector3f[] reported = new Vector3f[REPORTED_HISTORY];
+    private final long[] reportedTicks = new long[REPORTED_HISTORY];
+    /**
+     * Block actions waiting for the next input tick to carry them.
+     *
+     * <p>Breaking a block is the one thing a real client does <em>not</em> send its own packet for:
+     * it hangs the action off the {@code PlayerAuthInputPacket} it is already sending every tick and
+     * raises {@code PERFORM_BLOCK_ACTIONS} on that tick. Read off a real client on this wire:
+     * {@code input=[PERFORM_BLOCK_ACTIONS, ...] blockActions=[START_BREAK@(0, 97, 0)/1]}.
+     */
+    private final List<PlayerBlockActionData> pendingBlockActions = new ArrayList<>();
+    /**
+     * Input flags that belong to one tick rather than to a state.
+     *
+     * <p>{@code START_USING_ITEM} is the example: a real client raises it on the single tick the use
+     * begins, beside the {@code InventoryTransactionPacket} that carries the use itself.
+     */
+    private final Set<PlayerAuthInputData> pendingInputFlags =
+            EnumSet.noneOf(PlayerAuthInputData.class);
 
     BedrockClientHandshake(Predicate<BedrockPacket> toBackend, int chunkRadius, Consumer<String> logger) {
         if (chunkRadius < 1 || chunkRadius > MAX_CHUNK_RADIUS) {
@@ -234,13 +288,14 @@ final class BedrockClientHandshake {
             float yaw,
             float pitch,
             boolean onGround,
-            boolean horizontalCollision
+            boolean horizontalCollision,
+            BedrockMovementInput.Keys keys
     ) {
         if (!spawned) {
             return;
         }
-        BedrockMovementInput.Tick moved =
-                movement.next(x, y, z, yaw, onGround, horizontalCollision, System.currentTimeMillis());
+        BedrockMovementInput.Tick moved = movement.next(
+                x, y, z, yaw, onGround, horizontalCollision, keys, System.currentTimeMillis());
         PlayerAuthInputPacket input = new PlayerAuthInputPacket();
         input.setPosition(Vector3f.from((float) x, (float) y, (float) z));
         input.setRotation(Vector3f.from(pitch, yaw, yaw));
@@ -261,9 +316,75 @@ final class BedrockClientHandshake {
         input.setVehicleRotation(Vector2f.ZERO);
         input.setDelta(moved.delta());
         input.getInputData().addAll(moved.input());
+        synchronized (pendingBlockActions) {
+            if (!pendingBlockActions.isEmpty()) {
+                input.getPlayerActions().addAll(pendingBlockActions);
+                input.getInputData().add(PlayerAuthInputData.PERFORM_BLOCK_ACTIONS);
+                pendingBlockActions.clear();
+            }
+            if (!pendingInputFlags.isEmpty()) {
+                input.getInputData().addAll(pendingInputFlags);
+                pendingInputFlags.clear();
+            }
+        }
         input.setPredictedVehicle(0);
         input.setTick(++tick);
+        int slot = Math.floorMod(tick, REPORTED_HISTORY);
+        reported[slot] = input.getPosition();
+        reportedTicks[slot] = tick;
         toBackend.test(input);
+    }
+
+    /**
+     * Puts one block action on the next input tick.
+     *
+     * <p>Starting, continuing and giving up on breaking a block all arrive this way. They are queued
+     * rather than sent because there is no packet of their own to send: the tick that carries them is
+     * the next one the movement relay produces, which is at most fifty milliseconds away.
+     */
+    void queueBlockAction(PlayerActionType action, Vector3i blockPosition, int face) {
+        PlayerBlockActionData data = new PlayerBlockActionData();
+        data.setAction(action);
+        data.setBlockPosition(blockPosition);
+        data.setFace(face);
+        synchronized (pendingBlockActions) {
+            if (pendingBlockActions.size() < MAX_PENDING_BLOCK_ACTIONS) {
+                pendingBlockActions.add(data);
+            }
+        }
+    }
+
+    /** Raises one input flag on the next tick, for the things a client only ever says once. */
+    void queueInputFlag(PlayerAuthInputData flag) {
+        synchronized (pendingBlockActions) {
+            pendingInputFlags.add(flag);
+        }
+    }
+
+    /**
+     * Where the player was reported to be on one tick, or null when that tick is too old to be
+     * remembered - or never happened.
+     *
+     * <p>The position is the one that went on the wire, so it carries Bedrock's eye anchor and can
+     * be compared with a backend's answer without moving either of them.
+     */
+    Vector3f reportedPositionAt(long atTick) {
+        if (atTick <= 0 || atTick > tick || tick - atTick >= REPORTED_HISTORY) {
+            return null;
+        }
+        int slot = Math.floorMod(atTick, REPORTED_HISTORY);
+        return reportedTicks[slot] == atTick ? reported[slot] : null;
+    }
+
+    /**
+     * Tells the input relay the player is no longer where it last saw them.
+     *
+     * <p>Sent when the backend repositions the player - a teleport, or a correction of its own
+     * simulation. The next tick's delta is then measured from where they now are rather than from
+     * where they were, and it carries {@code HANDLE_TELEPORT} the way a real client's does.
+     */
+    void resettle(double x, double y, double z) {
+        movement.resettle(x, y, z);
     }
 
     /**

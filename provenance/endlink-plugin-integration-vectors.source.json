@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "endlink-plugin-integration-vectors",
   "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
-  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, and chunk decoding down to the block entities that follow a sub-chunk section.",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, the backend's own corrections and launches coming back the other way, the packets a use, a release, a drop and a slot click become, and chunk decoding down to the block entities that follow a sub-chunk section.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -59,13 +59,20 @@
       "Draw another player's body end to end: list them, spawn them from an AddPlayerPacket with the eye anchor lowered to Java's feet, move them with a delta that names one axis and prove the rest is remembered, then remove them by the unique id every movement never carried.",
       "Reconstruct a Bedrock client's own input from where a Java client says it moved: the tick's delta, the two analogue axes that movement rotates into, and the keys they mean, including a diagonal, a jump, a collision and drift too small to be a held key.",
       "Stream a whole view of columns from the fake backend at once and prove the sub-chunk requests never exceed the in-flight bound, which is what the host frontend closes a connection for exceeding.",
-      "Walk the Bedrock client half of the join through the packets a real client sends that a proxy would not think of: the blob-cache declaration before anything else, the loading-screen pair around the spawn, and the respawn handshake a backend holds the player for until it is answered."
+      "Walk the Bedrock client half of the join through the packets a real client sends that a proxy would not think of: the blob-cache declaration before anything else, the loading-screen pair around the spawn, and the respawn handshake a backend holds the player for until it is answered.",
+      "Read the key bits a Java client sends in player_input straight out of Input.STREAM_CODEC in the official 26.2 server jar, and prove the reconstructed Bedrock input carries sprint, sneak and a held jump as both a state and a transition, that a player holding nothing holds nothing however far the tick carried them, and that a backend reposition is measured from where it put them.",
+      "Drive the backend's own answers about the player back to the Java client: a launch plate's velocity as a reposition that moves them nowhere, a movement-prediction correction past the tolerance as an absolute teleport whose next input tick reports the teleport landed, a second correction behind it and one inside the tolerance as nothing at all, and a teleport the backend meant outright as always obeyed.",
+      "Join the two editions' inventories: prove the hotbar swaps ends between them, that armour and the off hand are containers of their own, that a chest's container never lands in the player's pack, and that an item with no Java counterpart leaves the slot empty rather than drawing the wrong thing; then read the whole 46-slot window, one changed slot, the held slot in both directions and the world clocks off the loopback socket.",
+      "Translate a Bedrock world clock into a Java one and prove a paused backend clock becomes a rate of zero, which is the only thing that stops a Java client running its own clock on into the night.",
+      "Assert every field of the packets an action becomes against a capture taken beside the backend rather than against a reading of the protocol: a use on nothing and on a block, a release carrying the head position where a use carries the player one, and a drop as the two-action legacy transaction a modern client still sends for the hotbar.",
+      "Assert that a stack request addresses a slot by the kind of container and the Bedrock index, so one carried container is the hotbar at one end and the inventory at the other, that the crafting slots resolve to nothing rather than to a guess, and that the cursor keeps the backend's own stack network id.",
+      "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "e94357490f4e45fad05d5c7a298b26c1e9c188a8ddbb8f7988db574beecc3bcf",
-    "size_bytes": 141488
+    "sha256": "4d714197472ae881b89a2e1f294f45c3ec6a663ddda0e78f47fd115c1712fff7",
+    "size_bytes": 182989
   },
   "review": {
     "status": "approved",

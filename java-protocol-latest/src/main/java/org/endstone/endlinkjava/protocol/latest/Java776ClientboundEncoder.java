@@ -6,6 +6,8 @@ import org.endstone.endlinkjava.transport.JavaProtocolException;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -55,6 +57,12 @@ public final class Java776ClientboundEncoder {
 
     /** A policy cap on one removal packet. */
     public static final int MAX_REMOVED_ENTITIES = 1024;
+    /** The whole vanilla clock registry is two entries; the bound is for a backend, not for us. */
+    private static final int MAX_WORLD_CLOCKS = 64;
+    /** A Java player inventory is 46 slots and the largest vanilla container is well inside this. */
+    public static final int MAX_CONTAINER_SLOTS = 256;
+    /** Java's own hard ceiling on a stack, which a backend value is clamped to rather than trusted. */
+    public static final int MAX_ITEM_COUNT = 99;
 
     private final int maxPacketBytes;
 
@@ -340,6 +348,21 @@ public final class Java776ClientboundEncoder {
                 .writeVarInt(blockStateId));
     }
 
+    /**
+     * Block Changed Ack {@code 0x04}: the answer to a sequence the client attached to an interaction.
+     *
+     * <p>A Java client predicts the result of every block interaction locally and holds that
+     * prediction until the server answers the sequence it sent with it. Nothing else unblocks it, so
+     * a translation that never answers leaves the client stuck after its very first click - which
+     * looks exactly like the click having been ignored.
+     */
+    public byte[] blockChangedAck(int sequence) throws JavaProtocolException {
+        if (sequence < 0) {
+            throw new IllegalArgumentException("sequence cannot be negative");
+        }
+        return packet(0x04, output -> output.writeVarInt(sequence));
+    }
+
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
     static long blockPosition(int x, int y, int z) {
         return ((long) (x & 0x3ffffff) << 38)
@@ -585,6 +608,154 @@ public final class Java776ClientboundEncoder {
                 output.writeVarInt(entityId);
             }
         });
+    }
+
+    /**
+     * Set Time {@code 0x71}: the world clocks, which is how a Java client is told what hour it is.
+     *
+     * <p>This is not the old {@code (gameTime, dayTime, doDaylightCycle)} packet. 26.2 replaced it
+     * with a map of named clocks, each carrying its own total ticks and the <em>rate</em> it runs
+     * at, and a client that is never sent one runs its own clock forward from zero - which is why a
+     * Java player who joined an always-day server watched night fall anyway.
+     *
+     * <p>A rate of zero is a stopped clock, which is exactly what an always-day server has, and it
+     * is the only thing that makes the Java client hold the hour it was given.
+     *
+     * <pre>
+     * long    game time
+     * varint  clock count
+     * per clock:
+     *   varint   the clock's index in minecraft:world_clock, written as it is
+     *   varlong  total ticks
+     *   float    partial tick
+     *   float    rate
+     * </pre>
+     *
+     * <p><b>The clock index is written as it is, not with one added to it</b> - the same fact as the
+     * item id in {@link #writeItem}, and the same mistake was made twice. {@code WorldClock.STREAM_CODEC}
+     * is {@code ByteBufCodecs.holderRegistry}, which writes the plain id. Adding one silently names the
+     * <em>next</em> clock in the registry: the overworld's stopped clock arrived as the End's, the
+     * overworld's own kept running, and the sky went on to night exactly as before.
+     */
+    public byte[] setTime(long gameTime, List<WorldClock> clocks) throws JavaProtocolException {
+        Objects.requireNonNull(clocks, "clocks");
+        List<WorldClock> copy = List.copyOf(clocks);
+        if (copy.size() > MAX_WORLD_CLOCKS) {
+            throw new IllegalArgumentException("clocks cannot exceed " + MAX_WORLD_CLOCKS);
+        }
+        return packet(0x71, output -> {
+            output.writeLong(gameTime);
+            output.writeVarInt(copy.size());
+            for (WorldClock clock : copy) {
+                output.writeVarInt(clock.registryIndex())
+                        .writeVarLong(clock.totalTicks())
+                        .writeFloat(clock.partialTick())
+                        .writeFloat(clock.rate());
+            }
+        });
+    }
+
+    /** One world clock in {@link #setTime(long, List)}. A rate of zero is a stopped clock. */
+    public record WorldClock(int registryIndex, long totalTicks, float partialTick, float rate) {
+        public WorldClock {
+            if (registryIndex < 0) {
+                throw new IllegalArgumentException("registryIndex cannot be negative");
+            }
+            if (totalTicks < 0) {
+                throw new IllegalArgumentException("totalTicks cannot be negative");
+            }
+            if (!Float.isFinite(partialTick) || !Float.isFinite(rate)) {
+                throw new IllegalArgumentException("a clock rate must be finite");
+            }
+        }
+    }
+
+    /**
+     * Container Set Content {@code 0x12}: every slot of one container at once.
+     *
+     * <p>Container zero is the player's own inventory and is always open, which is what makes this
+     * the packet that fills the hotbar as well as the four rows above it.
+     */
+    public byte[] containerSetContent(int containerId, int stateId, List<ItemStack> items,
+            ItemStack carried) throws JavaProtocolException {
+        Objects.requireNonNull(items, "items");
+        // Not List.copyOf: an empty slot is a null, and a window is mostly empty slots.
+        List<ItemStack> copy = Collections.unmodifiableList(new ArrayList<>(items));
+        if (containerId < 0 || stateId < 0) {
+            throw new IllegalArgumentException("a container id and state id cannot be negative");
+        }
+        if (copy.size() > MAX_CONTAINER_SLOTS) {
+            throw new IllegalArgumentException("items cannot exceed " + MAX_CONTAINER_SLOTS + " slots");
+        }
+        return packet(0x12, output -> {
+            output.writeVarInt(containerId).writeVarInt(stateId).writeVarInt(copy.size());
+            for (ItemStack item : copy) {
+                writeItem(output, item);
+            }
+            writeItem(output, carried);
+        });
+    }
+
+    /** Container Set Slot {@code 0x14}: one slot. The slot index is a short, not a varint. */
+    public byte[] containerSetSlot(int containerId, int stateId, int slot, ItemStack item)
+            throws JavaProtocolException {
+        if (containerId < 0 || stateId < 0) {
+            throw new IllegalArgumentException("a container id and state id cannot be negative");
+        }
+        if (slot < 0 || slot > MAX_CONTAINER_SLOTS) {
+            throw new IllegalArgumentException("slot is outside 0.." + MAX_CONTAINER_SLOTS);
+        }
+        return packet(0x14, output -> {
+            output.writeVarInt(containerId).writeVarInt(stateId).writeShort(slot);
+            writeItem(output, item);
+        });
+    }
+
+    /** Set Held Slot {@code 0x69}: which of the nine hotbar slots the player is holding. */
+    public byte[] setHeldSlot(int slot) throws JavaProtocolException {
+        if (slot < 0 || slot > 8) {
+            throw new IllegalArgumentException("a hotbar slot is 0..8");
+        }
+        return packet(0x69, output -> output.writeVarInt(slot));
+    }
+
+    /**
+     * One item stack, in the optional form every inventory packet uses.
+     *
+     * <p>An empty stack is a single {@code 0} and nothing else. A stack is its count, then the item
+     * as its plain registry id, then its data components: an added count and a removed count, both
+     * zero here, which is a stack with nothing changed about it.
+     *
+     * <p><b>The id is written as it is, not with one added to it.</b> {@code Item.STREAM_CODEC} is
+     * {@code ByteBufCodecs.holderRegistry}, whose name suggests the {@code id + 1} form where zero
+     * would mean an inline value - and it is not that: it delegates to {@code registry(...)}, which
+     * writes {@code IdMap.getIdOrThrow} as a plain VarInt. The {@code +1} belongs to the codecs that
+     * really can carry an inline holder. Getting it wrong costs nothing visible on the wire and is
+     * plain on screen: every item is drawn as the next one in the registry, so a bow became an
+     * arrow, a compass a recovery compass and a diamond sword a diamond shovel.
+     */
+    private static void writeItem(JavaPacketWriter output, ItemStack item)
+            throws JavaProtocolException {
+        if (item == null || item.count() <= 0) {
+            output.writeVarInt(0);
+            return;
+        }
+        output.writeVarInt(item.count())
+                .writeVarInt(item.itemId())
+                .writeVarInt(0)
+                .writeVarInt(0);
+    }
+
+    /** One Java item stack: how many, and of what. */
+    public record ItemStack(int itemId, int count) {
+        public ItemStack {
+            if (itemId < 0) {
+                throw new IllegalArgumentException("itemId cannot be negative");
+            }
+            if (count < 0 || count > MAX_ITEM_COUNT) {
+                throw new IllegalArgumentException("count is outside 0.." + MAX_ITEM_COUNT);
+            }
+        }
     }
 
     /**

@@ -197,7 +197,161 @@ public final class Java776Packets {
     public record PlayerInput(int flags) implements Serverbound {
     }
 
+    /** Which of the nine hotbar slots the player has selected. */
+    public record HeldSlot(int slot) implements Serverbound {
+        public HeldSlot {
+            if (slot < 0 || slot > 8) {
+                throw new IllegalArgumentException("a hotbar slot is 0..8");
+            }
+        }
+    }
+
     public record PlayerLoaded() implements Serverbound {
+    }
+
+    /** Which hand an action was taken with. Java numbers the main hand 0 and the off hand 1. */
+    public static final int MAIN_HAND = 0;
+    public static final int OFF_HAND = 1;
+
+    /** The arm-swing animation, which is the whole content of the packet. */
+    public record Swing(int hand) implements Serverbound {
+        public Swing {
+            requireHand(hand);
+        }
+    }
+
+    /**
+     * Using the held item on nothing - what starts a bow drawing.
+     *
+     * <p>The rotation is the client's own at the moment of the press, sent because the server
+     * simulates the use from it rather than from the last movement packet.
+     */
+    public record UseItem(int hand, int sequence, float yaw, float pitch) implements Serverbound {
+        public UseItem {
+            requireHand(hand);
+        }
+    }
+
+    /**
+     * Using the held item on a block.
+     *
+     * <p>{@code cursorX/Y/Z} are where on the block's own faces the ray landed, each in {@code 0..1}
+     * from the block's corner - the same quantity Bedrock calls the click position, so it crosses
+     * unchanged.
+     */
+    public record UseItemOn(
+            int hand,
+            int blockX,
+            int blockY,
+            int blockZ,
+            int face,
+            float cursorX,
+            float cursorY,
+            float cursorZ,
+            boolean insideBlock,
+            boolean hitsWorldBorder,
+            int sequence
+    ) implements Serverbound {
+        public UseItemOn {
+            requireHand(hand);
+            requireFace(face);
+        }
+    }
+
+    /**
+     * Everything a player does that is neither a movement nor a click on a slot.
+     *
+     * <p>The order here is the game's own, which is what its numbering means on the wire.
+     */
+    public enum PlayerActionType {
+        START_DESTROY_BLOCK,
+        ABORT_DESTROY_BLOCK,
+        STOP_DESTROY_BLOCK,
+        DROP_ALL_ITEMS,
+        DROP_ITEM,
+        RELEASE_USE_ITEM,
+        SWAP_ITEM_WITH_OFFHAND,
+        STAB
+    }
+
+    /** A player action. The block position and face are meaningless for the ones that are not about a block. */
+    public record PlayerAction(
+            PlayerActionType action,
+            int blockX,
+            int blockY,
+            int blockZ,
+            int face,
+            int sequence
+    ) implements Serverbound {
+        public PlayerAction {
+            Objects.requireNonNull(action, "action");
+            requireFace(face);
+        }
+    }
+
+    public record ContainerClose(int containerId) implements Serverbound {
+    }
+
+    /**
+     * What kind of click was made on a slot. Java's own enum, whose {@code id} is what goes on the
+     * wire and is not the ordinal - {@code PICKUP} is 0 but the numbering is declared per constant.
+     */
+    public enum ContainerClickKind {
+        PICKUP,
+        QUICK_MOVE,
+        SWAP,
+        CLONE,
+        THROW,
+        QUICK_CRAFT,
+        PICKUP_ALL
+    }
+
+    /**
+     * One item as the client believes it to be, for the server to check its own view against.
+     *
+     * <p>It is a <em>hash</em> rather than an item: the identifier and count are real, and each
+     * component is named by its registry id beside a hash of its value. Nothing here reconstructs an
+     * item from it - it is read so the packet is fully understood, and so a click can be refused
+     * rather than misread.
+     */
+    public record HashedStack(boolean present, int itemId, int count, int addedComponents, int removedComponents) {
+        public static final HashedStack EMPTY = new HashedStack(false, 0, 0, 0, 0);
+    }
+
+    /** One slot the client expects to change, and what it believes will be in it. */
+    public record ChangedSlot(int slot, HashedStack stack) {
+        public ChangedSlot {
+            Objects.requireNonNull(stack, "stack");
+        }
+    }
+
+    /** A click on a slot of an open window. */
+    public record ContainerClick(
+            int containerId,
+            int stateId,
+            int slot,
+            int button,
+            ContainerClickKind kind,
+            List<ChangedSlot> changedSlots,
+            HashedStack carried
+    ) implements Serverbound {
+        public ContainerClick {
+            Objects.requireNonNull(kind, "kind");
+            changedSlots = List.copyOf(changedSlots);
+            Objects.requireNonNull(carried, "carried");
+        }
+    }
+
+    private static void requireHand(int hand) {
+        if (hand != MAIN_HAND && hand != OFF_HAND) {
+            throw new IllegalArgumentException("a hand is 0 or 1");
+        }
+    }
+
+    private static void requireFace(int face) {
+        if (face < 0 || face > 5) {
+            throw new IllegalArgumentException("a block face is 0..5");
+        }
     }
 
     public enum EntityActionType {
