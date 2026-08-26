@@ -525,6 +525,11 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        // Every way out of a session ends here, and several of them say nothing on their own: a
+        // frontend the host closed, a stage deadline, an I/O failure noticed after the fact. A
+        // session that ends leaving only "Connection reset" on the client and nothing in the log is
+        // a session nobody can diagnose, so this is the one line that always names the reason.
+        safeLog("Java session closed in " + state.inbound() + "/" + state.outbound() + ": " + reason);
         state.close();
         JavaLoginChallenge pending = challenge.getAndSet(null);
         if (pending != null) {

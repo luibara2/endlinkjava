@@ -101,11 +101,23 @@ final class JavaPlaySession {
     /** Blocks of height in one section, on both editions. */
     private static final int SECTION_HEIGHT = 16;
     /**
-     * How many columns may be waiting on their sections at once. A view distance of
+     * How many columns may be held waiting for a request slot. A view distance of
      * {@code VIEW_DISTANCE} needs a fraction of this; the headroom is for a backend that streams
      * ahead, and the cap is what stops one that never answers from growing this without limit.
      */
     private static final int MAX_PENDING_COLUMNS = 512;
+    /**
+     * How many sub-chunk requests may be outstanding at once.
+     *
+     * <p>This is not a performance tuning knob: the host's direct frontend admits a bounded number
+     * of packets in flight towards the backend and <em>closes the connection</em> when that is
+     * exceeded. A backend streaming a whole view at once produced one request per column in a single
+     * burst, which went over that bound and took the session down a few seconds after the player
+     * joined. So the burst is spread instead - a request goes out as an earlier column completes -
+     * and the bound is far enough below the host's that ordinary movement and chat still fit beside
+     * it.
+     */
+    private static final int MAX_REQUESTS_IN_FLIGHT = 64;
     private static final long BACKEND_START_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(20);
     private static final String DIMENSION_TYPE_REGISTRY = "minecraft:dimension_type";
     private static final String BIOME_REGISTRY = "minecraft:worldgen/biome";
@@ -174,6 +186,12 @@ final class JavaPlaySession {
      * coordinate. Bounded because the entries are created by the backend, not by this session.
      */
     private final Map<Long, PendingColumn> pendingColumns = new LinkedHashMap<>();
+    /** Columns the backend has sent that are waiting for a request slot. */
+    private final Deque<ColumnRequest> deferredColumns = new ArrayDeque<>();
+
+    /** One column still to be asked for, once there is room in flight for it. */
+    private record ColumnRequest(int chunkX, int chunkZ) {
+    }
 
     private boolean teleportAcknowledged;
     private double x;
@@ -206,7 +224,7 @@ final class JavaPlaySession {
         this.maximumPlayers = maximumPlayers;
         this.namePrefix = Objects.requireNonNull(namePrefix, "namePrefix");
         this.logger = Objects.requireNonNull(logger, "logger");
-        this.handshake = new BedrockClientHandshake(frontend::sendToProxy, logger);
+        this.handshake = new BedrockClientHandshake(frontend::sendToProxy, VIEW_DISTANCE, logger);
 
         this.biomeId = facts.catalog().entryIndex(BIOME_REGISTRY, DEFAULT_BIOME).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no " + DEFAULT_BIOME + " biome"));
@@ -355,26 +373,67 @@ final class JavaPlaySession {
      * in a reply that is already being sent, while guessing that limit wrong costs terrain that
      * silently never appears.
      */
+    /**
+     * Asks the backend for one column's sections, or holds the column until there is room to.
+     *
+     * <p>A backend hands over a whole view of columns at once, and one request each would be a burst
+     * the host's frontend refuses - see {@link #MAX_REQUESTS_IN_FLIGHT}. So only so many are in
+     * flight at a time and the rest wait their turn, which costs nothing but the order they arrive
+     * in.
+     */
     private void requestSubChunks(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
         if (!frontend.isOpen()) {
             return;
         }
-        int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
-        PendingColumn pending =
-                new PendingColumn(new int[bedrockDimension.sections()][], bedrockDimension.sections());
-
+        boolean now;
         synchronized (pendingColumns) {
-            // The backend decides how many columns are in flight, so the bound is applied here.
-            // Dropping the oldest keeps the ones nearest the player, which are the ones still being
-            // delivered; a dropped column simply never renders.
-            if (pendingColumns.size() >= MAX_PENDING_COLUMNS) {
-                Iterator<Long> oldest = pendingColumns.keySet().iterator();
-                oldest.next();
-                oldest.remove();
+            if (pendingColumns.containsKey(columnKey(chunkX, chunkZ))) {
+                return;
             }
-            pendingColumns.put(columnKey(chunkX, chunkZ), pending);
+            now = pendingColumns.size() < MAX_REQUESTS_IN_FLIGHT;
+            if (now) {
+                pendingColumns.put(columnKey(chunkX, chunkZ), newPendingColumn(bedrockDimension));
+            } else {
+                // Dropping the oldest keeps the ones nearest the player, which are the ones still
+                // being delivered; a dropped column simply never renders.
+                if (deferredColumns.size() >= MAX_PENDING_COLUMNS) {
+                    deferredColumns.pollFirst();
+                }
+                deferredColumns.addLast(new ColumnRequest(chunkX, chunkZ));
+            }
         }
+        if (now) {
+            sendSubChunkRequest(chunkX, chunkZ, bedrockDimension);
+        }
+    }
 
+    /** Sends the requests that were held back, now that columns have completed. */
+    private void requestDeferredColumns(BedrockDimension bedrockDimension) {
+        while (frontend.isOpen()) {
+            ColumnRequest next;
+            synchronized (pendingColumns) {
+                if (pendingColumns.size() >= MAX_REQUESTS_IN_FLIGHT) {
+                    return;
+                }
+                next = deferredColumns.pollFirst();
+                if (next == null) {
+                    return;
+                }
+                pendingColumns.put(
+                        columnKey(next.chunkX(), next.chunkZ()),
+                        newPendingColumn(bedrockDimension));
+            }
+            sendSubChunkRequest(next.chunkX(), next.chunkZ(), bedrockDimension);
+        }
+    }
+
+    private PendingColumn newPendingColumn(BedrockDimension bedrockDimension) {
+        return new PendingColumn(
+                new int[bedrockDimension.sections()][], bedrockDimension.sections());
+    }
+
+    private void sendSubChunkRequest(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
+        int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
         SubChunkRequestPacket request = new SubChunkRequestPacket();
         request.setDimension(bedrockDimension.bedrockId());
         request.setSubChunkPosition(Vector3i.from(chunkX, 0, chunkZ));
@@ -439,6 +498,8 @@ final class JavaPlaySession {
             synchronized (pendingColumns) {
                 pendingColumns.remove(key);
             }
+            // A completed column is a free request slot, so whatever was waiting for one goes now.
+            requestDeferredColumns(bedrockDimension);
             sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections, pending.blockEntities);
         }
     }

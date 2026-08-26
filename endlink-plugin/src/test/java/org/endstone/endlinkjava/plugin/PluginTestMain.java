@@ -25,6 +25,7 @@ import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackStackPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
@@ -144,6 +145,7 @@ public final class PluginTestMain {
         test("a sub-chunk reply carries the block entities that follow its section",
                 this::bedrockBlockEntities);
         test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
+        test("a whole view of columns is not asked for in one burst", this::subChunkRequestBurst);
         test("tab list changes relay to the Java client", this::tabListRelay);
         test("a Java client's movement becomes the input a Bedrock client would send",
                 this::bedrockMovementInput);
@@ -775,6 +777,7 @@ public final class PluginTestMain {
         List<BedrockPacket> captured = new java.util.ArrayList<>();
         BedrockClientHandshake handshake = new BedrockClientHandshake(
                 packet -> captured.add(packet),
+                5,
                 message -> { }
         );
 
@@ -799,6 +802,10 @@ public final class PluginTestMain {
         equal(77L, handshake.runtimeEntityId(), "runtime entity id is recorded");
         check(handshake.blockNetworkIdsHashed(), "hashed block id mode is recorded");
         check(captured.get(2) instanceof RequestChunkRadiusPacket, "a chunk radius is requested");
+        // Every column a backend streams costs a sub-chunk request back to it, so what is asked for
+        // is what the session renders and not a block more.
+        equal(5, ((RequestChunkRadiusPacket) captured.get(2)).getRadius(),
+                "and it is the radius this session renders");
 
         // Input must not flow before the backend says the player exists.
         handshake.sendInput(1, 2, 3, 0, 0, true, false);
@@ -1903,6 +1910,49 @@ public final class PluginTestMain {
         BedrockMovementInput.Tick drift = drifting.next(0.0004, 64, 0.0004, 0F, true, false, 700L);
         equal(Vector2f.ZERO, drift.move(), "a tick that barely moved holds nothing");
         check(!drift.input().contains(PlayerAuthInputData.UP), "and presses nothing");
+    }
+
+    /**
+     * A backend that hands over a whole view at once must not produce a request per column at once.
+     *
+     * <p>The host's direct frontend admits a bounded number of packets in flight towards the backend
+     * and closes the connection when that is exceeded, which is exactly how a live session died a
+     * few seconds after the player joined.
+     */
+    private void subChunkRequestBurst() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+
+            int columns = 400;
+            for (int index = 0; index < columns; index++) {
+                LevelChunkPacket chunk = new LevelChunkPacket();
+                chunk.setChunkX(index % 20);
+                chunk.setChunkZ(index / 20);
+                chunk.setRequestSubChunks(true);
+                chunk.setData(Unpooled.buffer(0));
+                acceptor.transport.get().sendToFrontend(chunk);
+            }
+
+            // Nothing answers them, so nothing frees a slot: whatever arrives is the whole of what
+            // this will ever have in flight at once.
+            int requests = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (System.nanoTime() < deadline) {
+                BedrockPacket packet = acceptor.connection.sent.poll(200, TimeUnit.MILLISECONDS);
+                if (packet instanceof SubChunkRequestPacket) {
+                    requests++;
+                }
+            }
+            check(requests > 0, "the columns were asked for at all");
+            check(requests <= 64, "and never more than the in-flight bound at once, not " + requests);
+            check(requests < columns, "so a whole view is not one burst");
+        }
     }
 
     private static <T extends BedrockPacket> T awaitPacket(

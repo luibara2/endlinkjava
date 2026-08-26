@@ -40,11 +40,17 @@ import java.util.function.Predicate;
 final class BedrockClientHandshake {
     private static final int MAX_OBSERVED_TYPES = 64;
 
-    /** Chunk radius EndlinkJava asks the backend for. */
-    private static final int CHUNK_RADIUS = 8;
+    /**
+     * The largest chunk radius this will ever ask a backend for.
+     *
+     * <p>The radius actually asked for is the one the session renders, because every column the
+     * backend streams costs a sub-chunk request back to it, and asking for terrain that is never
+     * drawn is a burst of requests spent on nothing.
+     */
     private static final int MAX_CHUNK_RADIUS = 16;
 
     private final Predicate<BedrockPacket> toBackend;
+    private final int chunkRadius;
     private final Consumer<String> logger;
 
     private final CountDownLatch startGameArrived = new CountDownLatch(1);
@@ -64,8 +70,12 @@ final class BedrockClientHandshake {
     private final BedrockMovementInput movement = new BedrockMovementInput();
     private long tick;
 
-    BedrockClientHandshake(Predicate<BedrockPacket> toBackend, Consumer<String> logger) {
+    BedrockClientHandshake(Predicate<BedrockPacket> toBackend, int chunkRadius, Consumer<String> logger) {
+        if (chunkRadius < 1 || chunkRadius > MAX_CHUNK_RADIUS) {
+            throw new IllegalArgumentException("chunkRadius is outside 1.." + MAX_CHUNK_RADIUS);
+        }
         this.toBackend = toBackend;
+        this.chunkRadius = chunkRadius;
         this.logger = logger;
     }
 
@@ -157,7 +167,7 @@ final class BedrockClientHandshake {
             startGameArrived.countDown();
 
             RequestChunkRadiusPacket radius = new RequestChunkRadiusPacket();
-            radius.setRadius(CHUNK_RADIUS);
+            radius.setRadius(chunkRadius);
             radius.setMaxRadius(MAX_CHUNK_RADIUS);
             toBackend.test(radius);
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
