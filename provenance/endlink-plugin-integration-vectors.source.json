@@ -64,8 +64,8 @@
     "reproducible": false
   },
   "output": {
-    "sha256": "ff78a9f5dccc357abdaa19f9c934db8898774e309705a16f146eb90184f212be",
-    "size_bytes": 141412
+    "sha256": "e94357490f4e45fad05d5c7a298b26c1e9c188a8ddbb8f7988db574beecc3bcf",
+    "size_bytes": 141488
   },
   "review": {
     "status": "approved",

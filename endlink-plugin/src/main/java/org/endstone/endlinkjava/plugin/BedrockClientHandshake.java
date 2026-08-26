@@ -201,15 +201,16 @@ final class BedrockClientHandshake {
         if (packet instanceof PlayStatusPacket status
                 && status.getStatus() == PlayStatusPacket.Status.PLAYER_SPAWN) {
             if (!spawned && runtimeEntityId != 0) {
+                // This order is the order a real client uses, read off the wire: the loading screen
+                // is reported gone and only then is the player declared initialized, which is the
+                // last thing it sends before it is simply playing. The pack exchange already taught
+                // this project that a backend cares which of two things arrives first, and being
+                // told a player is ready while it still believes them to be loading is exactly that
+                // shape of mistake.
+                sendLoadingScreen(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN);
                 SetLocalPlayerAsInitializedPacket initialized = new SetLocalPlayerAsInitializedPacket();
                 initialized.setRuntimeEntityId(runtimeEntityId);
                 toBackend.test(initialized);
-                // The other edition's client tells its server when its loading screen goes away, and
-                // a server that is never told keeps the player where it put them. Everything else
-                // works meanwhile - chat arrives, chunks arrive - so a player who is still loading as
-                // far as the backend is concerned looks exactly like a player whose movement is
-                // ignored.
-                sendLoadingScreen(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN);
                 spawned = true;
                 log("Bedrock backend spawned the player; input relay is live");
             }

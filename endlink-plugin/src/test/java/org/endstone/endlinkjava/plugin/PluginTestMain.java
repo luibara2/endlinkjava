@@ -823,18 +823,19 @@ public final class PluginTestMain {
         spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
         check(handshake.handle(spawn), "player spawn is consumed");
         check(handshake.spawned(), "handshake marked the player spawned");
-        check(captured.get(5) instanceof SetLocalPlayerAsInitializedPacket,
+        check(captured.get(6) instanceof SetLocalPlayerAsInitializedPacket,
                 "the player is marked initialized, without which a backend ignores chat");
-        equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(5)).getRuntimeEntityId(),
+        equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(6)).getRuntimeEntityId(),
                 "initialization names the backend runtime entity");
         // A backend that is never told the loading screen went away keeps the player where it put
         // them, however far their own client walks.
         ServerboundLoadingScreenPacket started = (ServerboundLoadingScreenPacket) captured.get(4);
         equal(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN, started.getType(),
                 "the loading screen is reported opened once the world is named");
-        ServerboundLoadingScreenPacket ended = (ServerboundLoadingScreenPacket) captured.get(6);
+        ServerboundLoadingScreenPacket ended = (ServerboundLoadingScreenPacket) captured.get(5);
         equal(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN, ended.getType(),
-                "and the loading screen is reported gone once the player has spawned");
+                "and the loading screen is reported gone before the player is declared ready,"
+                        + " which is the order a real client uses");
 
         // Respawning is a handshake: a backend that says it is ready holds the player until the
         // client says the same, which reads from this side as a player frozen where they spawned.
