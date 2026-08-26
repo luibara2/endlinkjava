@@ -20,6 +20,7 @@ import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.NetworkChunkPublisherUpdatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
@@ -112,6 +113,12 @@ final class JavaPlaySession {
     private static final String DEFAULT_BIOME = "minecraft:plains";
     /** Bedrock anchors a player at eye height where Java uses the feet ({@code MOVE-011}). */
     private static final double BEDROCK_EYE_HEIGHT = 1.62;
+    /**
+     * How far the backend's own idea of the player may be from the client's before it is
+     * worth saying so. The publisher centre is a block position and the backend lags the
+     * client by a tick or two, so anything inside a chunk is ordinary.
+     */
+    private static final double BACKEND_POSITION_TOLERANCE = 16.0;
 
     /** The Java socket operations this session borrows from its owning connection. */
     interface Channel {
@@ -175,6 +182,7 @@ final class JavaPlaySession {
     private float yaw;
     private float pitch;
     private boolean onGround;
+    private boolean horizontalCollision;
 
     private long keepAliveId;
     private long keepAliveSentAt;
@@ -701,13 +709,17 @@ final class JavaPlaySession {
             keepAliveOutstanding = false;
             keepAliveSentAt = System.nanoTime();
         } else if (packet instanceof PositionRotation move) {
-            updatePosition(move.x(), move.y(), move.z(), move.yaw(), move.pitch(), move.onGround());
+            updatePosition(move.x(), move.y(), move.z(), move.yaw(), move.pitch(),
+                    move.onGround(), move.horizontalCollision());
         } else if (packet instanceof Position move) {
-            updatePosition(move.x(), move.y(), move.z(), yaw, pitch, move.onGround());
+            updatePosition(move.x(), move.y(), move.z(), yaw, pitch,
+                    move.onGround(), move.horizontalCollision());
         } else if (packet instanceof Rotation move) {
-            updatePosition(x, y, z, move.yaw(), move.pitch(), move.onGround());
+            updatePosition(x, y, z, move.yaw(), move.pitch(),
+                    move.onGround(), move.horizontalCollision());
         } else if (packet instanceof MovementStatus status) {
             onGround = status.onGround();
+            horizontalCollision = status.horizontalCollision();
         } else if (packet instanceof ChatMessage chat) {
             sendChatToBackend(chat.message());
         } else if (packet instanceof UnsignedCommand command) {
@@ -751,7 +763,7 @@ final class JavaPlaySession {
     }
 
     private void updatePosition(double newX, double newY, double newZ, float newYaw, float newPitch,
-            boolean ground) {
+            boolean ground, boolean collided) {
         if (!teleportAcknowledged) {
             // Movement before the spawn teleport is confirmed is stale (PLAY-030).
             return;
@@ -762,21 +774,27 @@ final class JavaPlaySession {
         yaw = newYaw;
         pitch = newPitch;
         onGround = ground;
+        horizontalCollision = collided;
 
         sendMovementToBackend();
     }
 
     /**
-     * Reports the player's position to the backend as one authoritative input tick. Modern Bedrock
-     * servers accept movement only through this packet, and its absence also reads as an unresponsive
-     * client, so it is sent on every Java client tick rather than only when the position changes.
+     * Reports the player to the backend as one authoritative input tick. Modern Bedrock servers accept
+     * movement only through this packet, and its absence also reads as an unresponsive client, so it
+     * is sent on every Java client tick rather than only when the position changes.
+     *
+     * <p>Sent from every movement packet and from {@code tick_end}, because neither arrives reliably
+     * once a tick on its own: a client standing perfectly still sends no movement packet at all, and
+     * one that is moving sends both. The cadence therefore varies, which is why the movement it
+     * carries is divided by the time that actually passed rather than assumed to be one tick's worth.
      */
     private void sendMovementToBackend() {
         if (!frontend.isOpen()) {
             return;
         }
         // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
-        handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch);
+        handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround, horizontalCollision);
     }
 
     private void sendChatToBackend(String message) {
@@ -821,6 +839,11 @@ final class JavaPlaySession {
         }
         if (packet instanceof MovePlayerPacket move) {
             if (move.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+                // Which of these is which matters: a backend that keeps repositioning the player is
+                // one that disagrees with where they say they are, and a NORMAL one is dropped on
+                // the floor below. Said once, because it is otherwise thousands of identical lines.
+                logOnce("backend reposition " + move.getMode(),
+                        "was repositioned by the backend, mode=" + move.getMode());
                 onBackendTeleport(move);
             } else {
                 onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
@@ -843,6 +866,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof RemoveEntityPacket remove) {
             onRemoveEntity(remove);
+            return;
+        }
+        if (packet instanceof NetworkChunkPublisherUpdatePacket publisher) {
+            checkBackendAgreesWhereThePlayerIs(publisher);
             return;
         }
         if (packet instanceof PlayerListPacket list) {
@@ -882,6 +909,31 @@ final class JavaPlaySession {
                 || text.getType() == TextPacket.Type.TRANSLATION
                 || text.getType() == TextPacket.Type.POPUP
                 || text.getType() == TextPacket.Type.JUKEBOX_POPUP;
+    }
+
+    /**
+     * Says so, once, if the backend has the player somewhere else entirely.
+     *
+     * <p>The backend centres the chunks it publishes on where <em>it</em> thinks the player is,
+     * so this packet is the only thing on the wire that carries the backend's own answer. Under
+     * server-with-rewind that answer comes out of the backend's simulation of the input it is
+     * sent, which is what makes a large disagreement the symptom of input the backend cannot act
+     * on rather than of a lost packet. It is worth one line, because the alternative is finding
+     * out by standing beside the player on the other edition and squinting.
+     */
+    private void checkBackendAgreesWhereThePlayerIs(NetworkChunkPublisherUpdatePacket publisher) {
+        Vector3i centre = publisher.getPosition();
+        if (centre == null || !teleportAcknowledged) {
+            return;
+        }
+        double apart = Math.hypot(centre.getX() - x, centre.getZ() - z);
+        if (apart <= BACKEND_POSITION_TOLERANCE) {
+            return;
+        }
+        logOnce("backend disagrees", String.format(
+                "and the backend disagree about where the player is: backend (%d, %d), client"
+                        + " (%.1f, %.1f), %.0f blocks apart",
+                centre.getX(), centre.getZ(), x, z, apart));
     }
 
     /**

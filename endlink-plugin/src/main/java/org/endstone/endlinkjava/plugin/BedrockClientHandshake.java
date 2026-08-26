@@ -61,6 +61,7 @@ final class BedrockClientHandshake {
     private volatile Vector3f spawnPosition = Vector3f.ZERO;
     private volatile Vector2f spawnRotation = Vector2f.ZERO;
     private volatile int dimension;
+    private final BedrockMovementInput movement = new BedrockMovementInput();
     private long tick;
 
     BedrockClientHandshake(Predicate<BedrockPacket> toBackend, Consumer<String> logger) {
@@ -182,24 +183,39 @@ final class BedrockClientHandshake {
     /**
      * Sends one movement tick. Under server-authoritative movement this is the only movement input a
      * backend accepts, and it also serves as the liveness signal that keeps the session open.
+     *
+     * <p>The backend does not read the position and put the player there: it simulates them from the
+     * input and rewinds that against the reported tick. So the input is reconstructed from where the
+     * Java client says it has moved to - see {@link BedrockMovementInput}.
      */
-    void sendInput(double x, double y, double z, float yaw, float pitch) {
+    void sendInput(
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            boolean onGround,
+            boolean horizontalCollision
+    ) {
         if (!spawned) {
             return;
         }
+        BedrockMovementInput.Tick moved =
+                movement.next(x, y, z, yaw, onGround, horizontalCollision, System.currentTimeMillis());
         PlayerAuthInputPacket input = new PlayerAuthInputPacket();
         input.setPosition(Vector3f.from((float) x, (float) y, (float) z));
         input.setRotation(Vector3f.from(pitch, yaw, yaw));
-        input.setMotion(Vector2f.ZERO);
+        input.setMotion(moved.move());
         input.setInputMode(InputMode.MOUSE);
         input.setPlayMode(ClientPlayMode.NORMAL);
         input.setInputInteractionModel(InputInteractionModel.CROSSHAIR);
         input.setInteractRotation(Vector2f.ZERO);
-        input.setAnalogMoveVector(Vector2f.ZERO);
-        input.setRawMoveVector(Vector2f.ZERO);
+        input.setAnalogMoveVector(moved.move());
+        input.setRawMoveVector(moved.move());
         input.setCameraOrientation(Vector3f.ZERO);
         input.setVehicleRotation(Vector2f.ZERO);
-        input.setDelta(Vector3f.ZERO);
+        input.setDelta(moved.delta());
+        input.getInputData().addAll(moved.input());
         input.setPredictedVehicle(0);
         input.setTick(++tick);
         toBackend.test(input);

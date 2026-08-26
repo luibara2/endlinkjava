@@ -188,6 +188,10 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         } catch (IOException exception) {
             if (!closed.get()) {
                 closeReason = "Java connection I/O failure";
+                // The socket is closed without a disconnect packet from here, so the client sees a
+                // reset and nothing else. Saying which failure it was is the only way to tell a
+                // client that walked away from one this end broke.
+                safeLog("Closed one Java connection after an I/O failure: " + concise(exception));
             }
         } catch (RuntimeException exception) {
             closeReason = "Internal EndlinkJava session failure";

@@ -20,6 +20,9 @@ import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
+import org.cloudburstmc.math.vector.Vector2f;
+import org.cloudburstmc.math.vector.Vector3f;
+import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
@@ -142,6 +145,8 @@ public final class PluginTestMain {
                 this::bedrockBlockEntities);
         test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
         test("tab list changes relay to the Java client", this::tabListRelay);
+        test("a Java client's movement becomes the input a Bedrock client would send",
+                this::bedrockMovementInput);
         test("the entity tracker names, moves and forgets an entity", this::bedrockEntityTracker);
         test("another player's body is drawn, moved and removed", this::playerBodyRelay);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
@@ -796,7 +801,7 @@ public final class PluginTestMain {
         check(captured.get(2) instanceof RequestChunkRadiusPacket, "a chunk radius is requested");
 
         // Input must not flow before the backend says the player exists.
-        handshake.sendInput(1, 2, 3, 0, 0);
+        handshake.sendInput(1, 2, 3, 0, 0, true, false);
         equal(3, captured.size(), "no input is sent before the spawn confirmation");
 
         PlayStatusPacket spawn = new PlayStatusPacket();
@@ -808,12 +813,21 @@ public final class PluginTestMain {
         equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(3)).getRuntimeEntityId(),
                 "initialization names the backend runtime entity");
 
-        handshake.sendInput(10.5, 64, -3.25, 90, 10);
+        handshake.sendInput(10.5, 64, -3.25, 90, 10, true, false);
         PlayerAuthInputPacket input = (PlayerAuthInputPacket) captured.get(4);
         equal(10.5F, input.getPosition().getX(), "input carries the position");
         equal(1L, input.getTick(), "input ticks start at one");
-        handshake.sendInput(10.5, 64, -3.25, 90, 10);
-        equal(2L, ((PlayerAuthInputPacket) captured.get(5)).getTick(), "input ticks advance");
+        check(input.getInputData().contains(PlayerAuthInputData.BLOCK_BREAKING_DELAY_ENABLED),
+                "and the flags a real client sets on every tick");
+
+        // Half a block further along Z, which facing west (yaw 90) is a step to the player's left.
+        handshake.sendInput(10.5, 64, -2.75, 90, 10, true, false);
+        PlayerAuthInputPacket moved = (PlayerAuthInputPacket) captured.get(5);
+        equal(2L, moved.getTick(), "input ticks advance");
+        check(Math.abs(moved.getDelta().getZ() - 0.5F) < 1e-4F,
+                "the input carries the tick's own movement, which is what the backend simulates from");
+        check(moved.getInputData().contains(PlayerAuthInputData.LEFT), "and the key that produced it");
+        check(moved.getAnalogMoveVector().getX() > 0.9F, "with the analogue axis to match");
 
         BedrockCodec codec = CanonicalProtocol.V1_26_40.codec();
         BedrockCodecHelper helper = codec.createHelper();
@@ -1537,6 +1551,9 @@ public final class PluginTestMain {
 
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(10.5, 64, -3.25, 90, 10, true), FRAME_BYTES);
+            // A vanilla client ends every tick with tick_end, and that is what sends the input: one
+            // per tick, so the movement the backend simulates from is one tick's worth.
+            client.send(tickEnd(), FRAME_BYTES);
             PlayerAuthInputPacket move = awaitPacket(
                     acceptor, PlayerAuthInputPacket.class, "player movement");
             equal(10.5F, move.getPosition().getX(), "movement X reaches the backend");
@@ -1798,6 +1815,96 @@ public final class PluginTestMain {
         equal(BedrockEntityTracker.MAX_ENTITIES, tracker.size(), "the tracker is bounded");
     }
 
+    private void bedrockMovementInput() throws Exception {
+        BedrockMovementInput movement = new BedrockMovementInput();
+
+        // The first tick has nothing to measure against, so it is a standing tick by construction.
+        BedrockMovementInput.Tick first = movement.next(0, 64, 0, 0F, true, false, 50L);
+        check(first.delta().getX() == 0F && first.delta().getZ() == 0F,
+                "the first tick moved nothing horizontally");
+        check(first.delta().getY() < 0F,
+                "and reports the fall a real client reports while standing on the ground");
+        check(first.input().contains(PlayerAuthInputData.BLOCK_BREAKING_DELAY_ENABLED),
+                "a real client sets the block breaking delay on every tick, so this does too");
+        check(first.input().contains(PlayerAuthInputData.VERTICAL_COLLISION),
+                "standing on the ground is a vertical collision");
+        check(!first.input().contains(PlayerAuthInputData.UP), "and nothing is being held");
+
+        // Facing south (yaw 0), walking forward is +Z at about a walk's pace.
+        BedrockMovementInput.Tick forward = movement.next(0, 64, 0.13, 0F, true, false, 100L);
+        check(Math.abs(forward.delta().getZ() - 0.13F) < 1e-4F, "the delta is the tick's movement");
+        check(forward.input().contains(PlayerAuthInputData.UP), "walking forward holds UP");
+        check(!forward.input().contains(PlayerAuthInputData.DOWN)
+                        && !forward.input().contains(PlayerAuthInputData.LEFT)
+                        && !forward.input().contains(PlayerAuthInputData.RIGHT),
+                "and nothing else");
+        check(Math.abs(forward.move().getY() - 1F) < 1e-4F, "the move vector is a full axis forward");
+        check(Math.abs(forward.move().getX()) < 1e-4F, "and nothing sideways");
+
+        // Facing west (yaw 90), the same forward walk is -X in the world.
+        BedrockMovementInput movingWest = new BedrockMovementInput();
+        movingWest.next(0, 64, 0, 90F, true, false, 150L);
+        BedrockMovementInput.Tick west = movingWest.next(-0.13, 64, 0, 90F, true, false, 200L);
+        check(west.input().contains(PlayerAuthInputData.UP),
+                "forward is forward whichever way the player faces");
+        check(Math.abs(west.move().getY() - 1F) < 1e-4F, "and the move vector says so");
+
+        // Strafing: positive strafe is to the player's left, which facing south is +X.
+        BedrockMovementInput strafing = new BedrockMovementInput();
+        strafing.next(0, 64, 0, 0F, true, false, 250L);
+        BedrockMovementInput.Tick left = strafing.next(0.13, 64, 0, 0F, true, false, 300L);
+        check(left.input().contains(PlayerAuthInputData.LEFT), "moving to the player's left holds LEFT");
+        check(!left.input().contains(PlayerAuthInputData.UP), "and not forward");
+
+        // A diagonal is named twice: by each axis, and in its own right.
+        BedrockMovementInput diagonal = new BedrockMovementInput();
+        diagonal.next(0, 64, 0, 0F, true, false, 350L);
+        BedrockMovementInput.Tick both = diagonal.next(0.09, 64, 0.09, 0F, true, false, 400L);
+        check(both.input().contains(PlayerAuthInputData.UP)
+                        && both.input().contains(PlayerAuthInputData.LEFT)
+                        && both.input().contains(PlayerAuthInputData.UP_LEFT),
+                "a forward-left diagonal");
+
+        // Leaving the ground upwards is a jump, and only on the tick it starts.
+        BedrockMovementInput jumping = new BedrockMovementInput();
+        jumping.next(0, 64, 0, 0F, true, false, 450L);
+        BedrockMovementInput.Tick leaving = jumping.next(0, 64.42, 0, 0F, false, false, 500L);
+        check(leaving.input().contains(PlayerAuthInputData.START_JUMPING)
+                        && leaving.input().contains(PlayerAuthInputData.JUMPING),
+                "the tick that leaves the ground upwards is a jump");
+        check(!leaving.input().contains(PlayerAuthInputData.VERTICAL_COLLISION),
+                "and it is no longer standing on anything");
+        BedrockMovementInput.Tick rising = jumping.next(0, 64.75, 0, 0F, false, false, 550L);
+        check(!rising.input().contains(PlayerAuthInputData.START_JUMPING),
+                "the ticks after it are not");
+
+        // A collision the client reports is passed on, because the backend simulates against it.
+        BedrockMovementInput colliding = new BedrockMovementInput();
+        check(colliding.next(0, 64, 0, 0F, true, true, 600L).input()
+                        .contains(PlayerAuthInputData.HORIZONTAL_COLLISION),
+                "a horizontal collision reaches the backend");
+
+        // Nothing a Java client sends arrives exactly once a tick, so the movement between two calls
+        // is divided by the time that actually passed rather than assumed to be one tick's worth.
+        BedrockMovementInput paced = new BedrockMovementInput();
+        paced.next(0, 64, 0, 0F, true, false, 1_000L);
+        BedrockMovementInput.Tick fourTicks = paced.next(0, 64, 0.52, 0F, true, false, 1_200L);
+        check(Math.abs(fourTicks.delta().getZ() - 0.13F) < 1e-4F,
+                "four ticks of walking in one call is still one tick of delta");
+        check(fourTicks.input().contains(PlayerAuthInputData.UP), "and it is still walking forward");
+        BedrockMovementInput.Tick sameMillisecond =
+                paced.next(0, 64, 0.65, 0F, true, false, 1_200L);
+        check(Math.abs(sameMillisecond.delta().getZ() - 0.13F) < 1e-4F,
+                "and two calls in the same millisecond are one tick apart, not none");
+
+        // Drift far below a walk is not a held key.
+        BedrockMovementInput drifting = new BedrockMovementInput();
+        drifting.next(0, 64, 0, 0F, true, false, 650L);
+        BedrockMovementInput.Tick drift = drifting.next(0.0004, 64, 0.0004, 0F, true, false, 700L);
+        equal(Vector2f.ZERO, drift.move(), "a tick that barely moved holds nothing");
+        check(!drift.input().contains(PlayerAuthInputData.UP), "and presses nothing");
+    }
+
     private static <T extends BedrockPacket> T awaitPacket(
             RecordingAcceptor acceptor,
             Class<T> type,
@@ -1811,6 +1918,12 @@ public final class PluginTestMain {
             }
         }
         throw new AssertionError("timed out waiting for " + detail);
+    }
+
+    private static byte[] tickEnd() throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(8);
+        packet.writeVarInt(0x0d);
+        return packet.toByteArray();
     }
 
     private static byte[] teleportConfirm(int teleportId) throws Exception {
