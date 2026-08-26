@@ -123,6 +123,7 @@ final class BedrockClientHandshake {
      *
      * @return true when the packet was part of the handshake and needs no further translation
      */
+    @SuppressWarnings("deprecation")   // the movement mode, which is what this has to know
     boolean handle(BedrockPacket packet) {
         if (observed.size() < MAX_OBSERVED_TYPES) {
             observed.add(packet.getClass().getSimpleName());
@@ -159,7 +160,9 @@ final class BedrockClientHandshake {
             radius.setMaxRadius(MAX_CHUNK_RADIUS);
             toBackend.test(radius);
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
-                    + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed);
+                    + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed
+                    + " movement=" + start.getAuthoritativeMovementMode()
+                    + " movementRewindSize=" + start.getRewindHistorySize());
             return false;
         }
         if (packet instanceof PlayStatusPacket status

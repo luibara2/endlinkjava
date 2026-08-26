@@ -61,6 +61,7 @@ public final class Protocol776TestMain {
         test("chunk block entity entries", this::chunkBlockEntities);
         test("generated light table", this::lightTable);
         test("generated joining table", this::joiningTable);
+        test("block update position packing", this::blockUpdateVector);
         test("packed palette values pack low bits first", this::packedValues);
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
@@ -759,6 +760,22 @@ public final class Protocol776TestMain {
         equal(15, light.dampening(-1), "an unknown state is opaque");
         equal(15, light.dampening(light.size()), "and so is one past the end");
         equal(0, light.emission(-1), "an unknown state gives off nothing");
+    }
+
+    /**
+     * One block, after its column has been sent. It carries its position as a single packed long,
+     * and a sign error there puts the block somewhere else in the world rather than failing.
+     */
+    private void blockUpdateVector() throws Exception {
+        byte[] packet = encoder.blockUpdate(-31, -47, 4097, 12345);
+        JavaPacketReader input = new JavaPacketReader(packet);
+        equal(0x08, input.readVarInt(), "block update packet id");
+        long packed = input.readLong();
+        equal(-31, (int) (packed >> 38), "x survives the packing");
+        equal(-47, (int) (packed << 52 >> 52), "and so does a negative y");
+        equal(4097, (int) (packed << 26 >> 38), "and so does z");
+        equal(12345, input.readVarInt(), "the state comes after it");
+        equal(0, input.remaining(), "and nothing else does");
     }
 
     /**

@@ -307,6 +307,31 @@ public final class Java776ClientboundEncoder {
     }
 
     /**
+     * Block Update {@code 0x08}.
+     *
+     * <p>One block, after the column holding it has already been sent. What needs it is the seam
+     * between two columns: a stair corner and a fence arm are decided from the blocks around them,
+     * and the column on the other side of a chunk boundary is not there yet when the first of the
+     * pair is sent. When it arrives, the blocks along that seam are settled and only they are sent
+     * again.
+     */
+    public byte[] blockUpdate(int x, int y, int z, int blockStateId) throws JavaProtocolException {
+        if (blockStateId < 0) {
+            throw new IllegalArgumentException("blockStateId cannot be negative");
+        }
+        return packet(0x08, output -> output
+                .writeLong(blockPosition(x, y, z))
+                .writeVarInt(blockStateId));
+    }
+
+    /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
+    static long blockPosition(int x, int y, int z) {
+        return ((long) (x & 0x3ffffff) << 38)
+                | ((long) (z & 0x3ffffff) << 12)
+                | (y & 0xfff);
+    }
+
+    /**
      * System Chat {@code 0x79} ({@code CHAT-008}, {@code CHAT-016}). The MVP routes every message
      * through this packet so it never has to manufacture a signed player-chat chain.
      */

@@ -129,6 +129,7 @@ public final class PluginTestMain {
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         test("stair corners are resolved from neighbours", this::stairCorners);
         test("fences, walls and panes reach their neighbours", this::blockJoints);
+        test("a chunk seam is settled once its other side arrives", this::chunkSeams);
         test("the liquid layer waterlogs the block layer", this::bedrockLiquidLayer);
         test("no block arrives already holding water", this::bedrockNothingArrivesWet);
         test("a sub-chunk reply carries the block entities that follow its section",
@@ -1024,7 +1025,7 @@ public final class PluginTestMain {
         // North is -Z, so the block a north-facing stair looks at is one step lower in Z.
         put(sections, 8, 0, 8, north);
         put(sections, 8, 0, 7, west);
-        StairShapes.resolve(sections, states);
+        StairShapes.resolve(new ColumnNeighbourhood(sections), states);
 
         int resolved = at(sections, 8, 0, 8);
         check(resolved != north, "the stair is no longer straight");
@@ -1038,7 +1039,7 @@ public final class PluginTestMain {
         java.util.Arrays.fill(lonely[0], air);
         put(lonely, 8, 0, 8, north);
         put(lonely, 0, 0, 0, north);
-        StairShapes.resolve(lonely, states);
+        StairShapes.resolve(new ColumnNeighbourhood(lonely), states);
         equal(north, at(lonely, 8, 0, 8), "an isolated stair stays straight");
         equal(north, at(lonely, 0, 0, 0), "a stair at the edge of the column stays straight");
     }
@@ -1100,7 +1101,7 @@ public final class PluginTestMain {
         put(sections, 8, 0, 8, bareFence);
         put(sections, 9, 0, 8, bareFence);
         put(sections, 0, 0, 0, bareFence);
-        BlockJoints.resolve(sections, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(sections), joints);
 
         int middle = at(sections, 8, 0, 8);
         check(middle != bareFence, "a fence between two fences is no longer bare");
@@ -1123,7 +1124,7 @@ public final class PluginTestMain {
         put(walls, 8, 0, 7, bareWall);
         put(walls, 8, 0, 9, bareWall);
         put(walls, 8, 1, 8, stone);
-        BlockJoints.resolve(walls, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(walls), joints);
 
         int tall = org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_TALL;
         equal(joints.withPost(joints.withArms(bareWall, tall, tall, 0, 0), false),
@@ -1136,7 +1137,7 @@ public final class PluginTestMain {
         put(open, 8, 0, 8, bareWall);
         put(open, 8, 0, 7, bareWall);
         put(open, 8, 0, 9, bareWall);
-        BlockJoints.resolve(open, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(open), joints);
         int low = org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW;
         equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), false),
                 at(open, 8, 0, 8), "a wall with a straight run through it has no post");
@@ -1167,7 +1168,7 @@ public final class PluginTestMain {
         put(raised, 8, 0, 7, bareWall);
         put(raised, 8, 0, 9, bareWall);
         put(raised, 8, 1, 8, raiser);
-        BlockJoints.resolve(raised, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(raised), joints);
         equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), true),
                 at(raised, 8, 0, 8), "a straight run under a raiser has a post after all");
 
@@ -1179,7 +1180,7 @@ public final class PluginTestMain {
         put(stacked, 8, 0, 7, bareWall);
         put(stacked, 8, 0, 9, bareWall);
         put(stacked, 8, 1, 8, bareWall);
-        BlockJoints.resolve(stacked, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(stacked), joints);
         check(joints.isRaisedWallPost(at(stacked, 8, 1, 8)), "the wall on top is a post of its own");
         equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), true),
                 at(stacked, 8, 0, 8), "and the wall under it carries that post down");
@@ -1189,8 +1190,92 @@ public final class PluginTestMain {
         int[][] plain = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
         java.util.Arrays.fill(plain[0], stone);
         int[] before = plain[0].clone();
-        BlockJoints.resolve(plain, joints);
+        BlockJoints.resolve(new ColumnNeighbourhood(plain), joints);
         check(java.util.Arrays.equals(before, plain[0]), "a column of stone is left alone");
+    }
+
+    /**
+     * A stair corner and a fence arm are decided from the blocks around them, and at a chunk
+     * boundary one of those blocks lives in the next column. The column that arrives second can see
+     * the first; the first was already sent with a seam of blocks reaching out to nothing, and those
+     * blocks - only those - are worked out again and sent as single block updates.
+     */
+    private void chunkSeams() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Connections joints =
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.load();
+        Java776Facts loaded = Java776Facts.load();
+        Java776BlockStates states = loaded.blockStates();
+        int air = loaded.requireBlockStateId("minecraft:air");
+
+        int fence = -1;
+        for (int candidate = 0; candidate < joints.size() && fence < 0; candidate++) {
+            if (joints.joins(candidate) && !joints.hasPost(candidate)) {
+                fence = candidate;
+            }
+        }
+        check(fence >= 0, "the table carries a fence");
+        int bare = joints.withArms(fence, 0, 0, 0, 0);
+        int low = org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW;
+
+        // Two columns side by side in x, each with a fence hard against the shared edge.
+        int[][] west = {new int[Java776Chunk.SECTION_BLOCKS]};
+        int[][] east = {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(west[0], air);
+        java.util.Arrays.fill(east[0], air);
+        put(west, 15, 0, 8, bare);
+        put(east, 0, 0, 8, bare);
+
+        // The western column arrives first, with nothing beyond its edge to reach.
+        BlockJoints.resolve(new ColumnNeighbourhood(west), joints);
+        equal(bare, at(west, 15, 0, 8), "a fence at the edge reaches nothing across it yet");
+
+        // The eastern one arrives second and can see the first, so it is right when it is sent.
+        BlockJoints.resolve(
+                new ColumnNeighbourhood(east, null, null, west, null), joints);
+        equal(joints.withArms(bare, 0, 0, low, 0), at(east, 0, 0, 8),
+                "the column that arrives second reaches back across the seam");
+
+        // Settling the first column's own edge now moves exactly one block, and says which.
+        java.util.List<String> moved = new java.util.ArrayList<>();
+        BlockJoints.resolveEdge(
+                new ColumnNeighbourhood(west, null, null, null, east),
+                joints,
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.SIDE_EAST,
+                (x, y, z, stateId) -> moved.add(x + "," + y + "," + z + "=" + stateId));
+        equal(joints.withArms(bare, 0, 0, 0, low), at(west, 15, 0, 8),
+                "and the first column reaches back once the seam is settled");
+        equal(1, moved.size(), "one block moved");
+        equal("15,0,8=" + at(west, 15, 0, 8), moved.get(0), "and it said which one");
+
+        // Settling it a second time moves nothing: the rule is a fixpoint over its own output,
+        // which is what lets a seam be settled without keeping the states the column arrived with.
+        moved.clear();
+        BlockJoints.resolveEdge(
+                new ColumnNeighbourhood(west, null, null, null, east),
+                joints,
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.SIDE_EAST,
+                (x, y, z, stateId) -> moved.add("moved"));
+        equal(0, moved.size(), "settling an already-settled seam moves nothing");
+
+        // The same for a stair corner, which is the fault that showed this was still open: a
+        // north-facing stair whose westward neighbour lives in the next column over.
+        int north = straightStair(states, Java776BlockStates.FACING_NORTH);
+        int westward = straightStair(states, Java776BlockStates.FACING_WEST);
+        int[][] left = {new int[Java776Chunk.SECTION_BLOCKS]};
+        int[][] right = {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(left[0], air);
+        java.util.Arrays.fill(right[0], air);
+        // North is -Z, so the stair a north-facing stair looks at is the one lower in z; put that
+        // one in the column to the north.
+        put(right, 8, 0, 0, north);
+        put(left, 8, 0, 15, westward);
+        BlockJoints.resolve(new ColumnNeighbourhood(right), joints);
+        StairShapes.resolve(new ColumnNeighbourhood(right), states);
+        equal(north, at(right, 8, 0, 0), "a stair at the edge stays straight with nothing beyond it");
+        StairShapes.resolve(new ColumnNeighbourhood(right, left, null, null, null), states);
+        check(at(right, 8, 0, 0) != north, "and turns a corner once the next column arrives");
+        equal(north, states.withStairShape(at(right, 8, 0, 0), Java776BlockStates.SHAPE_STRAIGHT),
+                "with nothing but its shape changed");
     }
 
     /**

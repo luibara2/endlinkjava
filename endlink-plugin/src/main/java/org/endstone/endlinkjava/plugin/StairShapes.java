@@ -18,24 +18,25 @@ import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
  *
  * <p>The rule is Java's own. A stair turns outward when the stair it faces runs across it and
  * nothing continues its own run on the far side, and inward when the stair behind it runs across it
- * under the same condition. Which side that neighbour is on decides left from right.
+ * under the same condition. Which side that neighbour is on decides left from right. It is checked
+ * against the game's own {@code getStairsShape} over every arrangement of stairs a neighbourhood can
+ * hold, which is the only reason it can be trusted at all.
  *
- * <p>A stair at the edge of a column has neighbours in the next column, which is not available here,
- * so it stays straight. That is what it looked like everywhere before, now confined to one block at
- * a chunk boundary.
+ * <p>A stair at the edge of a column has neighbours in the next column, so it is resolved against
+ * {@link ColumnNeighbourhood} rather than against the column alone. A neighbour the backend has not
+ * delivered yet still reads as nothing; the column is settled again once it has.
+ *
+ * <p>Re-running this over a column it has already resolved changes nothing, because a stair's shape
+ * is not one of the things the rule reads. That is what lets a seam be settled later without
+ * keeping the states the column arrived with.
  */
 final class StairShapes {
     private StairShapes() {
     }
 
-    /**
-     * Replaces every stair in {@code sections} with the shape its neighbours imply.
-     *
-     * @param sections one section per entry, bottom first, holding Java state ids in Java index
-     *                 order; a null entry is a section of air
-     */
-    static void resolve(int[][] sections, Java776BlockStates states) {
-        int height = sections.length * 16;
+    /** Replaces every stair in {@code column} with the shape its neighbours imply. */
+    static void resolve(ColumnNeighbourhood column, Java776BlockStates states) {
+        int[][] sections = column.sections();
         for (int index = 0; index < sections.length; index++) {
             int[] section = sections[index];
             if (section == null) {
@@ -49,42 +50,78 @@ final class StairShapes {
                 int x = offset & 15;
                 int z = (offset >> 4) & 15;
                 int y = index * 16 + (offset >> 8);
-                int shape = shapeOf(sections, states, stateId, x, y, z, height);
-                if (shape != Java776BlockStates.SHAPE_STRAIGHT) {
-                    section[offset] = states.withStairShape(stateId, shape);
+                section[offset] = states.withStairShape(stateId, shapeOf(column, states, stateId, x, y, z));
+            }
+        }
+    }
+
+    /**
+     * Settles the stairs along one edge of {@code column}, and reports which ones moved.
+     *
+     * @param face     which edge, as one of {@link Java776BlockStates}'s facings
+     * @param moved    called with the column-relative position and new state of each stair that changed
+     */
+    static void resolveEdge(
+            ColumnNeighbourhood column,
+            Java776BlockStates states,
+            int face,
+            BlockSink moved
+    ) {
+        int[][] sections = column.sections();
+        for (int along = 0; along < ColumnNeighbourhood.WIDTH; along++) {
+            int x = face == Java776BlockStates.FACING_WEST ? 0
+                    : face == Java776BlockStates.FACING_EAST ? ColumnNeighbourhood.WIDTH - 1
+                    : along;
+            int z = face == Java776BlockStates.FACING_NORTH ? 0
+                    : face == Java776BlockStates.FACING_SOUTH ? ColumnNeighbourhood.WIDTH - 1
+                    : along;
+            for (int y = 0; y < column.height(); y++) {
+                int[] section = sections[y >> 4];
+                if (section == null) {
+                    continue;
+                }
+                int offset = ColumnNeighbourhood.index(x, y, z);
+                int stateId = section[offset];
+                if (!states.isStairs(stateId)) {
+                    continue;
+                }
+                int settled = states.withStairShape(
+                        stateId, shapeOf(column, states, stateId, x, y, z));
+                if (settled != stateId) {
+                    section[offset] = settled;
+                    moved.accept(x, y, z, settled);
                 }
             }
         }
     }
 
     private static int shapeOf(
-            int[][] sections,
+            ColumnNeighbourhood column,
             Java776BlockStates states,
             int stateId,
             int x,
             int y,
-            int z,
-            int height
+            int z
     ) {
         int facing = states.stairFacing(stateId);
         boolean top = states.stairIsTop(stateId);
 
-        int ahead = neighbour(sections, x, y, z, facing, height);
+        int ahead = neighbour(column, x, y, z, facing);
         if (states.isStairs(ahead) && states.stairIsTop(ahead) == top) {
             int aheadFacing = states.stairFacing(ahead);
             if (crosses(aheadFacing, facing)
-                    && !continues(sections, states, x, y, z, opposite(aheadFacing), facing, top, height)) {
+                    && !continues(column, states, x, y, z, opposite(aheadFacing), facing, top)) {
                 return aheadFacing == counterClockwise(facing)
                         ? Java776BlockStates.SHAPE_OUTER_LEFT
                         : Java776BlockStates.SHAPE_OUTER_RIGHT;
             }
         }
 
-        int behind = neighbour(sections, x, y, z, opposite(facing), height);
+        int behind = neighbour(column, x, y, z, opposite(facing));
         if (states.isStairs(behind) && states.stairIsTop(behind) == top) {
             int behindFacing = states.stairFacing(behind);
             if (crosses(behindFacing, facing)
-                    && !continues(sections, states, x, y, z, behindFacing, facing, top, height)) {
+                    && !continues(column, states, x, y, z, behindFacing, facing, top)) {
                 return behindFacing == counterClockwise(facing)
                         ? Java776BlockStates.SHAPE_INNER_LEFT
                         : Java776BlockStates.SHAPE_INNER_RIGHT;
@@ -95,36 +132,29 @@ final class StairShapes {
 
     /** Whether the stair on {@code side} carries this stair's own run onward, which blocks a corner. */
     private static boolean continues(
-            int[][] sections,
+            ColumnNeighbourhood column,
             Java776BlockStates states,
             int x,
             int y,
             int z,
             int side,
             int facing,
-            boolean top,
-            int height
+            boolean top
     ) {
-        int neighbour = neighbour(sections, x, y, z, side, height);
+        int neighbour = neighbour(column, x, y, z, side);
         return states.isStairs(neighbour)
                 && states.stairFacing(neighbour) == facing
                 && states.stairIsTop(neighbour) == top;
     }
 
-    /** The state one block away in {@code facing}, or air when that leaves the column. */
-    private static int neighbour(int[][] sections, int x, int y, int z, int facing, int height) {
-        int nextX = x + (facing == Java776BlockStates.FACING_WEST ? -1
-                : facing == Java776BlockStates.FACING_EAST ? 1 : 0);
-        int nextZ = z + (facing == Java776BlockStates.FACING_NORTH ? -1
-                : facing == Java776BlockStates.FACING_SOUTH ? 1 : 0);
-        if (nextX < 0 || nextX > 15 || nextZ < 0 || nextZ > 15 || y < 0 || y >= height) {
-            return -1;
-        }
-        int[] section = sections[y >> 4];
-        if (section == null) {
-            return -1;
-        }
-        return section[((y & 15) << 8) | (nextZ << 4) | nextX];
+    /** The state one block away in {@code facing}, or nothing when that leaves what is known. */
+    private static int neighbour(ColumnNeighbourhood column, int x, int y, int z, int facing) {
+        return column.at(
+                x + (facing == Java776BlockStates.FACING_WEST ? -1
+                        : facing == Java776BlockStates.FACING_EAST ? 1 : 0),
+                y,
+                z + (facing == Java776BlockStates.FACING_NORTH ? -1
+                        : facing == Java776BlockStates.FACING_SOUTH ? 1 : 0));
     }
 
     /** Whether two facings lie on different axes, which is what makes a corner possible. */

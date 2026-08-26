@@ -118,8 +118,18 @@ final class JavaPlaySession {
     private final Channel channel;
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
+    /** How many already-sent columns are kept so a late neighbour can still settle their seams. */
+    private static final int REMEMBERED_COLUMNS = 96;
+
     private final Java776ChunkEncoder chunkEncoder;
     private final Java776Connections joints;
+    /**
+     * Columns the client already has, kept until the seam on each of their four sides has been
+     * settled against a delivered neighbour. One at the edge of the view never gets all four, so
+     * the map is capped as well.
+     */
+    private final java.util.LinkedHashMap<Long, SentColumn> sentColumns =
+            new java.util.LinkedHashMap<>();
     private final BedrockBlockMapping blockMapping;
     private final int airStateId;
     private final int waterStateId;
@@ -292,26 +302,17 @@ final class JavaPlaySession {
                     airStateId,
                     false);
 
-            List<Section> sections = new java.util.ArrayList<>(bedrockDimension.sections());
-            for (int index = 0; index < bedrockDimension.sections(); index++) {
-                int[] blocks = index < decoded.sections().length ? decoded.sections()[index] : null;
-                sections.add(blocks == null
-                        ? new Uniform(airStateId, biomeId)
-                        : new Dense(blocks, biomeId));
-            }
-            Column column = new Column(
-                    packet.getChunkX(),
-                    packet.getChunkZ(),
-                    bedrockDimension.minimumY(),
-                    sections);
-
-            channel.write(encoder.chunkBatchStart());
-            channel.write(chunkEncoder.levelChunkWithLight(column));
-            channel.write(encoder.chunkBatchFinished(1));
             if (decoded.unmapped() > 0) {
                 logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
             }
-            releaseLoadingScreen(packet.getChunkX(), packet.getChunkZ());
+            // The same column, whichever way the backend chose to deliver it: a stair corner and a
+            // fence arm still have to be worked out, and its seams still have to be settled against
+            // its neighbours.
+            int[][] sections = new int[bedrockDimension.sections()][];
+            System.arraycopy(decoded.sections(), 0, sections, 0,
+                    Math.min(decoded.sections().length, sections.length));
+            sendColumn(packet.getChunkX(), packet.getChunkZ(), bedrockDimension, sections,
+                    decoded.blockEntities());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
         }
@@ -427,8 +428,8 @@ final class JavaPlaySession {
             // state it is sent, so the same decisions have to be made here or every corner in the
             // world is squared off and every fence line is a row of separate posts. Stairs go first:
             // whether a fence reaches out to a stair depends on the face that stair's corner leaves.
-            StairShapes.resolve(decoded, facts.blockStates());
-            BlockJoints.resolve(decoded, joints);
+            StairShapes.resolve(neighbourhood(chunkX, chunkZ, decoded), facts.blockStates());
+            BlockJoints.resolve(neighbourhood(chunkX, chunkZ, decoded), joints);
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
                 int[] blocks = index < decoded.length ? decoded[index] : null;
@@ -442,8 +443,126 @@ final class JavaPlaySession {
             channel.write(chunkEncoder.levelChunkWithLight(column));
             channel.write(encoder.chunkBatchFinished(1));
             releaseLoadingScreen(chunkX, chunkZ);
+            settleSeams(chunkX, chunkZ, bedrockDimension, decoded);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
+        }
+    }
+
+    /** This column, with whatever the client has already been sent of the four around it. */
+    private ColumnNeighbourhood neighbourhood(int chunkX, int chunkZ, int[][] decoded) {
+        synchronized (sentColumns) {
+            return new ColumnNeighbourhood(
+                    decoded,
+                    sectionsOf(chunkX, chunkZ - 1),
+                    sectionsOf(chunkX, chunkZ + 1),
+                    sectionsOf(chunkX - 1, chunkZ),
+                    sectionsOf(chunkX + 1, chunkZ));
+        }
+    }
+
+    private int[][] sectionsOf(int chunkX, int chunkZ) {
+        SentColumn sent = sentColumns.get(columnKey(chunkX, chunkZ));
+        return sent == null ? null : sent.sections;
+    }
+
+    /**
+     * Settles the seam between a column just sent and each neighbour the client already has.
+     *
+     * <p>A stair corner and a fence arm are decided from the blocks around them, and at a chunk
+     * boundary one of those blocks lives in the next column. The column that arrives second can be
+     * resolved against the first, but the first was already sent with a seam of blocks that had
+     * nothing to reach out to. Those blocks - and only those - are worked out again here and sent as
+     * single block updates, which is what lets a fence line cross a chunk boundary instead of
+     * breaking every sixteen blocks.
+     */
+    private void settleSeams(
+            int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded) {
+        synchronized (sentColumns) {
+            SentColumn own = new SentColumn(decoded);
+            sentColumns.put(columnKey(chunkX, chunkZ), own);
+            for (int side = 0; side < Java776Connections.SIDES; side++) {
+                int neighbourX = chunkX + (side == Java776Connections.SIDE_WEST ? -1
+                        : side == Java776Connections.SIDE_EAST ? 1 : 0);
+                int neighbourZ = chunkZ + (side == Java776Connections.SIDE_NORTH ? -1
+                        : side == Java776Connections.SIDE_SOUTH ? 1 : 0);
+                long neighbourKey = columnKey(neighbourX, neighbourZ);
+                SentColumn neighbour = sentColumns.get(neighbourKey);
+                if (neighbour == null) {
+                    continue;
+                }
+                int back = opposite(side);
+                own.settled |= 1 << side;
+                neighbour.settled |= 1 << back;
+                settleFace(neighbourX, neighbourZ, back, bedrockDimension, neighbour.sections);
+                if (neighbour.settled == (1 << Java776Connections.SIDES) - 1) {
+                    // Every seam this one has is settled, so nothing in it can change again.
+                    sentColumns.remove(neighbourKey);
+                }
+            }
+            while (sentColumns.size() > REMEMBERED_COLUMNS) {
+                sentColumns.remove(sentColumns.keySet().iterator().next());
+            }
+        }
+    }
+
+    /** Resolves one edge of an already-sent column again, and sends whatever moved. */
+    private void settleFace(
+            int chunkX,
+            int chunkZ,
+            int face,
+            BedrockDimension bedrockDimension,
+            int[][] sections
+    ) {
+        ColumnNeighbourhood column = neighbourhood(chunkX, chunkZ, sections);
+        int baseX = chunkX * ColumnNeighbourhood.WIDTH;
+        int baseZ = chunkZ * ColumnNeighbourhood.WIDTH;
+        int baseY = bedrockDimension.minimumY();
+        int[] settled = new int[1];
+        BlockSink moved = (x, y, z, stateId) -> {
+            try {
+                channel.write(encoder.blockUpdate(baseX + x, baseY + y, baseZ + z, stateId));
+                settled[0]++;
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not settle a chunk seam: " + exception);
+            }
+        };
+        StairShapes.resolveEdge(column, facts.blockStates(), face, moved);
+        BlockJoints.resolveEdge(column, joints, face, moved);
+        if (settled[0] > 0) {
+            // Once, so a session says whether this ran on real terrain at all rather than only in
+            // its tests. A seam that settles nothing is the common case and says nothing.
+            logOnce("chunk seam", "settled a chunk seam: " + settled[0]
+                    + " block(s) on the " + sideName(face) + " side of " + chunkX + ", " + chunkZ);
+        }
+    }
+
+    private static String sideName(int side) {
+        return switch (side) {
+            case Java776Connections.SIDE_NORTH -> "north";
+            case Java776Connections.SIDE_SOUTH -> "south";
+            case Java776Connections.SIDE_WEST -> "west";
+            default -> "east";
+        };
+    }
+
+    private static int opposite(int side) {
+        return switch (side) {
+            case Java776Connections.SIDE_NORTH -> Java776Connections.SIDE_SOUTH;
+            case Java776Connections.SIDE_SOUTH -> Java776Connections.SIDE_NORTH;
+            case Java776Connections.SIDE_WEST -> Java776Connections.SIDE_EAST;
+            default -> Java776Connections.SIDE_WEST;
+        };
+    }
+
+    /** A column the client already has, kept only until every seam it has has been settled. */
+    private static final class SentColumn {
+        private final int[][] sections;
+        /** One bit per side whose seam has been settled against a delivered neighbour. */
+        private int settled;
+
+        private SentColumn(int[][] sections) {
+            this.sections = sections;
         }
     }
 
@@ -603,6 +722,13 @@ final class JavaPlaySession {
         }
     }
 
+    /** Says something once per session, for what is otherwise true thousands of times or not at all. */
+    private void logOnce(String key, String detail) {
+        if (unhandledLogged.add(key)) {
+            safeLog("EndlinkJava " + detail);
+        }
+    }
+
     private void updatePosition(double newX, double newY, double newZ, float newYaw, float newPitch,
             boolean ground) {
         if (!teleportAcknowledged) {
@@ -694,7 +820,9 @@ final class JavaPlaySession {
                     ? BedrockChatText.convert(text.getMessage(), text.getSourceName(),
                             text.getParameters() == null ? List.of() : text.getParameters())
                     : BedrockChatText.convert(text.getMessage(), text.getSourceName()));
+            return;
         }
+        logUnhandled("backend packet " + packet.getClass().getSimpleName());
     }
 
     /**
