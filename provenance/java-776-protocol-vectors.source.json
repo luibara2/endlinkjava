@@ -58,13 +58,14 @@
       "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors.",
       "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test.",
       "Assert the generated tag groups exist and index the very registries the catalog offers, after a live client refused to load registries without them.",
-      "Assert the tab-list packets field by field: the action set a listed addition writes, an empty property list where a Java skin would be, a nullable display name, and the removal packet, with duplicate and over-long entries refused."
+      "Assert the tab-list packets field by field: the action set a listed addition writes, an empty property list where a Java skin would be, a nullable display name, and the removal packet, with duplicate and over-long entries refused.",
+      "Assert the entity packets field by field: a spawn's quantised zero movement vector in its single byte, the three rotations as bytes of a turn including angles that wrap, the absolute position sync, the head rotation and the removal list."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "7731734767deaf4bf0eeaf1f93e2622c92a1f91b11ba345c18d5ecf1185e1746",
-    "size_bytes": 59895
+    "sha256": "87c70fa295540f705803a2073342dd80fd150297959faa5820b03c780acfd1f1",
+    "size_bytes": 63298
   },
   "review": {
     "status": "approved",

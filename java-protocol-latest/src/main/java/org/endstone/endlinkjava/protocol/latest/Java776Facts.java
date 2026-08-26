@@ -26,7 +26,7 @@ import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatal
 /**
  * The generated Java 26.2 / protocol 776 facts: the dynamic registry entry identifiers the
  * configuration state offers, the default block-state ids named terrain rules use, and the numeric
- * type of every block entity.
+ * type of every block entity and every entity.
  *
  * <p>The backing resource is produced by {@code tools/GenerateJava776Catalog.java} from the exact
  * hash-pinned official server artifact and is recorded in
@@ -48,6 +48,7 @@ public final class Java776Facts {
     private final Java776ConfigurationCatalog catalog;
     private final Map<String, Integer> blockStateIds;
     private final Map<String, Integer> blockEntityTypeIds;
+    private final Map<String, Integer> entityTypeIds;
     private final Java776BlockStates blockStates;
 
     private Java776Facts(
@@ -56,6 +57,7 @@ public final class Java776Facts {
             Java776ConfigurationCatalog catalog,
             Map<String, Integer> blockStateIds,
             Map<String, Integer> blockEntityTypeIds,
+            Map<String, Integer> entityTypeIds,
             Java776BlockStates blockStates
     ) {
         this.minecraftVersion = minecraftVersion;
@@ -63,6 +65,7 @@ public final class Java776Facts {
         this.catalog = catalog;
         this.blockStateIds = Map.copyOf(blockStateIds);
         this.blockEntityTypeIds = Map.copyOf(blockEntityTypeIds);
+        this.entityTypeIds = Map.copyOf(entityTypeIds);
         this.blockStates = blockStates;
     }
 
@@ -130,6 +133,26 @@ public final class Java776Facts {
         return id == null ? OptionalInt.empty() : OptionalInt.of(id);
     }
 
+    /**
+     * The numeric type of an entity, or empty when the id is not a Java entity.
+     *
+     * <p>An {@code add_entity} packet names what it is spawning by this id alone - the wire carries
+     * no identifier - so nothing can be drawn without it.
+     */
+    public OptionalInt entityTypeId(String entityId) {
+        Integer id = entityTypeIds.get(Objects.requireNonNull(entityId, "entityId"));
+        return id == null ? OptionalInt.empty() : OptionalInt.of(id);
+    }
+
+    /** The numeric type of an entity a codec requires. */
+    public int requireEntityTypeId(String entityId) throws JavaProtocolException {
+        OptionalInt id = entityTypeId(entityId);
+        if (id.isEmpty()) {
+            throw new JavaProtocolException("generated facts do not carry an entity type for " + entityId);
+        }
+        return id.getAsInt();
+    }
+
     /** The default block-state id of a block a codec requires. */
     public int requireBlockStateId(String blockId) throws JavaProtocolException {
         OptionalInt id = blockStateId(blockId);
@@ -145,6 +168,7 @@ public final class Java776Facts {
         Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
         Map<String, Integer> blocks = new LinkedHashMap<>();
         Map<String, Integer> blockEntityTypes = new LinkedHashMap<>();
+        Map<String, Integer> entityTypes = new LinkedHashMap<>();
         List<int[]> stairs = new ArrayList<>();
         List<int[]> waterloggable = new ArrayList<>();
         Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
@@ -247,6 +271,19 @@ public final class Java776Facts {
                                     "generated facts declare block entity " + typeId + " twice");
                         }
                     }
+                    case "entity" -> {
+                        int at = value.lastIndexOf(' ');
+                        if (at <= 0) {
+                            throw new JavaProtocolException(
+                                    "malformed entity fact on line " + lineNumber);
+                        }
+                        String typeId = value.substring(0, at);
+                        if (entityTypes.putIfAbsent(
+                                typeId, parseNonNegative(value.substring(at + 1), lineNumber)) != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare entity " + typeId + " twice");
+                        }
+                    }
                     case "stairs" -> stairs.add(parseFields(value, 4, lineNumber));
                     case "waterloggable" -> waterloggable.add(parseFields(value, 3, lineNumber));
                     default -> throw new JavaProtocolException(
@@ -295,7 +332,10 @@ public final class Java776Facts {
         if (blockEntityTypes.isEmpty()) {
             throw new JavaProtocolException("generated protocol facts carry no block entity types");
         }
-        return new Java776Facts(version, protocol, catalog, blocks, blockEntityTypes,
+        if (!entityTypes.containsKey("minecraft:player")) {
+            throw new JavaProtocolException("generated protocol facts carry no player entity type");
+        }
+        return new Java776Facts(version, protocol, catalog, blocks, blockEntityTypes, entityTypes,
                 Java776BlockStates.of(stairs, waterloggable));
     }
 

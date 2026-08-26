@@ -93,6 +93,24 @@ final class BedrockTabList {
         return entry.getAction() != null ? entry.getAction() : packet.getAction();
     }
 
+    /**
+     * Lists a player the list itself never named, and answers the entry when that was needed.
+     *
+     * <p>A Java client refuses to draw a player's body until its uuid is in the tab list - there is
+     * no other way for it to know whose body it is - so a body that arrives before its listing would
+     * simply not appear. In practice the other edition lists a player before it spawns them; this is
+     * what makes the body's arrival enough on its own if it ever does not.
+     */
+    TabListEntry ensureListed(UUID playerId, String bedrockName) {
+        TabListEntry existing = listed.get(playerId);
+        if (existing != null || listed.size() >= MAX_ENTRIES) {
+            return null;
+        }
+        TabListEntry entry = translate(playerId, bedrockName);
+        listed.put(playerId, entry);
+        return entry;
+    }
+
     /** Everything listed, for a client that has only just joined. */
     List<TabListEntry> snapshot() {
         return List.copyOf(listed.values());

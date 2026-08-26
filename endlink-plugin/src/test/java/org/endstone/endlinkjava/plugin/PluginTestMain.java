@@ -16,7 +16,10 @@ import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
@@ -139,6 +142,8 @@ public final class PluginTestMain {
                 this::bedrockBlockEntities);
         test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
         test("tab list changes relay to the Java client", this::tabListRelay);
+        test("the entity tracker names, moves and forgets an entity", this::bedrockEntityTracker);
+        test("another player's body is drawn, moved and removed", this::playerBodyRelay);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -1674,6 +1679,123 @@ public final class PluginTestMain {
         packet.getEntries().add(added);
         packet.getEntries().add(removed);
         return packet;
+    }
+
+    private void playerBodyRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            UUID other = UUID.randomUUID();
+            acceptor.transport.get().sendToFrontend(
+                    playerList(PlayerListPacket.Action.ADD, Map.of(other, "Steve")));
+            JavaPacketReader listed = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x46, listed.readVarInt(), "the player is listed before their body arrives");
+
+            AddPlayerPacket add = new AddPlayerPacket();
+            add.setUuid(other);
+            add.setUsername("Steve");
+            add.setRuntimeEntityId(77L);
+            add.setUniqueEntityId(78L);
+            // Bedrock anchors a player at the eyes; the Java body below must stand on its feet.
+            add.setPosition(org.cloudburstmc.math.vector.Vector3f.from(1.5F, 65.62F, -2.25F));
+            add.setRotation(org.cloudburstmc.math.vector.Vector3f.from(-45F, 90F, 180F));
+            acceptor.transport.get().sendToFrontend(add);
+
+            JavaPacketReader spawn = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x01, spawn.readVarInt(), "add_entity reaches the client");
+            int entityId = spawn.readVarInt();
+            check(entityId != 1, "another player never takes the local player's own entity id");
+            equal(other, spawn.readUuid(), "the body carries the uuid the tab list knows");
+            check(spawn.readVarInt() > 0, "and a player entity type out of the generated catalog");
+            equal(1.5D, spawn.readDouble(), "x");
+            check(Math.abs(spawn.readDouble() - 64D) < 1e-3,
+                    "the eye anchor became a feet position");
+            equal(-2.25D, spawn.readDouble(), "z");
+            equal(0, spawn.readUnsignedByte(), "at rest");
+            equal(224, spawn.readUnsignedByte(), "pitch");
+            equal(64, spawn.readUnsignedByte(), "yaw");
+            equal(128, spawn.readUnsignedByte(), "head yaw");
+
+            JavaPacketReader spawnHead = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x53, spawnHead.readVarInt(), "a spawned body is told which way its head points");
+            equal(entityId, spawnHead.readVarInt(), "the same entity");
+
+            // A delta that names only Z: everything else must come back from what was remembered.
+            MoveEntityDeltaPacket move = new MoveEntityDeltaPacket();
+            move.setRuntimeEntityId(77L);
+            move.getFlags().add(MoveEntityDeltaPacket.Flag.HAS_Z);
+            move.setZ(-8.5F);
+            move.setOnGround(true);
+            acceptor.transport.get().sendToFrontend(move);
+
+            JavaPacketReader sync = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x23, sync.readVarInt(), "entity_position_sync reaches the client");
+            equal(entityId, sync.readVarInt(), "the same entity");
+            equal(1.5D, sync.readDouble(), "the x the delta did not name is remembered");
+            check(Math.abs(sync.readDouble() - 64D) < 1e-3, "and so is the y");
+            equal(-8.5D, sync.readDouble(), "and the z it did name has moved");
+            for (int axis = 0; axis < 3; axis++) {
+                sync.readDouble();
+            }
+            equal(90F, sync.readFloat(), "the yaw is remembered too");
+            equal(-45F, sync.readFloat(), "and the pitch");
+            check(sync.readBoolean(), "on ground");
+
+            // The removal names the unique id, where every movement named the runtime one.
+            RemoveEntityPacket remove = new RemoveEntityPacket();
+            remove.setUniqueEntityId(78L);
+            acceptor.transport.get().sendToFrontend(remove);
+
+            JavaPacketReader removed = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x4d, removed.readVarInt(), "remove_entities reaches the client");
+            equal(1, removed.readVarInt(), "one body left");
+            equal(entityId, removed.readVarInt(), "and it is the one that was drawn");
+            removed.requireFullyRead();
+        }
+    }
+
+    private void bedrockEntityTracker() throws Exception {
+        BedrockEntityTracker tracker = new BedrockEntityTracker(1);
+        UUID first = UUID.randomUUID();
+        BedrockEntityTracker.Tracked tracked =
+                tracker.spawn(10L, 11L, first, 1.0, 64.0, 2.0, 90F, 0F, 90F, 156);
+        check(tracked != null, "a new entity is named");
+        check(tracked.entityId() != 1, "and never takes the local player's own id");
+        equal(156, tracked.entityType(), "it keeps the type it was drawn as");
+        check(tracker.spawn(10L, 11L, first, 0, 0, 0, 0F, 0F, 0F, 156) == null,
+                "an entity that arrives twice is not drawn twice");
+        check(tracker.spawn(10L, 99L, first, 0, 0, 0, 0F, 0F, 0F, 156) == null,
+                "nor when only its unique id is new");
+
+        check(tracker.byRuntimeId(10L) == tracked, "movement finds it by its runtime id");
+        check(tracker.byRuntimeId(11L) == null, "and not by its unique id");
+
+        check(tracker.move(tracked, null, null, 8.0, null, null, null, false),
+                "naming one axis is a move");
+        equal(1.0D, tracked.x(), "the axes left out are remembered");
+        equal(8.0D, tracked.z(), "and the one named has changed");
+        check(!tracker.move(tracked, 1.0, 64.0, 8.0, 90F, 0F, 90F, false),
+                "a repeat of what is already true is not a move");
+        check(!tracker.turnHead(tracked, 90F), "and a head already pointing that way does not turn");
+        check(tracker.turnHead(tracked, 180F), "one pointing elsewhere does");
+        equal(180F, tracked.headYaw(), "and keeps it");
+
+        equal(1, tracker.all().size(), "one entity is being drawn");
+        equal(tracked.entityId(), tracker.remove(11L), "the removal names it by its unique id");
+        equal(-1, tracker.remove(11L), "removing it again names nothing");
+        check(tracker.byRuntimeId(10L) == null, "and its runtime id is forgotten with it");
+        equal(0, tracker.size(), "nothing is left");
+
+        for (int index = 0; index < BedrockEntityTracker.MAX_ENTITIES + 4; index++) {
+            tracker.spawn(1_000L + index, 2_000_000L + index, UUID.randomUUID(),
+                    0, 0, 0, 0F, 0F, 0F, 156);
+        }
+        equal(BedrockEntityTracker.MAX_ENTITIES, tracker.size(), "the tracker is bounded");
     }
 
     private static <T extends BedrockPacket> T awaitPacket(

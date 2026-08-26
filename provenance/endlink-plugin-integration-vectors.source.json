@@ -55,13 +55,14 @@
       "Drive the Bedrock client half of the join - both resource-pack exchanges, the chunk-radius request, the spawn acknowledgment and authoritative movement input - and encode every packet it produces through the real 2168 codec so a null field cannot reach a live backend.",
       "Decode a hand-built Bedrock section to prove the bit packing and the x-major to y-major index transposition, and resolve the Bedrock block mapping in both addressing modes.",
       "Assert the resource-pack exchange is answered in two distinct stages, which is what a real backend requires before it will send Start Game.",
-      "Relay a Bedrock player list to the loopback client and read the Java tab list off the socket, including that the action belongs to each entry rather than to the packet, that a player already listed is not added twice, and that a gamertag becomes a legal profile name."
+      "Relay a Bedrock player list to the loopback client and read the Java tab list off the socket, including that the action belongs to each entry rather than to the packet, that a player already listed is not added twice, and that a gamertag becomes a legal profile name.",
+      "Draw another player's body end to end: list them, spawn them from an AddPlayerPacket with the eye anchor lowered to Java's feet, move them with a delta that names one axis and prove the rest is remembered, then remove them by the unique id every movement never carried."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "6a5603fe1f40887ef77acdcc4d3655f43fc520482af3716a89015b3a52697c42",
-    "size_bytes": 120692
+    "sha256": "5c59d8ceed44c709d4922d18f86856b8f44cc99be4f347904a355bec926e1309",
+    "size_bytes": 127871
   },
   "review": {
     "status": "approved",

@@ -53,6 +53,9 @@ public final class Java776ClientboundEncoder {
     /** A policy cap on one tab-list packet, far above the players any Endlink backend holds. */
     public static final int MAX_TAB_LIST_ENTRIES = 1024;
 
+    /** A policy cap on one removal packet. */
+    public static final int MAX_REMOVED_ENTITIES = 1024;
+
     private final int maxPacketBytes;
 
     public Java776ClientboundEncoder(int maxPacketBytes) {
@@ -466,6 +469,138 @@ public final class Java776ClientboundEncoder {
                 output.writeUuid(playerId);
             }
         });
+    }
+
+    /**
+     * Add Entity {@code 0x01}: one entity appearing, at rest.
+     *
+     * <p>The movement vector is {@code Vec3.LP_STREAM_CODEC}, a quantised form new in 26.2 whose
+     * whole encoding of a vector shorter than about {@code 3.05e-5} is a single zero byte. A spawn
+     * needs nothing more than that: what the entity does next arrives in its own packet.
+     *
+     * <p>The three rotations are bytes of a turn, not degrees, and a player body's head is turned by
+     * {@code rotate_head} afterwards rather than by the head yaw here.
+     */
+    public byte[] addEntity(
+            int entityId,
+            UUID entityUuid,
+            int entityType,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            float headYaw,
+            int data
+    ) throws JavaProtocolException {
+        Objects.requireNonNull(entityUuid, "entityUuid");
+        requireEntityId(entityId);
+        if (entityType < 0) {
+            throw new IllegalArgumentException("entityType cannot be negative");
+        }
+        if (data < 0) {
+            throw new IllegalArgumentException("data cannot be negative");
+        }
+        requireFinite(x, "x");
+        requireFinite(y, "y");
+        requireFinite(z, "z");
+        requireFinite(yaw, "yaw");
+        requireFinite(pitch, "pitch");
+        requireFinite(headYaw, "headYaw");
+        return packet(0x01, output -> output
+                .writeVarInt(entityId)
+                .writeUuid(entityUuid)
+                .writeVarInt(entityType)
+                .writeDouble(x)
+                .writeDouble(y)
+                .writeDouble(z)
+                .writeByte(0)   // A movement vector of zero, in one byte (see above).
+                .writeByte(degreesToTurnByte(pitch))
+                .writeByte(degreesToTurnByte(yaw))
+                .writeByte(degreesToTurnByte(headYaw))
+                .writeVarInt(data));
+    }
+
+    /**
+     * Entity Position Sync {@code 0x23}: where an entity is now, absolutely.
+     *
+     * <p>Absolute, so it needs no memory of what was last sent to be correct, unlike the packed
+     * relative moves. Rotation here is the body and the pitch; the head follows in
+     * {@link #rotateHead(int, float)}.
+     */
+    public byte[] entityPositionSync(
+            int entityId,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            boolean onGround
+    ) throws JavaProtocolException {
+        requireEntityId(entityId);
+        requireFinite(x, "x");
+        requireFinite(y, "y");
+        requireFinite(z, "z");
+        requireFinite(yaw, "yaw");
+        requireFinite(pitch, "pitch");
+        return packet(0x23, output -> output
+                .writeVarInt(entityId)
+                .writeDouble(x)
+                .writeDouble(y)
+                .writeDouble(z)
+                .writeDouble(0)     // Delta movement: the position above is the whole truth.
+                .writeDouble(0)
+                .writeDouble(0)
+                .writeFloat(yaw)
+                .writeFloat(pitch)
+                .writeBoolean(onGround));
+    }
+
+    /** Rotate Head {@code 0x53}: which way an entity is looking, as one byte of a turn. */
+    public byte[] rotateHead(int entityId, float headYaw) throws JavaProtocolException {
+        requireEntityId(entityId);
+        requireFinite(headYaw, "headYaw");
+        return packet(0x53, output -> output
+                .writeVarInt(entityId)
+                .writeByte(degreesToTurnByte(headYaw)));
+    }
+
+    /** Remove Entities {@code 0x4d}: {@code writeIntIdList}, a count and one varint per entity. */
+    public byte[] removeEntities(List<Integer> entityIds) throws JavaProtocolException {
+        Objects.requireNonNull(entityIds, "entityIds");
+        List<Integer> copy = List.copyOf(entityIds);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("entityIds cannot be empty");
+        }
+        if (copy.size() > MAX_REMOVED_ENTITIES) {
+            throw new IllegalArgumentException(
+                    "entityIds cannot exceed " + MAX_REMOVED_ENTITIES + " entities");
+        }
+        for (int entityId : copy) {
+            requireEntityId(entityId);
+        }
+        return packet(0x4d, output -> {
+            output.writeVarInt(copy.size());
+            for (int entityId : copy) {
+                output.writeVarInt(entityId);
+            }
+        });
+    }
+
+    /**
+     * An angle in degrees as the byte Java carries it in: one turn in 256 steps.
+     *
+     * <p>The wrap is what makes it safe for any angle at all - a body that has spun past 360 degrees,
+     * or one the other edition reports as negative - because the remainder is taken before the cast.
+     */
+    static int degreesToTurnByte(float degrees) {
+        return (int) (long) Math.floor(degrees * 256.0F / 360.0F) & 0xff;
+    }
+
+    private static void requireEntityId(int entityId) {
+        if (entityId < 0) {
+            throw new IllegalArgumentException("entityId cannot be negative");
+        }
     }
 
     private byte[] packet(int packetId, FieldEncoder fields) throws JavaProtocolException {

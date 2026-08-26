@@ -16,7 +16,11 @@ import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
+import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
@@ -70,6 +74,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -146,6 +151,8 @@ final class JavaPlaySession {
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
     private final BedrockTabList tabList = new BedrockTabList();
+    private final BedrockEntityTracker entities = new BedrockEntityTracker(JAVA_ENTITY_ID);
+    private final int playerEntityType;
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -208,6 +215,7 @@ final class JavaPlaySession {
                 Java776Light.load()
         );
         this.joints = Java776Connections.load();
+        this.playerEntityType = facts.requireEntityTypeId("minecraft:player");
     }
 
     /**
@@ -270,14 +278,17 @@ final class JavaPlaySession {
         // An absolute initial teleport: no relative flags, zero delta (PLAY-030).
         channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
         List<TabListEntry> roster;
+        List<BedrockEntityTracker.Tracked> tracked;
         synchronized (bedrockLock) {
             joined = true;
             // Taken under the same lock that sets the flag, so a player who joins the backend at this
             // moment is either in this roster or in an update that follows it, and never in both.
             roster = tabList.snapshot();
+            tracked = entities.all();
         }
         flushQueuedMessages();
         sendTabListAdditions(roster);
+        sendTrackedEntities(tracked);
     }
 
     /**
@@ -811,7 +822,27 @@ final class JavaPlaySession {
         if (packet instanceof MovePlayerPacket move) {
             if (move.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 onBackendTeleport(move);
+            } else {
+                onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
+                        move.isOnGround());
             }
+            return;
+        }
+        if (packet instanceof AddPlayerPacket add) {
+            onAddPlayer(add);
+            return;
+        }
+        if (packet instanceof MoveEntityAbsolutePacket move) {
+            onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
+                    move.isOnGround());
+            return;
+        }
+        if (packet instanceof MoveEntityDeltaPacket move) {
+            onEntityDelta(move);
+            return;
+        }
+        if (packet instanceof RemoveEntityPacket remove) {
+            onRemoveEntity(remove);
             return;
         }
         if (packet instanceof PlayerListPacket list) {
@@ -881,6 +912,183 @@ final class JavaPlaySession {
             }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not forward a tab list change: " + exception);
+        }
+    }
+
+    /**
+     * Draws another player's body.
+     *
+     * <p>Their uuid has to be in the tab list before the body arrives or the client refuses to draw
+     * it, so a player the list never named is listed here first. Their height is the other thing:
+     * Bedrock anchors a player at the eyes and Java at the feet ({@code MOVE-011}), the same offset
+     * the local player already crosses.
+     */
+    private void onAddPlayer(AddPlayerPacket packet) {
+        Vector3f position = packet.getPosition();
+        if (packet.getUuid() == null || position == null) {
+            return;
+        }
+        if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId
+                || profile.profileId().equals(packet.getUuid())) {
+            // A Java client draws its own player from Join Game and refuses a second body for it.
+            return;
+        }
+        Vector3f rotation = packet.getRotation();
+        float yaw = rotation == null ? 0F : rotation.getY();
+        float pitch = rotation == null ? 0F : rotation.getX();
+        float headYaw = rotation == null ? yaw : rotation.getZ();
+
+        BedrockEntityTracker.Tracked tracked;
+        TabListEntry listing;
+        synchronized (bedrockLock) {
+            tracked = entities.spawn(
+                    packet.getRuntimeEntityId(),
+                    packet.getUniqueEntityId(),
+                    packet.getUuid(),
+                    position.getX(),
+                    position.getY() - BEDROCK_EYE_HEIGHT,
+                    position.getZ(),
+                    yaw,
+                    pitch,
+                    headYaw,
+                    playerEntityType);
+            if (tracked == null) {
+                logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
+                return;
+            }
+            listing = tabList.ensureListed(packet.getUuid(), packet.getUsername());
+            if (!joined) {
+                // Nothing can be sent before Join Game; join() draws everything tracked by then.
+                return;
+            }
+        }
+        if (listing != null) {
+            sendTabListAdditions(List.of(listing));
+        }
+        sendSpawn(tracked);
+    }
+
+    private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
+        try {
+            channel.write(encoder.addEntity(
+                    tracked.entityId(),
+                    tracked.entityUuid(),
+                    tracked.entityType(),
+                    tracked.x(),
+                    tracked.y(),
+                    tracked.z(),
+                    tracked.yaw(),
+                    tracked.pitch(),
+                    tracked.headYaw(),
+                    0));
+            // A body spawns facing where its own head already points, and Java is told the two apart.
+            channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw an entity: " + exception);
+        }
+    }
+
+    /** Everything already tracked when the client finally joined, drawn at once. */
+    private void sendTrackedEntities(List<BedrockEntityTracker.Tracked> tracked) {
+        for (BedrockEntityTracker.Tracked entity : tracked) {
+            sendSpawn(entity);
+        }
+    }
+
+    /** One entity moved, with every field of its new position given. */
+    private void onEntityMoved(long runtimeEntityId, Vector3f position, Vector3f rotation,
+            boolean onGround) {
+        if (position == null) {
+            return;
+        }
+        onEntityMoved(
+                runtimeEntityId,
+                (double) position.getX(),
+                position.getY() - BEDROCK_EYE_HEIGHT,
+                (double) position.getZ(),
+                rotation == null ? null : rotation.getY(),
+                rotation == null ? null : rotation.getX(),
+                rotation == null ? null : rotation.getZ(),
+                onGround);
+    }
+
+    /**
+     * One entity moved, in the delta form that names only what changed.
+     *
+     * <p>An axis the other edition leaves out has not changed and its client is expected to remember
+     * the rest; Java's position sync is absolute, so the tracker remembers it instead and every
+     * packet sent carries all three.
+     */
+    private void onEntityDelta(MoveEntityDeltaPacket packet) {
+        Set<MoveEntityDeltaPacket.Flag> flags = packet.getFlags();
+        onEntityMoved(
+                packet.getRuntimeEntityId(),
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_X) ? (double) packet.getX() : null,
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_Y)
+                        ? packet.getY() - BEDROCK_EYE_HEIGHT : null,
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_Z) ? (double) packet.getZ() : null,
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_YAW) ? packet.getYaw() : null,
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_PITCH) ? packet.getPitch() : null,
+                flags.contains(MoveEntityDeltaPacket.Flag.HAS_HEAD_YAW) ? packet.getHeadYaw() : null,
+                packet.isOnGround());
+    }
+
+    private void onEntityMoved(
+            long runtimeEntityId,
+            Double x,
+            Double feetY,
+            Double z,
+            Float yaw,
+            Float pitch,
+            Float headYaw,
+            boolean onGround
+    ) {
+        BedrockEntityTracker.Tracked tracked;
+        boolean moved;
+        boolean turned;
+        synchronized (bedrockLock) {
+            tracked = entities.byRuntimeId(runtimeEntityId);
+            if (tracked == null) {
+                return;
+            }
+            moved = entities.move(tracked, x, feetY, z, yaw, pitch, headYaw, onGround);
+            turned = entities.turnHead(tracked, headYaw);
+            if (!joined) {
+                return;
+            }
+        }
+        try {
+            if (moved) {
+                channel.write(encoder.entityPositionSync(
+                        tracked.entityId(),
+                        tracked.x(),
+                        tracked.y(),
+                        tracked.z(),
+                        tracked.yaw(),
+                        tracked.pitch(),
+                        tracked.onGround()));
+            }
+            if (turned) {
+                channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not move an entity: " + exception);
+        }
+    }
+
+    /** One entity leaving. The removal names the unique id, where movement names the runtime one. */
+    private void onRemoveEntity(RemoveEntityPacket packet) {
+        int entityId;
+        synchronized (bedrockLock) {
+            entityId = entities.remove(packet.getUniqueEntityId());
+            if (entityId < 0 || !joined) {
+                return;
+            }
+        }
+        try {
+            channel.write(encoder.removeEntities(List.of(entityId)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not remove an entity: " + exception);
         }
     }
 

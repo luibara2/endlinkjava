@@ -67,6 +67,7 @@ public final class Protocol776TestMain {
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
         test("position correction fields", this::positionCorrection);
         test("tab list add and remove vectors", this::tabListVectors);
+        test("entity spawn, move and removal vectors", this::entityVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1092,6 +1093,67 @@ public final class Protocol776TestMain {
                 "a profile name longer than sixteen characters");
         expectIllegalArgument(() -> new TabListEntry(plain, "new\nline"),
                 "a profile name with a control character");
+    }
+
+    private void entityVectors() throws Exception {
+        UUID body = new UUID(7L, 9L);
+        // 90 degrees is a quarter turn, which Java writes as 64 of its 256 steps.
+        byte[] spawn = encoder.addEntity(42, body, 156, 1.5, 64.0, -2.25, 90F, -45F, 180F, 0);
+
+        JavaPacketReader input = new JavaPacketReader(spawn);
+        equal(0x01, input.readVarInt(), "add_entity is packet 1");
+        equal(42, input.readVarInt(), "entity id");
+        equal(body, input.readUuid(), "entity uuid");
+        equal(156, input.readVarInt(), "the player entity type");
+        equal(1.5D, input.readDouble(), "x");
+        equal(64.0D, input.readDouble(), "y");
+        equal(-2.25D, input.readDouble(), "z");
+        equal(0, input.readUnsignedByte(), "a movement vector of zero is one zero byte");
+        equal(224, input.readUnsignedByte(), "pitch, as a byte of a turn");
+        equal(64, input.readUnsignedByte(), "yaw");
+        equal(128, input.readUnsignedByte(), "head yaw");
+        equal(0, input.readVarInt(), "no spawn data");
+        input.requireFullyRead();
+
+        JavaPacketReader sync = new JavaPacketReader(
+                encoder.entityPositionSync(42, 1.5, 64.0, -2.25, 90F, -45F, true));
+        equal(0x23, sync.readVarInt(), "entity_position_sync is packet 35");
+        equal(42, sync.readVarInt(), "entity id");
+        equal(1.5D, sync.readDouble(), "x");
+        equal(64.0D, sync.readDouble(), "y");
+        equal(-2.25D, sync.readDouble(), "z");
+        for (int axis = 0; axis < 3; axis++) {
+            equal(0D, sync.readDouble(), "the position is the whole truth, so no delta movement");
+        }
+        equal(90F, sync.readFloat(), "yaw is a float of degrees here, not a byte");
+        equal(-45F, sync.readFloat(), "and so is pitch");
+        check(sync.readBoolean(), "on ground");
+        sync.requireFullyRead();
+
+        JavaPacketReader head = new JavaPacketReader(encoder.rotateHead(42, 180F));
+        equal(0x53, head.readVarInt(), "rotate_head is packet 83");
+        equal(42, head.readVarInt(), "entity id");
+        equal(128, head.readUnsignedByte(), "half a turn");
+        head.requireFullyRead();
+
+        JavaPacketReader removed = new JavaPacketReader(encoder.removeEntities(List.of(42, 43)));
+        equal(0x4d, removed.readVarInt(), "remove_entities is packet 77");
+        equal(2, removed.readVarInt(), "two entities");
+        equal(42, removed.readVarInt(), "the first");
+        equal(43, removed.readVarInt(), "the second");
+        removed.requireFullyRead();
+
+        // An angle outside one turn, and a negative one, both wrap rather than overflowing a byte.
+        equal(64, Java776ClientboundEncoder.degreesToTurnByte(450F), "450 degrees is a quarter turn");
+        equal(192, Java776ClientboundEncoder.degreesToTurnByte(-90F), "and -90 is three quarters");
+        equal(0, Java776ClientboundEncoder.degreesToTurnByte(0F), "no turn at all");
+
+        expectIllegalArgument(() -> encoder.removeEntities(List.of()), "an empty removal");
+        expectIllegalArgument(() -> encoder.addEntity(-1, body, 156, 0, 0, 0, 0F, 0F, 0F, 0),
+                "a negative entity id");
+        expectIllegalArgument(
+                () -> encoder.entityPositionSync(42, Double.NaN, 0, 0, 0F, 0F, false),
+                "a position that is not a number");
     }
 
     private static void expectIllegalArgument(ThrowingRunnable action, String description) throws Exception {

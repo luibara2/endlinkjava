@@ -182,6 +182,21 @@ public final class GenerateJava776Catalog {
                     .append('\n');
         }
 
+        // The numeric type of every entity. A Java client is told what an entity is by this id and
+        // nothing else - there is no identifier on the wire - so an entity cannot be spawned without
+        // it, starting with minecraft:player for another player's body.
+        Map<String, Integer> entityTypes = registryIds.get("minecraft:entity_type");
+        if (entityTypes == null || entityTypes.isEmpty()) {
+            throw new IllegalStateException("the registry report carries no entity types");
+        }
+        if (!entityTypes.containsKey("minecraft:player")) {
+            throw new IllegalStateException("the entity type registry has no minecraft:player");
+        }
+        for (Map.Entry<String, Integer> type : new TreeMap<>(entityTypes).entrySet()) {
+            text.append("entity ").append(type.getKey()).append(' ').append(type.getValue())
+                    .append('\n');
+        }
+
         // Two facts about block states that a translated world cannot be built without, and that no
         // packet carries. Bedrock leaves out the properties these describe and its client works them
         // out locally, so a proxy has to do the same and needs to know where they live in a state id.

@@ -1,0 +1,223 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * What the other edition's entities are called on this side, and where they were last seen.
+ *
+ * <p>Three things have to be held for an entity to cross over at all.
+ *
+ * <p>The first is its name. Bedrock gives an entity two 64-bit ids - a runtime id, which its
+ * movement packets carry, and a unique id, which its removal carries - and Java gives it one 32-bit
+ * id. So both are mapped onto one Java id, and an entity that arrives twice keeps the id it already
+ * had rather than being drawn twice.
+ *
+ * <p>The second is where it is. Bedrock's delta movement names only the axes that changed and leaves
+ * the client to remember the rest, so the rest has to be remembered here; Java's position sync is
+ * absolute and has to be told all three every time.
+ *
+ * <p>The third is the height. Bedrock anchors a player at its eyes and Java at its feet, the same
+ * {@code MOVE-011} offset the local player already crosses, so every position is held here in Java's
+ * own terms and converted once, on the way in.
+ */
+final class BedrockEntityTracker {
+    /**
+     * How many of the other edition's entities may be drawn at once. A hub plaza runs to dozens; the
+     * cap is what stops a backend that never removes anything from growing this without limit.
+     */
+    static final int MAX_ENTITIES = 512;
+
+    private final Map<Long, Tracked> byRuntimeId = new HashMap<>();
+    private final Map<Long, Tracked> byUniqueId = new HashMap<>();
+    private int nextEntityId;
+
+    /** @param localEntityId the Java entity id of the player themself, which nothing else may be given */
+    BedrockEntityTracker(int localEntityId) {
+        this.nextEntityId = localEntityId + 1;
+    }
+
+    /** One entity of the other edition, in the terms this side draws it in. */
+    static final class Tracked {
+        private final int entityId;
+        private final long runtimeEntityId;
+        private final UUID entityUuid;
+        private final int entityType;
+        private double x;
+        private double y;
+        private double z;
+        private float yaw;
+        private float pitch;
+        private float headYaw;
+        private boolean onGround;
+
+        private Tracked(int entityId, long runtimeEntityId, UUID entityUuid, int entityType) {
+            this.entityId = entityId;
+            this.runtimeEntityId = runtimeEntityId;
+            this.entityUuid = entityUuid;
+            this.entityType = entityType;
+        }
+
+        int entityId() {
+            return entityId;
+        }
+
+        UUID entityUuid() {
+            return entityUuid;
+        }
+
+        /** The Java entity type this is drawn as. */
+        int entityType() {
+            return entityType;
+        }
+
+        double x() {
+            return x;
+        }
+
+        double y() {
+            return y;
+        }
+
+        double z() {
+            return z;
+        }
+
+        float yaw() {
+            return yaw;
+        }
+
+        float pitch() {
+            return pitch;
+        }
+
+        float headYaw() {
+            return headYaw;
+        }
+
+        boolean onGround() {
+            return onGround;
+        }
+    }
+
+    /**
+     * Names a newly arrived entity, or answers null when it is already known or the cap is reached.
+     *
+     * @param feetY the entity's position in Java's terms, its feet rather than its eyes
+     */
+    Tracked spawn(
+            long runtimeEntityId,
+            long uniqueEntityId,
+            UUID entityUuid,
+            double x,
+            double feetY,
+            double z,
+            float yaw,
+            float pitch,
+            float headYaw,
+            int entityType
+    ) {
+        if (byRuntimeId.containsKey(runtimeEntityId) || byUniqueId.containsKey(uniqueEntityId)) {
+            return null;
+        }
+        if (byRuntimeId.size() >= MAX_ENTITIES || nextEntityId == Integer.MAX_VALUE) {
+            return null;
+        }
+        Tracked tracked = new Tracked(nextEntityId++, runtimeEntityId, entityUuid, entityType);
+        tracked.x = x;
+        tracked.y = feetY;
+        tracked.z = z;
+        tracked.yaw = yaw;
+        tracked.pitch = pitch;
+        tracked.headYaw = headYaw;
+        byRuntimeId.put(runtimeEntityId, tracked);
+        byUniqueId.put(uniqueEntityId, tracked);
+        return tracked;
+    }
+
+    /** The entity a movement packet is talking about, or null when it was never spawned here. */
+    Tracked byRuntimeId(long runtimeEntityId) {
+        return byRuntimeId.get(runtimeEntityId);
+    }
+
+    /**
+     * Moves a tracked entity, naming only what changed.
+     *
+     * <p>A null coordinate or angle means the other edition left it out, which means it has not
+     * changed - so what is held here stands. The answer is whether anything moved at all, which is
+     * what keeps an unchanged repeat off the wire.
+     */
+    boolean move(
+            Tracked tracked,
+            Double x,
+            Double feetY,
+            Double z,
+            Float yaw,
+            Float pitch,
+            Float headYaw,
+            boolean onGround
+    ) {
+        boolean changed = tracked.onGround != onGround;
+        if (x != null && x != tracked.x) {
+            tracked.x = x;
+            changed = true;
+        }
+        if (feetY != null && feetY != tracked.y) {
+            tracked.y = feetY;
+            changed = true;
+        }
+        if (z != null && z != tracked.z) {
+            tracked.z = z;
+            changed = true;
+        }
+        if (yaw != null && yaw != tracked.yaw) {
+            tracked.yaw = yaw;
+            changed = true;
+        }
+        if (pitch != null && pitch != tracked.pitch) {
+            tracked.pitch = pitch;
+            changed = true;
+        }
+        tracked.onGround = onGround;
+        return changed;
+    }
+
+    /**
+     * Turns a tracked entity's head, and answers whether it actually turned.
+     *
+     * <p>Separate from the body because Java carries it in its own packet, and because a player who
+     * stands still and looks around sends nothing else.
+     */
+    boolean turnHead(Tracked tracked, Float headYaw) {
+        if (headYaw == null || headYaw == tracked.headYaw) {
+            return false;
+        }
+        tracked.headYaw = headYaw;
+        return true;
+    }
+
+    /** Forgets the entity a removal names, and answers its Java id, or -1 when it was never here. */
+    int remove(long uniqueEntityId) {
+        Tracked tracked = byUniqueId.remove(uniqueEntityId);
+        if (tracked == null) {
+            return -1;
+        }
+        byRuntimeId.remove(tracked.runtimeEntityId);
+        return tracked.entityId();
+    }
+
+    /** Everything being drawn, for a client that has only just joined and saw none of it arrive. */
+    List<Tracked> all() {
+        return List.copyOf(byRuntimeId.values());
+    }
+
+    int size() {
+        return byRuntimeId.size();
+    }
+}
