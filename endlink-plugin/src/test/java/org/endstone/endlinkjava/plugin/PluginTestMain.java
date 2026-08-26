@@ -24,7 +24,11 @@ import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
+import org.cloudburstmc.protocol.bedrock.packet.ClientCacheStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ServerboundLoadingScreenPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackStackPacket;
@@ -784,13 +788,17 @@ public final class PluginTestMain {
         // The two pack stages take different answers. Collapsing them to COMPLETED leaves a real
         // backend waiting at the first stage and Start Game never arrives.
         check(handshake.handle(new ResourcePacksInfoPacket()), "resource pack info is consumed");
+        // A real client says whether it keeps a blob cache before it says anything else, and a
+        // backend that is never told may send chunks as hashes this cannot read at all.
+        check(captured.get(0) instanceof ClientCacheStatusPacket, "the blob cache is declared first");
+        check(!((ClientCacheStatusPacket) captured.get(0)).isSupported(), "and declared absent");
         check(handshake.handle(new ResourcePackStackPacket()), "resource pack stack is consumed");
-        equal(2, captured.size(), "both resource pack exchanges are answered");
+        equal(3, captured.size(), "both resource pack exchanges are answered");
         equal(ResourcePackClientResponsePacket.Status.HAVE_ALL_PACKS,
-                ((ResourcePackClientResponsePacket) captured.get(0)).getStatus(),
+                ((ResourcePackClientResponsePacket) captured.get(1)).getStatus(),
                 "the pack list is answered with HAVE_ALL_PACKS");
         equal(ResourcePackClientResponsePacket.Status.COMPLETED,
-                ((ResourcePackClientResponsePacket) captured.get(1)).getStatus(),
+                ((ResourcePackClientResponsePacket) captured.get(2)).getStatus(),
                 "the pack stack is answered with COMPLETED");
 
         StartGamePacket start = new StartGamePacket();
@@ -801,27 +809,53 @@ public final class PluginTestMain {
         check(handshake.started(), "handshake recorded the start");
         equal(77L, handshake.runtimeEntityId(), "runtime entity id is recorded");
         check(handshake.blockNetworkIdsHashed(), "hashed block id mode is recorded");
-        check(captured.get(2) instanceof RequestChunkRadiusPacket, "a chunk radius is requested");
+        check(captured.get(3) instanceof RequestChunkRadiusPacket, "a chunk radius is requested");
         // Every column a backend streams costs a sub-chunk request back to it, so what is asked for
         // is what the session renders and not a block more.
-        equal(5, ((RequestChunkRadiusPacket) captured.get(2)).getRadius(),
+        equal(5, ((RequestChunkRadiusPacket) captured.get(3)).getRadius(),
                 "and it is the radius this session renders");
 
         // Input must not flow before the backend says the player exists.
         handshake.sendInput(1, 2, 3, 0, 0, true, false);
-        equal(3, captured.size(), "no input is sent before the spawn confirmation");
+        equal(5, captured.size(), "no input is sent before the spawn confirmation");
 
         PlayStatusPacket spawn = new PlayStatusPacket();
         spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
         check(handshake.handle(spawn), "player spawn is consumed");
         check(handshake.spawned(), "handshake marked the player spawned");
-        check(captured.get(3) instanceof SetLocalPlayerAsInitializedPacket,
+        check(captured.get(5) instanceof SetLocalPlayerAsInitializedPacket,
                 "the player is marked initialized, without which a backend ignores chat");
-        equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(3)).getRuntimeEntityId(),
+        equal(77L, ((SetLocalPlayerAsInitializedPacket) captured.get(5)).getRuntimeEntityId(),
                 "initialization names the backend runtime entity");
+        // A backend that is never told the loading screen went away keeps the player where it put
+        // them, however far their own client walks.
+        ServerboundLoadingScreenPacket started = (ServerboundLoadingScreenPacket) captured.get(4);
+        equal(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN, started.getType(),
+                "the loading screen is reported opened once the world is named");
+        ServerboundLoadingScreenPacket ended = (ServerboundLoadingScreenPacket) captured.get(6);
+        equal(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN, ended.getType(),
+                "and the loading screen is reported gone once the player has spawned");
+
+        // Respawning is a handshake: a backend that says it is ready holds the player until the
+        // client says the same, which reads from this side as a player frozen where they spawned.
+        RespawnPacket respawn = new RespawnPacket();
+        respawn.setState(RespawnPacket.State.SERVER_READY);
+        respawn.setPosition(org.cloudburstmc.math.vector.Vector3f.from(1F, 65F, 2F));
+        respawn.setRuntimeEntityId(77L);
+        check(handshake.handle(respawn), "a backend respawn is consumed");
+        RespawnPacket answered = (RespawnPacket) captured.get(7);
+        equal(RespawnPacket.State.CLIENT_READY, answered.getState(), "and answered as ready");
+        equal(77L, answered.getRuntimeEntityId(), "naming the backend runtime entity");
+        equal(org.cloudburstmc.math.vector.Vector3f.from(1F, 65F, 2F), answered.getPosition(),
+                "at the position the backend named");
+
+        RespawnPacket searching = new RespawnPacket();
+        searching.setState(RespawnPacket.State.SERVER_SEARCHING);
+        check(handshake.handle(searching), "a backend still searching is consumed");
+        equal(8, captured.size(), "and not answered, because it is not ready yet");
 
         handshake.sendInput(10.5, 64, -3.25, 90, 10, true, false);
-        PlayerAuthInputPacket input = (PlayerAuthInputPacket) captured.get(4);
+        PlayerAuthInputPacket input = (PlayerAuthInputPacket) captured.get(8);
         equal(10.5F, input.getPosition().getX(), "input carries the position");
         equal(1L, input.getTick(), "input ticks start at one");
         check(input.getInputData().contains(PlayerAuthInputData.BLOCK_BREAKING_DELAY_ENABLED),
@@ -829,12 +863,22 @@ public final class PluginTestMain {
 
         // Half a block further along Z, which facing west (yaw 90) is a step to the player's left.
         handshake.sendInput(10.5, 64, -2.75, 90, 10, true, false);
-        PlayerAuthInputPacket moved = (PlayerAuthInputPacket) captured.get(5);
+        PlayerAuthInputPacket moved = (PlayerAuthInputPacket) captured.get(9);
         equal(2L, moved.getTick(), "input ticks advance");
         check(Math.abs(moved.getDelta().getZ() - 0.5F) < 1e-4F,
                 "the input carries the tick's own movement, which is what the backend simulates from");
         check(moved.getInputData().contains(PlayerAuthInputData.LEFT), "and the key that produced it");
-        check(moved.getAnalogMoveVector().getX() > 0.9F, "with the analogue axis to match");
+        check(moved.getRawMoveVector().getX() > 0.9F, "with the raw move axis to match");
+        // Read off a real client's own input rather than chosen: a keyboard client leaves the
+        // analogue stick alone, repeats its rotation, and reports where it is looking as a unit
+        // vector - movement is resolved against the camera, and a camera pointing nowhere carries a
+        // player nowhere.
+        equal(Vector2f.ZERO, moved.getAnalogMoveVector(), "a keyboard client holds no analogue stick");
+        equal(Vector2f.from(10F, 90F), moved.getInteractRotation(), "the rotation is repeated");
+        check(Math.abs(moved.getCameraOrientation().length() - 1F) < 1e-4F,
+                "and the camera orientation is a unit vector, not nothing");
+        check(moved.getCameraOrientation().getX() < -0.9F,
+                "pointing west, which is where yaw 90 looks");
 
         BedrockCodec codec = CanonicalProtocol.V1_26_40.codec();
         BedrockCodecHelper helper = codec.createHelper();

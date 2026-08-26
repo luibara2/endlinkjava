@@ -9,10 +9,14 @@ import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.ClientPlayMode;
 import org.cloudburstmc.protocol.bedrock.data.InputInteractionModel;
 import org.cloudburstmc.protocol.bedrock.data.InputMode;
+import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ClientCacheStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ServerboundLoadingScreenPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackStackPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
@@ -58,6 +62,7 @@ final class BedrockClientHandshake {
     private final java.util.Set<String> observed =
             java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
 
+    private volatile boolean cacheStatusSent;
     private volatile boolean packInfoAnswered;
     private volatile boolean packStackAnswered;
     private volatile long runtimeEntityId;
@@ -139,6 +144,7 @@ final class BedrockClientHandshake {
         if (observed.size() < MAX_OBSERVED_TYPES) {
             observed.add(packet.getClass().getSimpleName());
         }
+        sendCacheStatusOnce();
         if (packet instanceof ResourcePacksInfoPacket) {
             // The pack exchange has two stages and a backend will not advance if they are collapsed.
             // A client answers the pack list with HAVE_ALL_PACKS - EndlinkJava downloads nothing, so it
@@ -170,11 +176,27 @@ final class BedrockClientHandshake {
             radius.setRadius(chunkRadius);
             radius.setMaxRadius(MAX_CHUNK_RADIUS);
             toBackend.test(radius);
+            sendLoadingScreen(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN);
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
                     + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed
                     + " movement=" + start.getAuthoritativeMovementMode()
                     + " movementRewindSize=" + start.getRewindHistorySize());
             return false;
+        }
+        if (packet instanceof RespawnPacket respawn) {
+            // Respawning is a three-way handshake, not an announcement: the backend says it is ready
+            // and waits for the client to say the same before it will let the player act. A client
+            // that never answers is a player the backend holds where it put them - which is what a
+            // player frozen at spawn while their own client walks away looks like from this side.
+            if (respawn.getState() == RespawnPacket.State.SERVER_READY) {
+                RespawnPacket ready = new RespawnPacket();
+                ready.setState(RespawnPacket.State.CLIENT_READY);
+                ready.setPosition(respawn.getPosition() == null ? Vector3f.ZERO : respawn.getPosition());
+                ready.setRuntimeEntityId(runtimeEntityId);
+                toBackend.test(ready);
+                log("Answered a backend respawn at " + ready.getPosition());
+            }
+            return true;
         }
         if (packet instanceof PlayStatusPacket status
                 && status.getStatus() == PlayStatusPacket.Status.PLAYER_SPAWN) {
@@ -182,6 +204,12 @@ final class BedrockClientHandshake {
                 SetLocalPlayerAsInitializedPacket initialized = new SetLocalPlayerAsInitializedPacket();
                 initialized.setRuntimeEntityId(runtimeEntityId);
                 toBackend.test(initialized);
+                // The other edition's client tells its server when its loading screen goes away, and
+                // a server that is never told keeps the player where it put them. Everything else
+                // works meanwhile - chat arrives, chunks arrive - so a player who is still loading as
+                // far as the backend is concerned looks exactly like a player whose movement is
+                // ignored.
+                sendLoadingScreen(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN);
                 spawned = true;
                 log("Bedrock backend spawned the player; input relay is live");
             }
@@ -218,17 +246,63 @@ final class BedrockClientHandshake {
         input.setMotion(moved.move());
         input.setInputMode(InputMode.MOUSE);
         input.setPlayMode(ClientPlayMode.NORMAL);
-        input.setInputInteractionModel(InputInteractionModel.CROSSHAIR);
-        input.setInteractRotation(Vector2f.ZERO);
-        input.setAnalogMoveVector(moved.move());
+        // Every one of these was read off a real client's own input on this wire rather than chosen.
+        // A keyboard client leaves the analogue stick at zero and puts the same vector in motion and
+        // rawMoveVector; it repeats its rotation in interactRotation; it sends its look direction as
+        // a unit vector rather than nothing, which matters because movement is resolved against the
+        // camera and a camera pointing nowhere carries a player nowhere; and it reports TOUCH as its
+        // interaction model even while its input mode is MOUSE.
+        input.setInputInteractionModel(InputInteractionModel.TOUCH);
+        input.setInteractRotation(Vector2f.from(pitch, yaw));
+        input.setAnalogMoveVector(Vector2f.ZERO);
         input.setRawMoveVector(moved.move());
-        input.setCameraOrientation(Vector3f.ZERO);
+        input.setCameraOrientation(lookDirection(yaw, pitch));
         input.setVehicleRotation(Vector2f.ZERO);
         input.setDelta(moved.delta());
         input.getInputData().addAll(moved.input());
         input.setPredictedVehicle(0);
         input.setTick(++tick);
         toBackend.test(input);
+    }
+
+    /**
+     * Where the player is looking, as the unit vector a real client reports.
+     *
+     * <p>Yaw turns about the vertical axis with zero facing {@code +Z}, and pitch is positive
+     * looking down, which is why the vertical component is negated.
+     */
+    private static Vector3f lookDirection(float yaw, float pitch) {
+        double yawRadians = Math.toRadians(yaw);
+        double pitchRadians = Math.toRadians(pitch);
+        double horizontal = Math.cos(pitchRadians);
+        return Vector3f.from(
+                (float) (-Math.sin(yawRadians) * horizontal),
+                (float) -Math.sin(pitchRadians),
+                (float) (Math.cos(yawRadians) * horizontal));
+    }
+
+    /**
+     * Declares that this client keeps no blob cache, which a real client does before anything else.
+     *
+     * <p>It is not only politeness: a backend that is never told assumes nothing, and one that
+     * decides to use the cache sends chunks as blob hashes with no block data in them, which this
+     * cannot read at all.
+     */
+    private void sendCacheStatusOnce() {
+        if (cacheStatusSent) {
+            return;
+        }
+        cacheStatusSent = true;
+        ClientCacheStatusPacket status = new ClientCacheStatusPacket();
+        status.setSupported(false);
+        toBackend.test(status);
+    }
+
+    private void sendLoadingScreen(ServerboundLoadingScreenPacketType type) {
+        ServerboundLoadingScreenPacket screen = new ServerboundLoadingScreenPacket();
+        screen.setType(type);
+        screen.setLoadingScreenId(null);
+        toBackend.test(screen);
     }
 
     private void sendPackResponse(ResourcePackClientResponsePacket.Status status) {

@@ -58,13 +58,14 @@
       "Relay a Bedrock player list to the loopback client and read the Java tab list off the socket, including that the action belongs to each entry rather than to the packet, that a player already listed is not added twice, and that a gamertag becomes a legal profile name.",
       "Draw another player's body end to end: list them, spawn them from an AddPlayerPacket with the eye anchor lowered to Java's feet, move them with a delta that names one axis and prove the rest is remembered, then remove them by the unique id every movement never carried.",
       "Reconstruct a Bedrock client's own input from where a Java client says it moved: the tick's delta, the two analogue axes that movement rotates into, and the keys they mean, including a diagonal, a jump, a collision and drift too small to be a held key.",
-      "Stream a whole view of columns from the fake backend at once and prove the sub-chunk requests never exceed the in-flight bound, which is what the host frontend closes a connection for exceeding."
+      "Stream a whole view of columns from the fake backend at once and prove the sub-chunk requests never exceed the in-flight bound, which is what the host frontend closes a connection for exceeding.",
+      "Walk the Bedrock client half of the join through the packets a real client sends that a proxy would not think of: the blob-cache declaration before anything else, the loading-screen pair around the spawn, and the respawn handshake a backend holds the player for until it is answered."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "ae6b74651101e2994d82254d49e98661eaf010c47a0420eed642d9a11254595c",
-    "size_bytes": 138040
+    "sha256": "ff78a9f5dccc357abdaa19f9c934db8898774e309705a16f146eb90184f212be",
+    "size_bytes": 141412
   },
   "review": {
     "status": "approved",
