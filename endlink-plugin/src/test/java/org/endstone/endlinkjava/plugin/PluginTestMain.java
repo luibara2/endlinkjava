@@ -128,6 +128,7 @@ public final class PluginTestMain {
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         test("stair corners are resolved from neighbours", this::stairCorners);
+        test("fences, walls and panes reach their neighbours", this::blockJoints);
         test("the liquid layer waterlogs the block layer", this::bedrockLiquidLayer);
         test("no block arrives already holding water", this::bedrockNothingArrivesWet);
         test("a sub-chunk reply carries the block entities that follow its section",
@@ -1061,6 +1062,135 @@ public final class PluginTestMain {
 
     private static int at(int[][] sections, int x, int y, int z) {
         return sections[y >> 4][((y & 15) << 8) | (z << 4) | x];
+    }
+
+    /**
+     * Bedrock puts no arms on a fence, a wall, a pane or an iron bar: it sends one state and its
+     * client works the arms out from the neighbours, every frame. A Java client draws exactly the
+     * state it is sent, so a translated fence line is a row of separate posts unless the same
+     * decision is made here.
+     */
+    private void blockJoints() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Connections joints =
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.load();
+        Java776Facts loaded = Java776Facts.load();
+        int air = loaded.requireBlockStateId("minecraft:air");
+        int stone = loaded.requireBlockStateId("minecraft:stone");
+
+        int fence = -1;
+        int wall = -1;
+        for (int candidate = 0; candidate < joints.size() && (fence < 0 || wall < 0); candidate++) {
+            if (!joints.joins(candidate)) {
+                continue;
+            }
+            if (joints.hasPost(candidate)) {
+                wall = wall < 0 ? candidate : wall;
+            } else {
+                fence = fence < 0 ? candidate : fence;
+            }
+        }
+        check(fence >= 0 && wall >= 0, "the table carries a fence and a wall");
+        int bareFence = joints.withArms(fence, 0, 0, 0, 0);
+
+        // Three fences in a row along x. The middle one reaches both ways, the ends reach one way,
+        // and the one at the column's edge reaches nothing across it.
+        int[][] sections = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(sections[0], air);
+        put(sections, 7, 0, 8, bareFence);
+        put(sections, 8, 0, 8, bareFence);
+        put(sections, 9, 0, 8, bareFence);
+        put(sections, 0, 0, 0, bareFence);
+        BlockJoints.resolve(sections, joints);
+
+        int middle = at(sections, 8, 0, 8);
+        check(middle != bareFence, "a fence between two fences is no longer bare");
+        equal(joints.withArms(bareFence, 0, 0,
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW,
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW), middle,
+                "it reaches west and east and nowhere else");
+        equal(joints.withArms(bareFence, 0, 0, 0,
+                org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW),
+                at(sections, 7, 0, 8), "the western end reaches only east");
+        equal(bareFence, at(sections, 0, 0, 0),
+                "a fence at the edge of the column reaches nothing across it");
+
+        // A wall with nothing on it and nothing beside it is a post. Put a solid block on it and
+        // the arms it does have become tall.
+        int[][] walls = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(walls[0], air);
+        int bareWall = joints.withArms(wall, 0, 0, 0, 0);
+        put(walls, 8, 0, 8, bareWall);
+        put(walls, 8, 0, 7, bareWall);
+        put(walls, 8, 0, 9, bareWall);
+        put(walls, 8, 1, 8, stone);
+        BlockJoints.resolve(walls, joints);
+
+        int tall = org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_TALL;
+        equal(joints.withPost(joints.withArms(bareWall, tall, tall, 0, 0), false),
+                at(walls, 8, 0, 8),
+                "a wall under a solid block has tall arms, and a tall run through it needs no post");
+
+        // The same wall in the open: a straight run through it needs no post.
+        int[][] open = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(open[0], air);
+        put(open, 8, 0, 8, bareWall);
+        put(open, 8, 0, 7, bareWall);
+        put(open, 8, 0, 9, bareWall);
+        BlockJoints.resolve(open, joints);
+        int low = org.endstone.endlinkjava.protocol.latest.Java776Connections.ARM_LOW;
+        equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), false),
+                at(open, 8, 0, 8), "a wall with a straight run through it has no post");
+        equal(joints.withPost(joints.withArms(bareWall, 0, low, 0, 0), true),
+                at(open, 8, 0, 7), "and the wall at the end of that run does");
+
+        // What raises the post of a wall in a straight run is what stands on it. A block that
+        // raises a post without covering the arms - a torch is one - is the only thing that tells
+        // that path apart from the arms themselves.
+        int raiser = -1;
+        for (int candidate = 0; candidate < joints.size() && raiser < 0; candidate++) {
+            if (!joints.raisesPost(candidate)) {
+                continue;
+            }
+            boolean coversAnArm = false;
+            for (int side = 0; side < 4; side++) {
+                coversAnArm |= joints.makesArmTall(candidate, side);
+            }
+            if (!coversAnArm && !joints.isRaisedWallPost(candidate)) {
+                raiser = candidate;
+            }
+        }
+        check(raiser >= 0, "something raises a wall post without making its arms tall");
+
+        int[][] raised = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(raised[0], air);
+        put(raised, 8, 0, 8, bareWall);
+        put(raised, 8, 0, 7, bareWall);
+        put(raised, 8, 0, 9, bareWall);
+        put(raised, 8, 1, 8, raiser);
+        BlockJoints.resolve(raised, joints);
+        equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), true),
+                at(raised, 8, 0, 8), "a straight run under a raiser has a post after all");
+
+        // A wall under a wall whose own post is up raises its own, which is only right if the
+        // column is finished from the top down.
+        int[][] stacked = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(stacked[0], air);
+        put(stacked, 8, 0, 8, bareWall);
+        put(stacked, 8, 0, 7, bareWall);
+        put(stacked, 8, 0, 9, bareWall);
+        put(stacked, 8, 1, 8, bareWall);
+        BlockJoints.resolve(stacked, joints);
+        check(joints.isRaisedWallPost(at(stacked, 8, 1, 8)), "the wall on top is a post of its own");
+        equal(joints.withPost(joints.withArms(bareWall, low, low, 0, 0), true),
+                at(stacked, 8, 0, 8), "and the wall under it carries that post down");
+
+        // Nothing that has no arms is touched, and a column with nothing joinable in it is left
+        // exactly as it arrived.
+        int[][] plain = new int[][] {new int[Java776Chunk.SECTION_BLOCKS]};
+        java.util.Arrays.fill(plain[0], stone);
+        int[] before = plain[0].clone();
+        BlockJoints.resolve(plain, joints);
+        check(java.util.Arrays.equals(before, plain[0]), "a column of stone is left alone");
     }
 
     /**

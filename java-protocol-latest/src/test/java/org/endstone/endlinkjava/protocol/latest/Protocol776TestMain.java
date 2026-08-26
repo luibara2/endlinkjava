@@ -60,6 +60,7 @@ public final class Protocol776TestMain {
         test("chunk data and light structure", this::chunkVector);
         test("chunk block entity entries", this::chunkBlockEntities);
         test("generated light table", this::lightTable);
+        test("generated joining table", this::joiningTable);
         test("packed palette values pack low bits first", this::packedValues);
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
@@ -758,6 +759,100 @@ public final class Protocol776TestMain {
         equal(15, light.dampening(-1), "an unknown state is opaque");
         equal(15, light.dampening(light.size()), "and so is one past the end");
         equal(0, light.emission(-1), "an unknown state gives off nothing");
+    }
+
+    /**
+     * Bedrock puts no arms on a fence, a wall, a pane or a bar: it sends one state and its client
+     * decides from the neighbours, every frame. A Java client draws the state it is sent, so without
+     * this table a fence line is a row of separate posts.
+     */
+    private void joiningTable() throws Exception {
+        Java776Connections joints = Java776Connections.load();
+        Java776Facts facts = Java776Facts.load();
+        equal(32_366, joints.size(), "the table covers every block state");
+        check(joints.blocks() > 0, "and describes the blocks that decide their own arms");
+
+        int air = facts.requireBlockStateId("minecraft:air");
+        int stone = facts.requireBlockStateId("minecraft:stone");
+        int leaves = facts.requireBlockStateId("minecraft:oak_leaves");
+        check(!joints.joins(air) && !joints.joins(stone), "neither air nor stone has arms");
+
+        // Every joining block reaches its own kind, on every side, in every state it has. That is
+        // what a fence line is, and it is the one thing the table has to get right.
+        for (int stateId = 0; stateId < joints.size(); stateId++) {
+            if (!joints.joins(stateId)) {
+                continue;
+            }
+            for (int side = 0; side < Java776Connections.SIDES; side++) {
+                check(joints.reaches(stateId, stateId, side), "a joining block reaches its own kind");
+                check(joints.reaches(stateId, stone, side), "and reaches solid stone");
+                check(!joints.reaches(stateId, air, side), "and reaches nothing through air");
+                // Leaves are solid and are still not joined to: the game refuses the connection by
+                // name, which is why the answers have to come from it rather than from the shape.
+                check(!joints.reaches(stateId, leaves, side), "and does not reach leaves");
+                check(!joints.reaches(stateId, -1, side), "or a neighbour outside the column");
+            }
+        }
+
+        // A wall is the only joining block with a post, and its arms have three states rather than
+        // two. Writing arms into a state has to stay inside that state's own block.
+        int wall = -1;
+        int fence = -1;
+        for (int stateId = 0; stateId < joints.size() && (wall < 0 || fence < 0); stateId++) {
+            if (joints.hasPost(stateId)) {
+                wall = wall < 0 ? stateId : wall;
+            } else if (joints.joins(stateId)) {
+                fence = fence < 0 ? stateId : fence;
+            }
+        }
+        check(wall >= 0 && fence >= 0, "the table carries both a wall and a fence");
+        equal(3, joints.armStates(wall), "a wall's arm is none, low or tall");
+        equal(2, joints.armStates(fence), "a fence's arm is there or it is not");
+        equal(0, joints.armStates(stone), "and stone has no arms at all");
+
+        int bare = joints.withArms(fence, Java776Connections.ARM_NONE, Java776Connections.ARM_NONE,
+                Java776Connections.ARM_NONE, Java776Connections.ARM_NONE);
+        int reaching = joints.withArms(bare, Java776Connections.ARM_LOW, Java776Connections.ARM_NONE,
+                Java776Connections.ARM_NONE, Java776Connections.ARM_NONE);
+        check(reaching != bare, "an arm changes the state");
+        equal(bare, joints.withArms(reaching, Java776Connections.ARM_NONE,
+                Java776Connections.ARM_NONE, Java776Connections.ARM_NONE,
+                Java776Connections.ARM_NONE), "and taking it away puts the state back");
+        check(joints.joins(reaching), "a fence with an arm is still the same fence");
+
+        int raised = joints.withPost(wall, true);
+        int lowered = joints.withPost(wall, false);
+        check(raised != lowered, "a wall post is written into the state");
+        check(joints.isRaisedWallPost(raised), "and reads back as raised");
+        check(!joints.isRaisedWallPost(lowered), "or as lowered");
+        equal(stone, joints.withPost(stone, true), "a block with no post is left alone");
+
+        // What stands on a wall decides its arms and its post. Stone above makes every arm tall and
+        // raises the post; open air above does neither.
+        for (int side = 0; side < Java776Connections.SIDES; side++) {
+            check(joints.makesArmTall(stone, side), "stone above a wall makes its arm tall");
+            check(!joints.makesArmTall(air, side), "and air above it does not");
+        }
+        check(joints.raisesPost(stone), "stone above a wall raises its post");
+        check(!joints.raisesPost(air), "and air above it does not");
+
+        // The post rule itself. A wall with no arms is a post; one with a straight run through it is
+        // not, unless what stands on it says otherwise; and a tall run through it never is.
+        check(joints.postUp(Java776Connections.ARM_NONE, Java776Connections.ARM_NONE,
+                        Java776Connections.ARM_NONE, Java776Connections.ARM_NONE, false),
+                "a wall reaching nothing is a post");
+        check(!joints.postUp(Java776Connections.ARM_LOW, Java776Connections.ARM_LOW,
+                        Java776Connections.ARM_NONE, Java776Connections.ARM_NONE, false),
+                "a straight low run through it is not");
+        check(joints.postUp(Java776Connections.ARM_LOW, Java776Connections.ARM_LOW,
+                        Java776Connections.ARM_NONE, Java776Connections.ARM_NONE, true),
+                "unless what stands on it raises one");
+        check(!joints.postUp(Java776Connections.ARM_TALL, Java776Connections.ARM_TALL,
+                        Java776Connections.ARM_NONE, Java776Connections.ARM_NONE, true),
+                "and a tall run through it never is");
+        check(joints.postUp(Java776Connections.ARM_LOW, Java776Connections.ARM_NONE,
+                        Java776Connections.ARM_NONE, Java776Connections.ARM_NONE, false),
+                "a wall reaching only one way is a post");
     }
 
     /**

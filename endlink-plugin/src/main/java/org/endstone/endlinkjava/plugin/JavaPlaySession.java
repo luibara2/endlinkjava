@@ -29,6 +29,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Section;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Uniform;
 import org.endstone.endlinkjava.protocol.latest.Java776ChunkEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776Connections;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Light;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
@@ -118,6 +119,7 @@ final class JavaPlaySession {
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
     private final Java776ChunkEncoder chunkEncoder;
+    private final Java776Connections joints;
     private final BedrockBlockMapping blockMapping;
     private final int airStateId;
     private final int waterStateId;
@@ -192,6 +194,7 @@ final class JavaPlaySession {
                 biomeCount,
                 Java776Light.load()
         );
+        this.joints = Java776Connections.load();
     }
 
     /**
@@ -419,10 +422,13 @@ final class JavaPlaySession {
             List<NbtMap> bedrockBlockEntities
     ) {
         try {
-            // Bedrock decides a stair's corner on its own client from the stairs around it, every
-            // time it draws. A Java client draws the state it is sent, so the same decision has to
-            // be made here or every corner in the world is squared off.
+            // Bedrock decides a stair's corner, and every fence, wall, pane and bar's arms, on its
+            // own client from what stands around them, every time it draws. A Java client draws the
+            // state it is sent, so the same decisions have to be made here or every corner in the
+            // world is squared off and every fence line is a row of separate posts. Stairs go first:
+            // whether a fence reaches out to a stair depends on the face that stair's corner leaves.
             StairShapes.resolve(decoded, facts.blockStates());
+            BlockJoints.resolve(decoded, joints);
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
                 int[] blocks = index < decoded.length ? decoded[index] : null;
