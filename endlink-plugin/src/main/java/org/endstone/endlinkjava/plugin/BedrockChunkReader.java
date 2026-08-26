@@ -166,6 +166,9 @@ final class BedrockChunkReader {
      * space - becomes the liquid itself, which is how water in front of a wall or under a stair is
      * there at all. Anything else keeps the block, because a block that cannot be waterlogged and is
      * not air is the thing the player sees.
+     *
+     * <p>This is the only thing that puts water into a block: the palette is drained as it is read,
+     * so a block is wet here or it is dry.
      */
     private void merge(int[] blocks, int[] liquid, int airStateId) {
         for (int index = 0; index < blocks.length; index++) {
@@ -215,7 +218,11 @@ final class BedrockChunkReader {
                 unmapped[0]++;
                 javaState = airStateId;
             }
-            palette[index] = javaState;
+            // The liquid layer is what says a block stands in water, and it is read below. A state
+            // that arrives wet on its own is water no backend sent: some Bedrock states have only a
+            // waterlogged Java counterpart to map to, and a plaza decorated with coral then comes
+            // out with a block of water inside every piece of it.
+            palette[index] = blockStates.dry(javaState);
         }
 
         int[] javaStates = new int[SECTION_BLOCKS];

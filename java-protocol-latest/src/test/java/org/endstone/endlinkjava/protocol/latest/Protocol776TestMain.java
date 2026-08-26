@@ -59,6 +59,7 @@ public final class Protocol776TestMain {
         test("join game field order", this::joinGameVector);
         test("chunk data and light structure", this::chunkVector);
         test("chunk block entity entries", this::chunkBlockEntities);
+        test("generated light table", this::lightTable);
         test("packed palette values pack low bits first", this::packedValues);
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
@@ -657,7 +658,7 @@ public final class Protocol776TestMain {
         }
         Java776Chunk.Column column = new Java776Chunk.Column(
                 -2, 3, 0, List.of(new Java776Chunk.Dense(states, 4)));
-        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66).levelChunkWithLight(column);
+        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load()).levelChunkWithLight(column);
 
         JavaPacketReader input = new JavaPacketReader(packet);
         equal(0x2d, input.readVarInt(), "chunk data id");
@@ -692,13 +693,14 @@ public final class Protocol776TestMain {
 
         equal(0, input.readVarInt(), "block entity count");
 
-        // One real section plus the outer sections below and above (CHUNK-016). Sky light is per
-        // block rather than per section, so every section carries an array: the test column is solid
-        // in the strips where x is odd and empty where it is even, and the light has to follow that
+        // One real section plus the outer sections below and above (CHUNK-016). Light is per block
+        // rather than per section, so every section carries an array: the test column is solid in
+        // the strips where x is odd and empty where it is even, and the light has to follow that
         // rather than darkening the whole section because something in it is not air.
         equal(1, input.readVarInt(), "sky mask words");
         equal(0b111L, input.readLong(), "every section carries sky light values");
-        equal(0, input.readVarInt(), "block mask words");
+        equal(1, input.readVarInt(), "block mask words");
+        equal(0b111L, input.readLong(), "every section carries block light values");
         equal(0, input.readVarInt(), "empty sky mask words");
         equal(0, input.readVarInt(), "empty block mask words");
         equal(3, input.readVarInt(), "sky light array count");
@@ -710,14 +712,52 @@ public final class Protocol776TestMain {
         byte[] inside = input.readByteArray(4096);
         // A nibble pair is one even index and one odd index, and the index is (y<<8)|(z<<4)|x, so
         // the low nibble is an x-even block - open to the sky - and the high nibble an x-odd one,
-        // which has solid blocks above it all the way up.
+        // which has solid blocks above it all the way up. State 5 is one the generated table calls
+        // opaque, so the lit strips do not bleed sideways into it.
         check(allBytes(inside, (byte) 0x0f), "only the open strips of the column are lit");
 
         byte[] above = input.readByteArray(4096);
         check(allBytes(above, (byte) 0xff), "the section above the column is fully lit");
 
-        equal(0, input.readVarInt(), "block light array count");
+        equal(3, input.readVarInt(), "block light array count");
+        for (int index = 0; index < 3; index++) {
+            byte[] dark = input.readByteArray(4096);
+            check(allBytes(dark, (byte) 0x00), "nothing in the column gives off light");
+        }
         input.requireFullyRead();
+    }
+
+    /**
+     * Light is the one thing the other edition never sends, so all of it is worked out here, and
+     * what a block does to light is not something any packet or data report states.
+     *
+     * <p>Treating every non-air block as opaque - all that was possible before the table existed -
+     * puts a hard shadow under every flower, blackens every pane of glass, and renders every chest,
+     * sign and banner black, because a block entity is lit by the light at its own position and a
+     * block that stops light holds none.
+     */
+    private void lightTable() throws Exception {
+        Java776Light light = Java776Light.load();
+        Java776Facts facts = Java776Facts.load();
+        equal(light.size(), 32_366, "the table covers every block state");
+
+        int air = facts.requireBlockStateId("minecraft:air");
+        int stone = facts.requireBlockStateId("minecraft:stone");
+        equal(0, light.dampening(air), "air takes nothing out of the light");
+        equal(15, light.dampening(stone), "stone takes all of it");
+        equal(0, light.emission(air), "air gives off nothing");
+        check(light.passesSunlight(air), "sunlight falls through air");
+        check(!light.passesSunlight(stone), "and not through stone");
+
+        // Leaves are the reason a shadow is not all-or-nothing: they take one level, not fifteen.
+        int leaves = facts.requireBlockStateId("minecraft:oak_leaves");
+        equal(1, light.dampening(leaves), "leaves take one level out of the light");
+
+        // A state the table cannot cover is treated as a wall rather than as a hole, so a missing
+        // value costs a shadow rather than light leaking through a building.
+        equal(15, light.dampening(-1), "an unknown state is opaque");
+        equal(15, light.dampening(light.size()), "and so is one past the end");
+        equal(0, light.emission(-1), "an unknown state gives off nothing");
     }
 
     /**
@@ -734,7 +774,7 @@ public final class Protocol776TestMain {
                 List.of(
                         new Java776Chunk.BlockEntity(1, 70, 5, 3, noData),
                         new Java776Chunk.BlockEntity(15, -64, 0, 7, someData)));
-        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66).levelChunkWithLight(column);
+        byte[] packet = new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load()).levelChunkWithLight(column);
 
         JavaPacketReader input = new JavaPacketReader(packet);
         input.readVarInt();

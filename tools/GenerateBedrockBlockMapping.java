@@ -69,7 +69,7 @@ public final class GenerateBedrockBlockMapping {
         List<Map<String, Object>> palette = readPalette(palettePath);
         List<Map<String, Object>> javaToBedrock = readJavaToBedrock(mappingPath);
         Map<Integer, String> javaStateOwners = readJavaStateOwners(blocksReport);
-        Map<Integer, Integer> javaDefaultAffinity = readJavaDefaultAffinity(blocksReport);
+        StateFacts javaStateFacts = readJavaStateFacts(blocksReport);
 
         // Key every Bedrock palette entry by identifier plus its exact state set.
         Map<String, Integer> paletteIndex = new LinkedHashMap<>();
@@ -79,9 +79,10 @@ public final class GenerateBedrockBlockMapping {
 
         // Resolve each Java state to a palette entry. Several Java states legitimately collapse onto
         // one Bedrock state, because Bedrock does not carry every property Java has. Which of them
-        // is kept decides what the block looks like: see readJavaDefaultStates for why the lowest
-        // id is the wrong answer and the block default is the right one. The lowest id is still the
-        // tie-break among non-default states, so the choice stays deterministic either way.
+        // is kept decides what the block looks like: see readJavaStateFacts for why the lowest id is
+        // the wrong answer, why the block default is the right one for most properties, and why it
+        // is the wrong one for waterlogged. The lowest id remains the tie-break among equals, so the
+        // choice stays deterministic either way.
         int[] javaForPalette = new int[palette.size()];
         java.util.Arrays.fill(javaForPalette, -1);
         int resolved = 0;
@@ -99,9 +100,7 @@ public final class GenerateBedrockBlockMapping {
             }
             resolved++;
             int chosen = javaForPalette[index];
-            if (chosen < 0
-                    || javaDefaultAffinity.getOrDefault(javaState, 0)
-                            > javaDefaultAffinity.getOrDefault(chosen, 0)) {
+            if (chosen < 0 || javaStateFacts.better(javaState, chosen)) {
                 javaForPalette[index] = javaState;
             }
         }
@@ -169,9 +168,9 @@ public final class GenerateBedrockBlockMapping {
         return (List<Map<String, Object>>) root.get("bedrock_mappings");
     }
 
-    /** Maps each Java block-state id to the identifier of the block that owns it. */
     /**
-     * How many of each Java state's properties match its own block's default state.
+     * What the report says about each Java state, for choosing between states Bedrock cannot tell
+     * apart.
      *
      * <p>Bedrock does not carry every property Java has, so several Java states collapse onto one
      * Bedrock state and one of them has to be kept. Which one is not a free choice. Java orders a
@@ -183,12 +182,30 @@ public final class GenerateBedrockBlockMapping {
      * <p>Within one collapsed group the properties Bedrock <em>does</em> carry - a stair's facing,
      * its half - are identical across every member, so they contribute the same amount to every
      * score. Only the properties Bedrock leaves out can differ, and preferring agreement with the
-     * block default picks {@code waterlogged=false} and {@code shape=straight} for them, which is
-     * what a block with no neighbours and no water in it looks like.
+     * block default picks {@code shape=straight} for them, which is what a stair with no neighbours
+     * looks like.
+     *
+     * <p>Waterlogging is the exception and is decided before anything else. Java gives every coral,
+     * coral fan, sea pickle and conduit a default of {@code waterlogged=true}, because that is where
+     * they live, so default agreement fills a dry piece of coral decoration with a block of water.
+     * Bedrock has no such property at all: it keeps water in a second block layer, which the chunk
+     * reader folds in. Water chosen here is water no backend asked for and that nothing downstream
+     * can take away again.
      */
-    private static Map<Integer, Integer> readJavaDefaultAffinity(Path blocksReport) throws IOException {
+    private record StateFacts(Map<Integer, Integer> affinity, java.util.Set<Integer> waterlogged) {
+        /** Whether {@code candidate} is the better member of a collapsed group than {@code chosen}. */
+        boolean better(int candidate, int chosen) {
+            if (waterlogged.contains(candidate) != waterlogged.contains(chosen)) {
+                return !waterlogged.contains(candidate);
+            }
+            return affinity.getOrDefault(candidate, 0) > affinity.getOrDefault(chosen, 0);
+        }
+    }
+
+    private static StateFacts readJavaStateFacts(Path blocksReport) throws IOException {
         String json = Files.readString(blocksReport, StandardCharsets.UTF_8);
         Map<Integer, Integer> affinity = new LinkedHashMap<>();
+        java.util.Set<Integer> waterlogged = new java.util.TreeSet<>();
         int cursor = 0;
         while (true) {
             int keyStart = json.indexOf("\n  \"minecraft:", cursor);
@@ -221,16 +238,21 @@ public final class GenerateBedrockBlockMapping {
             }
             for (String state : stateBodies) {
                 int score = 0;
-                for (Map.Entry<String, String> property : readProperties(state).entrySet()) {
+                Map<String, String> properties = readProperties(state);
+                for (Map.Entry<String, String> property : properties.entrySet()) {
                     if (property.getValue().equals(defaults.get(property.getKey()))) {
                         score++;
                     }
                 }
-                affinity.put(readIntField(state, "\"id\""), score);
+                int id = readIntField(state, "\"id\"");
+                affinity.put(id, score);
+                if ("true".equals(properties.get("waterlogged"))) {
+                    waterlogged.add(id);
+                }
             }
             cursor = objectEnd;
         }
-        return affinity;
+        return new StateFacts(affinity, waterlogged);
     }
 
     /** The {@code properties} object of one state in the block report, or empty when it has none. */

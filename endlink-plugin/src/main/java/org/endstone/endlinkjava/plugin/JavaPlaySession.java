@@ -30,6 +30,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Uniform;
 import org.endstone.endlinkjava.protocol.latest.Java776ChunkEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.Java776Light;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
 import org.endstone.endlinkjava.protocol.latest.Java776Text;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatAcknowledgment;
@@ -188,7 +189,8 @@ final class JavaPlaySession {
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
                 airStateId,
-                biomeCount
+                biomeCount,
+                Java776Light.load()
         );
     }
 

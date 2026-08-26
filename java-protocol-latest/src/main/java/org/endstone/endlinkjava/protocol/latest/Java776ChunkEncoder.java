@@ -45,14 +45,22 @@ public final class Java776ChunkEncoder {
     private final int maxPacketBytes;
     private final int airStateId;
     private final int biomeRegistrySize;
+    private final Java776Light light;
 
     /**
      * @param maxPacketBytes    the encoder's byte budget for one chunk packet
      * @param airStateId        the generated {@code minecraft:air} state id, used for the non-air count
      * @param biomeRegistrySize the number of entries in the offered biome registry, which fixes the
      *                          direct biome palette width ({@code CHUNK-007})
+     * @param light             what each block state does to light, which is what the other edition
+     *                          never sends and its client works out for itself
      */
-    public Java776ChunkEncoder(int maxPacketBytes, int airStateId, int biomeRegistrySize) {
+    public Java776ChunkEncoder(
+            int maxPacketBytes,
+            int airStateId,
+            int biomeRegistrySize,
+            Java776Light light
+    ) {
         if (maxPacketBytes < 1) {
             throw new IllegalArgumentException("maxPacketBytes must be positive");
         }
@@ -65,16 +73,20 @@ public final class Java776ChunkEncoder {
         this.maxPacketBytes = maxPacketBytes;
         this.airStateId = airStateId;
         this.biomeRegistrySize = biomeRegistrySize;
+        this.light = Objects.requireNonNull(light, "light");
     }
 
     /** Encodes one column, with full sky light above the surface and no block light. */
     public byte[] levelChunkWithLight(Column column) throws JavaProtocolException {
         Objects.requireNonNull(column, "column");
         JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        int height = column.sections().size() * 16;
+        int[] states = flatten(column, height);
+
         output.writeVarInt(PACKET_ID)
                 .writeInt(column.chunkX())
                 .writeInt(column.chunkZ());
-        writeHeightmaps(output, column);
+        writeHeightmaps(output, states, height);
 
         JavaPacketWriter sections = new JavaPacketWriter(maxPacketBytes);
         for (Section section : column.sections()) {
@@ -83,7 +95,7 @@ public final class Java776ChunkEncoder {
         output.writeByteArray(sections.toByteArray(), maxPacketBytes);
 
         writeBlockEntities(output, column);
-        writeLight(output, column);
+        writeLight(output, states, height);
         return output.toByteArray();
     }
 
@@ -186,25 +198,52 @@ public final class Java776ChunkEncoder {
         writePackedValues(output, values, DIRECT_BLOCK_BITS);
     }
 
-    private void writeHeightmaps(JavaPacketWriter output, Column column) throws JavaProtocolException {
+    private void writeHeightmaps(JavaPacketWriter output, int[] states, int height)
+            throws JavaProtocolException {
         int[] surface = new int[HEIGHTMAP_COLUMNS];
-        int topY = column.minimumY() + column.sections().size() * 16 - 1;
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
-                int height = 0;
-                for (int y = topY; y >= column.minimumY(); y--) {
-                    if (column.blockStateIdAt(x, y, z) != airStateId) {
-                        // Values are offsets from minimumY - 1, so an empty column is 0 (CHUNK-013).
-                        height = y - (column.minimumY() - 1);
-                        break;
-                    }
+        for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
+            int top = 0;
+            for (int y = height - 1; y >= 0; y--) {
+                if (states[y * HEIGHTMAP_COLUMNS + strip] != airStateId) {
+                    // Values are offsets from minimumY - 1, so an empty column is 0 (CHUNK-013).
+                    top = y + 1;
+                    break;
                 }
-                surface[(z << 4) | x] = height;
             }
+            surface[strip] = top;
         }
         output.writeVarInt(2);
         writeHeightmap(output, HEIGHTMAP_WORLD_SURFACE, surface);
         writeHeightmap(output, HEIGHTMAP_MOTION_BLOCKING, surface);
+    }
+
+    /**
+     * The column's block states in one array, indexed {@code (y * 256 + (z << 4) + x)} with y
+     * measured from the bottom of the column.
+     *
+     * <p>Light is worked out by walking the whole column several times over. Reading each block
+     * through the section list costs a division and a cast on every one of the hundred thousand
+     * positions, several times per column, for a value that does not change while it is being read.
+     */
+    private static int[] flatten(Column column, int height) {
+        int[] states = new int[height * HEIGHTMAP_COLUMNS];
+        int minimumY = column.minimumY();
+        for (int index = 0; index < column.sections().size(); index++) {
+            Section section = column.sections().get(index);
+            int base = index * 16 * HEIGHTMAP_COLUMNS;
+            if (section instanceof Uniform uniform) {
+                Arrays.fill(states, base, base + 16 * HEIGHTMAP_COLUMNS, uniform.blockStateId());
+                continue;
+            }
+            Dense dense = (Dense) section;
+            for (int offset = 0; offset < Java776Chunk.SECTION_BLOCKS; offset++) {
+                states[base + offset] = dense.blockStateIdAt(offset);
+            }
+        }
+        if (minimumY % 16 != 0) {
+            throw new IllegalStateException("minimumY must be section aligned");
+        }
+        return states;
     }
 
     private static void writeHeightmap(JavaPacketWriter output, int type, int[] values)
@@ -216,77 +255,113 @@ public final class Java776ChunkEncoder {
     }
 
     /**
-     * Writes sky light for the column, computed here because the other edition never sends any.
+     * Writes both kinds of light for the column, computed here because the other edition sends none.
      *
      * <p>A Bedrock server transmits no light at all: its client works light out locally. A Java
      * client does not, so anything this leaves out renders black.
      *
-     * <p>Direct sunlight alone is not enough. It lights the top of every block that can see the sky
-     * and leaves everything else at zero, which puts a hard edge under every overhang, turns the
-     * face of every building black, and stripes a floor under a tree light-dark-light by column. Sky
-     * light therefore spreads sideways from where it lands, one level per block, the way it does on
-     * both editions. Only air carries it; anything else stops it, so a wall still casts a shadow.
+     * <p>Sky light falls straight down every strip while nothing takes anything out of it - through
+     * air, glass, a flower, a sign - and then spreads outwards, losing whatever each block it enters
+     * takes. Block light does the same from every torch, lantern, campfire and pool of lava.
      *
-     * <p>The spread stops at the column's own walls, because a neighbouring column is not available
-     * here. That leaves a seam at a chunk boundary under an overhang and nowhere else. Block light -
-     * torches, lanterns, glowstone - is still not translated at all, so an enclosed room is dark
-     * however well lit it is.
+     * <p>Both stop at the column's own walls, because a neighbouring column is not available here.
+     * That leaves a seam at a chunk boundary under an overhang and beside a light source, and
+     * nowhere else.
      */
-    private void writeLight(JavaPacketWriter output, Column column) throws JavaProtocolException {
+    private void writeLight(JavaPacketWriter output, int[] states, int height)
+            throws JavaProtocolException {
         // Masks cover one section below and one above the column, so real section i is bit i + 1
         // (CHUNK-016).
-        int sectionCount = column.sections().size();
+        int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
-        int height = sectionCount * 16;
-        byte[] sky = skyLight(column, height);
+        byte[] sky = skyLight(states, height);
+        byte[] block = blockLight(states, height);
 
-        long[] skyMask = new long[(lightSections + 63) / 64];
+        long[] mask = new long[(lightSections + 63) / 64];
         for (int index = 0; index < lightSections; index++) {
-            skyMask[index >> 6] |= 1L << (index & 63);
+            mask[index >> 6] |= 1L << (index & 63);
         }
 
-        writeBitSet(output, skyMask);
-        writeBitSet(output, new long[0]);   // No block light is translated yet.
-        writeBitSet(output, new long[0]);   // Every sky section carries values, so none is empty.
+        writeBitSet(output, mask);
+        writeBitSet(output, mask);
+        writeBitSet(output, new long[0]);   // Every section carries values, so none is empty.
         writeBitSet(output, new long[0]);
 
         output.writeVarInt(lightSections);
         byte[] nibbles = new byte[LIGHT_ARRAY_BYTES];
         for (int index = 0; index < lightSections; index++) {
-            packSkyLight(nibbles, sky, (index - 1) * 16, height);
+            packLight(nibbles, sky, (index - 1) * 16, height, MAX_LIGHT);
             output.writeByteArray(nibbles, LIGHT_ARRAY_BYTES);
         }
-        output.writeVarInt(0);
+        output.writeVarInt(lightSections);
+        for (int index = 0; index < lightSections; index++) {
+            // Nothing outside the column emits, so the sections beyond it are dark at both ends.
+            packLight(nibbles, block, (index - 1) * 16, height, (byte) 0);
+            output.writeByteArray(nibbles, LIGHT_ARRAY_BYTES);
+        }
     }
 
     /**
-     * One sky-light level per block in the column, indexed {@code (y * 16 + z) * 16 + x} with y
+     * One sky-light level per block in the column, indexed {@code (y * 256 + (z << 4) + x)} with y
      * measured from the bottom of the column.
+     *
+     * <p>Direct sunlight alone is not enough. It lights the top of every block that can see the sky
+     * and leaves everything else at zero, which puts a hard edge under every overhang and turns the
+     * face of every building black. Sky light therefore spreads sideways from where it lands, losing
+     * what each block it enters takes out of it.
      */
-    private byte[] skyLight(Column column, int height) {
-        byte[] sky = new byte[height * HEIGHTMAP_COLUMNS];
-        int[] queue = new int[sky.length];
-        int tail = 0;
+    private byte[] skyLight(int[] states, int height) {
+        byte[] sky = new byte[states.length];
+        IntQueue queue = new IntQueue(states.length);
 
-        // Sunlight falls straight down each strip until something stops it, losing nothing on the
-        // way. Only the lowest lit block of a strip needs to seed the spread: everything above it is
-        // already at full strength and can light nothing brighter.
+        // Sunlight falls straight down a strip until something takes light out of it, losing nothing
+        // on the way. A pane of glass, a flower and a sign are all transparent to it, which is why
+        // this is not the same question as whether the block is air.
         for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
-            int x = strip & 15;
-            int z = strip >> 4;
             for (int y = height - 1; y >= 0; y--) {
-                if (column.blockStateIdAt(x, column.minimumY() + y, z) != airStateId) {
+                int at = y * HEIGHTMAP_COLUMNS + strip;
+                if (!light.passesSunlight(states[at])) {
                     break;
                 }
-                int at = y * HEIGHTMAP_COLUMNS + strip;
                 sky[at] = MAX_LIGHT;
-                queue[tail++] = at;
+                queue.add(at);
             }
         }
+        return spread(states, sky, queue, height);
+    }
 
-        for (int head = 0; head < tail; head++) {
-            int at = queue[head];
-            int level = sky[at];
+    /**
+     * One block-light level per block in the column.
+     *
+     * <p>Torches, lanterns, glowstone and lava are the only reason an enclosed room is not black,
+     * and they are the whole of it: sky light does not reach inside a building.
+     */
+    private byte[] blockLight(int[] states, int height) {
+        byte[] block = new byte[states.length];
+        IntQueue queue = new IntQueue(1_024);
+        for (int at = 0; at < states.length; at++) {
+            int emission = light.emission(states[at]);
+            if (emission > 0) {
+                block[at] = (byte) emission;
+                queue.add(at);
+            }
+        }
+        return spread(states, block, queue, height);
+    }
+
+    /**
+     * Spreads what is already lit outwards, one block at a time, until nothing gets brighter.
+     *
+     * <p>A block takes its own dampening out of whatever enters it, and never less than one, which
+     * is what makes light fade with distance at all. A position joins the queue only when it gets
+     * brighter, and no position can get brighter more than fifteen times, so the walk terminates -
+     * but a dim source reached before a bright one does put the same position in twice, which is why
+     * the queue grows rather than being sized to the column.
+     */
+    private byte[] spread(int[] states, byte[] levels, IntQueue queue, int height) {
+        for (int head = 0; head < queue.size(); head++) {
+            int at = queue.get(head);
+            int level = levels[at];
             if (level <= 1) {
                 continue;
             }
@@ -303,37 +378,63 @@ public final class Java776ChunkEncoder {
                     continue;
                 }
                 int next = nextY * HEIGHTMAP_COLUMNS + (nextZ << 4) + nextX;
-                if (sky[next] >= level - 1
-                        || column.blockStateIdAt(nextX, column.minimumY() + nextY, nextZ) != airStateId) {
+                int reduced = level - Math.max(1, light.dampening(states[next]));
+                if (reduced <= levels[next]) {
                     continue;
                 }
-                sky[next] = (byte) (level - 1);
-                queue[tail++] = next;
+                levels[next] = (byte) reduced;
+                queue.add(next);
             }
         }
-        return sky;
+        return levels;
+    }
+
+    /** A growable list of positions still to spread light from, without boxing each one. */
+    private static final class IntQueue {
+        private int[] values;
+        private int size;
+
+        private IntQueue(int capacity) {
+            values = new int[Math.max(16, capacity)];
+        }
+
+        void add(int value) {
+            if (size == values.length) {
+                values = Arrays.copyOf(values, values.length * 2);
+            }
+            values[size++] = value;
+        }
+
+        int get(int index) {
+            return values[index];
+        }
+
+        int size() {
+            return size;
+        }
     }
 
     /**
-     * Packs one section of the computed light into nibbles. A light array is indexed the way Java
+     * Packs one section of computed light into nibbles. A light array is indexed the way Java
      * indexes blocks - {@code (y << 8) | (z << 4) | x} - at four bits per block, low nibble first.
      *
      * <p>{@code baseY} is measured from the bottom of the column, so the section below it is
-     * negative and the one above it runs past the top; both are outside the world and stay dark
-     * below and fully lit above.
+     * negative and the one above it runs past the top. Both are outside the world: below is always
+     * dark, and above is {@code outside}, which is full daylight for sky light and nothing at all
+     * for block light.
      */
-    private static void packSkyLight(byte[] nibbles, byte[] sky, int baseY, int height) {
+    private static void packLight(byte[] nibbles, byte[] levels, int baseY, int height, byte outside) {
         Arrays.fill(nibbles, (byte) 0);
         for (int y = 0; y < 16; y++) {
             int columnY = baseY + y;
             for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
                 int level;
                 if (columnY >= height) {
-                    level = MAX_LIGHT;
+                    level = outside;
                 } else if (columnY < 0) {
                     level = 0;
                 } else {
-                    level = sky[columnY * HEIGHTMAP_COLUMNS + strip];
+                    level = levels[columnY * HEIGHTMAP_COLUMNS + strip];
                 }
                 if (level == 0) {
                     continue;

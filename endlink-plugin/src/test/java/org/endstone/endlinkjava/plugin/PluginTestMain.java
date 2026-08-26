@@ -129,6 +129,7 @@ public final class PluginTestMain {
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
         test("stair corners are resolved from neighbours", this::stairCorners);
         test("the liquid layer waterlogs the block layer", this::bedrockLiquidLayer);
+        test("no block arrives already holding water", this::bedrockNothingArrivesWet);
         test("a sub-chunk reply carries the block entities that follow its section",
                 this::bedrockBlockEntities);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
@@ -1187,6 +1188,78 @@ public final class PluginTestMain {
         } finally {
             data.release();
         }
+    }
+
+    /**
+     * Whether a block stands in water is the liquid layer's answer and nothing else's.
+     *
+     * <p>Bedrock has no waterlogged property. Where several Java states collapse onto one Bedrock
+     * state the mapping now keeps the dry one, but it does not always have the choice: Bedrock
+     * spends a live sea pickle's spare state on whether the pickle is dead rather than on the water,
+     * so its only Java counterpart is a waterlogged one. Left alone, a plaza decorated with coral
+     * and pickles arrives with a block of water inside every piece of it - water no backend sent,
+     * and that nothing downstream can take away again.
+     */
+    private void bedrockNothingArrivesWet() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        Java776Facts facts = Java776Facts.load();
+        Java776BlockStates states = facts.blockStates();
+
+        // Draining is total: nothing in the palette survives it still holding water.
+        int forcedWet = -1;
+        int dryButWaterloggable = 0;
+        for (int index = 0; index < mapping.size(); index++) {
+            int javaState = mapping.javaStateForPaletteIndex(index);
+            if (javaState == BedrockBlockMapping.UNMAPPED) {
+                continue;
+            }
+            if (states.isWaterlogged(javaState)) {
+                if (forcedWet < 0) {
+                    forcedWet = index;
+                }
+                check(!states.isWaterlogged(states.dry(javaState)), "draining leaves nothing wet");
+            } else if (states.waterlogged(javaState) != javaState) {
+                dryButWaterloggable++;
+            }
+        }
+        check(dryButWaterloggable > 0, "the palette resolves to blocks that can hold water");
+        check(forcedWet >= 0, "the palette carries a state that can only be mapped wet");
+
+        // And the reader does the draining, so a section carrying only that entry comes out dry.
+        ByteBuf data = Unpooled.buffer();
+        try {
+            data.writeByte(9);      // sub-chunk version carrying its own Y index
+            data.writeByte(1);      // one storage, so there is no liquid layer at all
+            data.writeByte(0);      // section Y index
+            data.writeByte((1 << 1) | 1);   // one bit per block, runtime ids
+            for (int word = 0; word < (4096 + 31) / 32; word++) {
+                data.writeIntLE(0);
+            }
+            writeBedrockVarInt(data, 1);
+            writeBedrockVarInt(data, forcedWet);
+
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false, states,
+                    facts.requireBlockStateId("minecraft:water"));
+            BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
+            int decoded = column.sections()[0][0];
+            check(!states.isWaterlogged(decoded), "a section with no liquid layer decodes dry");
+            equal(states.dry(mapping.javaStateForPaletteIndex(forcedWet)), decoded,
+                    "the block is otherwise the one the palette named");
+        } finally {
+            data.release();
+        }
+
+        // The property all of this rests on: index zero of a waterloggable run is the wet one.
+        int dry = -1;
+        for (int candidate = 0; candidate < 40_000 && dry < 0; candidate++) {
+            if (states.waterlogged(candidate) != candidate) {
+                dry = candidate;
+            }
+        }
+        check(dry >= 0, "the catalog carries a waterloggable block");
+        check(!states.isWaterlogged(dry), "a dry state does not claim to hold water");
+        check(states.isWaterlogged(states.waterlogged(dry)), "its wet form does");
+        equal(dry, states.dry(states.waterlogged(dry)), "draining is the inverse of waterlogging");
     }
 
     private static void writeBedrockVarInt(ByteBuf buffer, int value) {

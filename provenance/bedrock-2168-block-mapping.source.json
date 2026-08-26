@@ -73,14 +73,14 @@
       "Verify each input against its pinned digest and refuse any other artifact.",
       "Key every Bedrock palette entry by identifier plus its exact state set.",
       "Resolve each of the 32,366 Java block states to a Bedrock entry, defaulting the Bedrock identifier to the Java block's own and adding the minecraft namespace when the mapping omits it.",
-      "Where several Java states collapse onto one Bedrock state, keep the one whose properties agree most with its own block's default state, then the lowest id. Bedrock omits properties Java has, and the lowest colliding id is the waterlogged, straight-shaped one.",
+      "Where several Java states collapse onto one Bedrock state, keep the dry one first, then the one whose properties agree most with its own block's default state, then the lowest id. Bedrock omits properties Java has, and the lowest colliding id is the waterlogged, straight-shaped one; the block default is the right guide for every omitted property except waterlogging, which every coral, coral fan, sea pickle and conduit defaults to true and which the chunk's own liquid layer is what actually decides.",
       "Emit one line per Bedrock palette entry, in palette order, carrying only the network id and the Java state id; a Bedrock state with no Java counterpart emits -1.",
       "Discard every identifier, state name, version field and input file structure."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "ac9a78cc8e9ad9f4985baec7f29d227da93ccbf71889fde9177821f6e56721f2",
+    "sha256": "7c572269dffded604870d91f3e657e9eb166307ca2dd0e7790b2d17197c3e99c",
     "size_bytes": 311217
   },
   "review": {

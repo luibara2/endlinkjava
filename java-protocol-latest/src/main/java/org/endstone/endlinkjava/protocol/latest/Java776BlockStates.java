@@ -168,13 +168,43 @@ public final class Java776BlockStates {
      * underwater there arrives here looking dry.
      */
     public int waterlogged(int stateId) {
+        int index = waterRun(stateId);
+        // Index zero of the property is "true", so a dry state sits exactly one stride above its wet
+        // one and a wet state is already where it needs to be.
+        return index < 0 || isWaterlogged(stateId) ? stateId : stateId - waterStride[index];
+    }
+
+    /**
+     * The same block with no water in it, or {@code stateId} unchanged when it holds none.
+     *
+     * <p>Whether a block stands in water is the chunk's own liquid layer to say. Some Bedrock states
+     * have only a waterlogged Java counterpart to map to - a live sea pickle is one - so a block can
+     * arrive wet without any liquid layer having asked for it, and water put there by the mapping is
+     * water nothing downstream can take away again.
+     */
+    public int dry(int stateId) {
+        int index = waterRun(stateId);
+        return index < 0 || !isWaterlogged(stateId) ? stateId : stateId + waterStride[index];
+    }
+
+    /**
+     * Whether this state already holds water.
+     *
+     * <p>Not the same question as {@link #waterlogged(int)} returning the state unchanged: that is
+     * also true of every block that cannot hold water at all.
+     */
+    public boolean isWaterlogged(int stateId) {
+        int index = waterRun(stateId);
+        return index >= 0 && (stateId - waterMinimum[index]) / waterStride[index] % 2 == 0;
+    }
+
+    /** The waterloggable run {@code stateId} belongs to, or -1 when it belongs to none. */
+    private int waterRun(int stateId) {
         int at = Arrays.binarySearch(waterMinimum, stateId);
         int index = at >= 0 ? at : -at - 2;
         if (index < 0 || stateId - waterMinimum[index] >= waterCount[index]) {
-            return stateId;
+            return -1;
         }
-        int stride = waterStride[index];
-        // Index zero is "true", so a dry state sits exactly one stride above its wet one.
-        return (stateId - waterMinimum[index]) / stride % 2 == 1 ? stateId - stride : stateId;
+        return index;
     }
 }
