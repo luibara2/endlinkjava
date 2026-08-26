@@ -54,13 +54,14 @@
       "Cover the packets a real 26.2 client sends unprompted: its own brand in configuration and play, client_information in play, and untranslated identifiers, all of which must be tolerated rather than fatal, with a bounded failure when configuration never finishes.",
       "Drive the Bedrock client half of the join - both resource-pack exchanges, the chunk-radius request, the spawn acknowledgment and authoritative movement input - and encode every packet it produces through the real 2168 codec so a null field cannot reach a live backend.",
       "Decode a hand-built Bedrock section to prove the bit packing and the x-major to y-major index transposition, and resolve the Bedrock block mapping in both addressing modes.",
-      "Assert the resource-pack exchange is answered in two distinct stages, which is what a real backend requires before it will send Start Game."
+      "Assert the resource-pack exchange is answered in two distinct stages, which is what a real backend requires before it will send Start Game.",
+      "Relay a Bedrock player list to the loopback client and read the Java tab list off the socket, including that the action belongs to each entry rather than to the packet, that a player already listed is not added twice, and that a gamertag becomes a legal profile name."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "6ba69abdb66c8db4fc9f303f6595fa69c9a23c629d67ab2543aa5e1cca04ee8a",
-    "size_bytes": 114010
+    "sha256": "6a5603fe1f40887ef77acdcc4d3655f43fc520482af3716a89015b3a52697c42",
+    "size_bytes": 120692
   },
   "review": {
     "status": "approved",

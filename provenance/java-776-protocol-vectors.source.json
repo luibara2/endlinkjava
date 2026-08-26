@@ -57,13 +57,14 @@
       "Add byte-exact brand plugin message, Registry Data, Tags, and play-disconnect vectors, and catalog order, duplicate, and index-bound rejection cases.",
       "Add Join Game field-order, chunk palette/heightmap/light-mask, bit-packing, and generated-catalog vectors.",
       "Cover serverbound plugin messages and the tolerated-unknown-identifier decoding introduced after the first live client test.",
-      "Assert the generated tag groups exist and index the very registries the catalog offers, after a live client refused to load registries without them."
+      "Assert the generated tag groups exist and index the very registries the catalog offers, after a live client refused to load registries without them.",
+      "Assert the tab-list packets field by field: the action set a listed addition writes, an empty property list where a Java skin would be, a nullable display name, and the removal packet, with duplicate and over-long entries refused."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "d80b1675326c7e5896bb5a752fd9bd134de9d6a902eac4e6f87dd545966ae98d",
-    "size_bytes": 57171
+    "sha256": "7731734767deaf4bf0eeaf1f93e2622c92a1f91b11ba345c18d5ecf1185e1746",
+    "size_bytes": 59895
   },
   "review": {
     "status": "approved",

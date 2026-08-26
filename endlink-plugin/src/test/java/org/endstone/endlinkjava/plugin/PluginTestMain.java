@@ -16,6 +16,7 @@ import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ResourcePackClientResponsePacket;
@@ -44,6 +45,7 @@ import org.endstone.endlinkjava.auth.ProfileProperty;
 import org.endstone.endlinkjava.auth.SessionVerificationRequest;
 import org.endstone.endlinkjava.auth.SessionVerifier;
 import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
@@ -73,6 +75,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -134,6 +137,8 @@ public final class PluginTestMain {
         test("no block arrives already holding water", this::bedrockNothingArrivesWet);
         test("a sub-chunk reply carries the block entities that follow its section",
                 this::bedrockBlockEntities);
+        test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
+        test("tab list changes relay to the Java client", this::tabListRelay);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -1554,6 +1559,121 @@ public final class PluginTestMain {
                     readNbtText(Arrays.copyOf(remaining, remaining.length - 1)),
                     "backend chat reaches the Java client");
         }
+    }
+
+    private void bedrockTabList() throws Exception {
+        BedrockTabList roster = new BedrockTabList();
+        UUID gamertag = UUID.randomUUID();
+        UUID coloured = UUID.randomUUID();
+        UUID foreign = UUID.randomUUID();
+
+        BedrockTabList.Update added = roster.apply(playerList(
+                PlayerListPacket.Action.ADD,
+                Map.of(gamertag, "Cool Guy 42", coloured, "§cRed§r", foreign, "こん")));
+        equal(3, added.added().size(), "three players are new");
+        check(added.removed().isEmpty(), "and none have left");
+        Map<UUID, TabListEntry> byId = new java.util.HashMap<>();
+        for (TabListEntry entry : added.added()) {
+            byId.put(entry.playerId(), entry);
+        }
+        equal("Cool_Guy_42", byId.get(gamertag).name(), "a gamertag's spaces become underscores");
+        check(byId.get(gamertag).displayName() != null, "and the real name is still drawn");
+        equal("Red", byId.get(coloured).name(), "section codes are not part of a profile name");
+        equal(foreign.toString().substring(0, 8), byId.get(foreign).name(),
+                "a name with nothing legal in it falls back to the head of its own uuid");
+
+        check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "Cool Guy 42")))
+                .isEmpty(), "a player already listed is not added twice");
+        equal(3, roster.snapshot().size(), "and the roster still holds three");
+
+        BedrockTabList.Update removed = roster.apply(
+                playerList(PlayerListPacket.Action.REMOVE, Map.of(coloured, "")));
+        equal(List.of(coloured), removed.removed(), "the player who left is named");
+        check(removed.added().isEmpty(), "and nobody arrived with them");
+        equal(2, roster.snapshot().size(), "the roster shrank");
+        check(roster.apply(playerList(PlayerListPacket.Action.REMOVE, Map.of(coloured, "")))
+                .isEmpty(), "removing them again changes nothing");
+
+        UUID arriving = UUID.randomUUID();
+        BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));
+        equal(1, mixed.added().size(), "one player arrived in a packet that also removed one");
+        equal(arriving, mixed.added().get(0).playerId(), "and it is the one that was added");
+        equal(List.of(gamertag), mixed.removed(), "the other left in the same packet");
+
+        Map<UUID, String> crowd = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < BedrockTabList.MAX_ENTRIES + 8; index++) {
+            crowd.put(UUID.randomUUID(), "Player" + index);
+        }
+        roster.apply(playerList(PlayerListPacket.Action.ADD, crowd));
+        equal(BedrockTabList.MAX_ENTRIES, roster.snapshot().size(), "the roster is bounded");
+    }
+
+    private void tabListRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            UUID listed = UUID.randomUUID();
+            acceptor.transport.get().sendToFrontend(
+                    playerList(PlayerListPacket.Action.ADD, Map.of(listed, "Cool Guy")));
+
+            JavaPacketReader update = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x46, update.readVarInt(), "player_info_update reaches the client");
+            equal(0x29, update.readUnsignedByte(), "as a listed addition with a display name");
+            equal(1, update.readVarInt(), "one entry");
+            equal(listed, update.readUuid(), "the player who joined");
+            equal("Cool_Guy", update.readString(16), "under a legal profile name");
+            equal(0, update.readVarInt(), "with no skin");
+            check(update.readBoolean(), "listed");
+            check(update.readBoolean(), "and drawn under its real name");
+
+            // Listing the same player again says nothing, which is what the removal that follows
+            // proves: it is the next packet the client sees.
+            acceptor.transport.get().sendToFrontend(
+                    playerList(PlayerListPacket.Action.ADD, Map.of(listed, "Cool Guy")));
+            acceptor.transport.get().sendToFrontend(
+                    playerList(PlayerListPacket.Action.REMOVE, Map.of(listed, "")));
+
+            JavaPacketReader removal = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x45, removal.readVarInt(), "player_info_remove reaches the client");
+            equal(1, removal.readVarInt(), "one departure");
+            equal(listed, removal.readUuid(), "the player who left");
+            removal.requireFullyRead();
+        }
+    }
+
+    /**
+     * One player list packet as the 1.26 codec produces it: the action belongs to each entry, and the
+     * packet's own deprecated action carries only the first one.
+     */
+    @SuppressWarnings("deprecation")
+    private static PlayerListPacket playerList(PlayerListPacket.Action action, Map<UUID, String> players) {
+        PlayerListPacket packet = new PlayerListPacket();
+        packet.setAction(action);
+        for (Map.Entry<UUID, String> player : players.entrySet()) {
+            PlayerListPacket.Entry entry = new PlayerListPacket.Entry(player.getKey());
+            entry.setAction(action);
+            entry.setName(player.getValue());
+            packet.getEntries().add(entry);
+        }
+        return packet;
+    }
+
+    /** One packet that both adds and removes, which one entry-per-action packet is free to do. */
+    private static PlayerListPacket mixedPlayerList(UUID arriving, String name, UUID leaving) {
+        PlayerListPacket packet = new PlayerListPacket();
+        PlayerListPacket.Entry added = new PlayerListPacket.Entry(arriving);
+        added.setAction(PlayerListPacket.Action.ADD);
+        added.setName(name);
+        PlayerListPacket.Entry removed = new PlayerListPacket.Entry(leaving);
+        removed.setAction(PlayerListPacket.Action.REMOVE);
+        packet.getEntries().add(added);
+        packet.getEntries().add(removed);
+        return packet;
     }
 
     private static <T extends BedrockPacket> T awaitPacket(

@@ -66,6 +66,7 @@ public final class Protocol776TestMain {
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
         test("position correction fields", this::positionCorrection);
+        test("tab list add and remove vectors", this::tabListVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1045,6 +1046,52 @@ public final class Protocol776TestMain {
             equal(0, input.available(), "NBT trailing bytes");
             return text;
         }
+    }
+
+    private void tabListVectors() throws Exception {
+        UUID plain = new UUID(0x0011223344556677L, 0x8899aabbccddeeffL);
+        UUID drawn = new UUID(1L, 2L);
+        byte[] packet = encoder.playerInfoAdd(List.of(
+                new TabListEntry(plain, "Steve"),
+                new TabListEntry(drawn, "Cool_Guy", Java776Text.literal("Cool Guy"))));
+
+        JavaPacketReader input = new JavaPacketReader(packet);
+        equal(0x46, input.readVarInt(), "player_info_update is packet 70");
+        // ADD_PLAYER | UPDATE_LISTED | UPDATE_DISPLAY_NAME, one bit per action in declaration order.
+        equal(0x29, input.readUnsignedByte(), "action set");
+        equal(2, input.readVarInt(), "entry count");
+
+        equal(plain, input.readUuid(), "first uuid");
+        equal("Steve", input.readString(16), "first profile name");
+        equal(0, input.readVarInt(), "no profile properties, so no skin");
+        check(input.readBoolean(), "listed");
+        check(!input.readBoolean(), "a name that needs no display name carries none");
+
+        equal(drawn, input.readUuid(), "second uuid");
+        equal("Cool_Guy", input.readString(16), "second profile name");
+        equal(0, input.readVarInt(), "no profile properties");
+        check(input.readBoolean(), "listed");
+        check(input.readBoolean(), "a display name is present");
+        bytes(Java776Text.literal("Cool Guy").toNbt(), input.readRemaining(), "display name component");
+
+        JavaPacketReader removal = new JavaPacketReader(encoder.playerInfoRemove(List.of(plain, drawn)));
+        equal(0x45, removal.readVarInt(), "player_info_remove is packet 69");
+        equal(2, removal.readVarInt(), "removed count");
+        equal(plain, removal.readUuid(), "first removed uuid");
+        equal(drawn, removal.readUuid(), "second removed uuid");
+        removal.requireFullyRead();
+
+        expectIllegalArgument(() -> encoder.playerInfoAdd(List.of()), "an empty addition");
+        expectIllegalArgument(() -> encoder.playerInfoRemove(List.of()), "an empty removal");
+        expectIllegalArgument(
+                () -> encoder.playerInfoAdd(List.of(
+                        new TabListEntry(plain, "Steve"), new TabListEntry(plain, "Steve"))),
+                "the same player listed twice");
+        expectIllegalArgument(() -> new TabListEntry(plain, ""), "an empty profile name");
+        expectIllegalArgument(() -> new TabListEntry(plain, "seventeen_chars_x"),
+                "a profile name longer than sixteen characters");
+        expectIllegalArgument(() -> new TabListEntry(plain, "new\nline"),
+                "a profile name with a control character");
     }
 
     private static void expectIllegalArgument(ThrowingRunnable action, String description) throws Exception {

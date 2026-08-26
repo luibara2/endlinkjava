@@ -1,0 +1,157 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * The tab list, kept as a Java client needs to be told it rather than as the other edition sends it.
+ *
+ * <p>Bedrock sends one list packet per change, adding and removing by uuid, and expects its client to
+ * hold the rest. Java is told the same way, so this keeps the roster only to answer two questions the
+ * wire cannot: what has genuinely changed, and what the whole list is, for the client that has just
+ * joined and was not there for any of the changes.
+ *
+ * <p>A name is the other thing that does not cross over. Java treats a profile name as an identity
+ * and caps it at sixteen characters of a narrow alphabet; a Bedrock gamertag is a label, and holds
+ * spaces and section codes. So each entry carries both: a legal profile name to be known by, and the
+ * real name as the display name the tab list actually draws.
+ */
+final class BedrockTabList {
+    /**
+     * How many players may be listed at once. A backend that lists more than this is not a hub with a
+     * crowd on it, and the cap is what stops one from growing this without limit.
+     */
+    static final int MAX_ENTRIES = 512;
+
+    private final Map<UUID, TabListEntry> listed = new LinkedHashMap<>();
+
+    /** What one Bedrock list packet changed, in the two shapes Java is told about it. */
+    record Update(List<TabListEntry> added, List<UUID> removed) {
+        static final Update NOTHING = new Update(List.of(), List.of());
+
+        boolean isEmpty() {
+            return added.isEmpty() && removed.isEmpty();
+        }
+    }
+
+    /** Applies one backend list packet and answers with what actually changed. */
+    Update apply(PlayerListPacket packet) {
+        if (packet.getEntries() == null) {
+            return Update.NOTHING;
+        }
+        List<TabListEntry> added = new ArrayList<>();
+        List<UUID> removed = new ArrayList<>();
+        for (PlayerListPacket.Entry entry : packet.getEntries()) {
+            if (entry == null || entry.getUuid() == null) {
+                continue;
+            }
+            PlayerListPacket.Action action = actionOf(packet, entry);
+            if (action == null) {
+                continue;
+            }
+            UUID playerId = entry.getUuid();
+            if (action == PlayerListPacket.Action.REMOVE) {
+                if (listed.remove(playerId) != null) {
+                    removed.add(playerId);
+                }
+                continue;
+            }
+            if (listed.containsKey(playerId) || listed.size() >= MAX_ENTRIES) {
+                // Already listed, or beyond what this session will carry. Either way, nothing new.
+                continue;
+            }
+            TabListEntry translated = translate(playerId, entry.getName());
+            listed.put(playerId, translated);
+            added.add(translated);
+        }
+        if (added.isEmpty() && removed.isEmpty()) {
+            return Update.NOTHING;
+        }
+        return new Update(List.copyOf(added), List.copyOf(removed));
+    }
+
+    /**
+     * Whether this entry is arriving or leaving.
+     *
+     * <p>Since 1.26 the action is written per entry, so one packet carries arrivals and departures
+     * together and the packet's own action is only the first entry's, kept for the versions that had
+     * nothing else. Reading the packet and ignoring the entries would take a departure for an arrival
+     * every time a backend batches the two.
+     */
+    @SuppressWarnings("deprecation")   // the packet-wide action, for a backend that sends only that
+    private static PlayerListPacket.Action actionOf(PlayerListPacket packet, PlayerListPacket.Entry entry) {
+        return entry.getAction() != null ? entry.getAction() : packet.getAction();
+    }
+
+    /** Everything listed, for a client that has only just joined. */
+    List<TabListEntry> snapshot() {
+        return List.copyOf(listed.values());
+    }
+
+    boolean isEmpty() {
+        return listed.isEmpty();
+    }
+
+    /** One listed player: a legal profile name, and the real name to draw where it differs. */
+    private static TabListEntry translate(UUID playerId, String bedrockName) {
+        String raw = bedrockName == null ? "" : bedrockName;
+        String name = profileName(playerId, raw);
+        String drawn = raw.strip();
+        return drawn.isEmpty() || drawn.equals(name)
+                ? new TabListEntry(playerId, name)
+                : new TabListEntry(playerId, name, BedrockChatText.convert(drawn, null));
+    }
+
+    /**
+     * A Bedrock name as a Java profile name.
+     *
+     * <p>Java reads this field as a bounded string and hands it straight to a game profile, so it has
+     * to be short and plain: section codes go, a space becomes an underscore the way a Java account
+     * would have written it, and anything else outside the account alphabet goes the same way. A name
+     * that survives none of that - one written entirely in another script - is replaced by the head of
+     * the player's own uuid, which is unique, stable, and legal by construction.
+     */
+    static String profileName(UUID playerId, String bedrockName) {
+        StringBuilder name = new StringBuilder(TabListEntry.MAX_NAME_CHARACTERS);
+        String stripped = withoutSectionCodes(bedrockName).strip();
+        for (int index = 0; index < stripped.length()
+                && name.length() < TabListEntry.MAX_NAME_CHARACTERS; index++) {
+            char character = stripped.charAt(index);
+            boolean legal = character == '_'
+                    || character >= '0' && character <= '9'
+                    || character >= 'A' && character <= 'Z'
+                    || character >= 'a' && character <= 'z';
+            name.append(legal ? character : '_');
+        }
+        String candidate = name.toString();
+        return candidate.chars().anyMatch(character -> character != '_')
+                ? candidate
+                : playerId.toString().substring(0, 8);
+    }
+
+    /** The text without the colour and formatting codes Bedrock writes into a name. */
+    private static String withoutSectionCodes(String text) {
+        if (text.indexOf('§') < 0) {
+            return text;
+        }
+        StringBuilder plain = new StringBuilder(text.length());
+        for (int index = 0; index < text.length(); index++) {
+            if (text.charAt(index) == '§') {
+                index++;    // The section sign, and the letter that names the colour.
+                continue;
+            }
+            plain.append(text.charAt(index));
+        }
+        return plain.toString();
+    }
+}

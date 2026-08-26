@@ -17,6 +17,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.endstone.proxy.frontend.FrontendConnection;
@@ -52,6 +53,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.PositionRotation;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.Rotation;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.SignedCommand;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TeleportConfirm;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TickEnd;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnhandledPacket;
@@ -143,6 +145,7 @@ final class JavaPlaySession {
     private final BedrockClientHandshake handshake;
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
+    private final BedrockTabList tabList = new BedrockTabList();
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -266,8 +269,15 @@ final class JavaPlaySession {
 
         // An absolute initial teleport: no relative flags, zero delta (PLAY-030).
         channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
-        joined = true;
+        List<TabListEntry> roster;
+        synchronized (bedrockLock) {
+            joined = true;
+            // Taken under the same lock that sets the flag, so a player who joins the backend at this
+            // moment is either in this roster or in an update that follows it, and never in both.
+            roster = tabList.snapshot();
+        }
         flushQueuedMessages();
+        sendTabListAdditions(roster);
     }
 
     /**
@@ -804,6 +814,10 @@ final class JavaPlaySession {
             }
             return;
         }
+        if (packet instanceof PlayerListPacket list) {
+            onPlayerList(list);
+            return;
+        }
         if (packet instanceof LevelChunkPacket chunk) {
             onLevelChunk(chunk);
             return;
@@ -837,6 +851,48 @@ final class JavaPlaySession {
                 || text.getType() == TextPacket.Type.TRANSLATION
                 || text.getType() == TextPacket.Type.POPUP
                 || text.getType() == TextPacket.Type.JUKEBOX_POPUP;
+    }
+
+    /**
+     * Forwards one backend player-list change to the Java client.
+     *
+     * <p>Bedrock sends the list as changes and expects its client to hold the rest, so the roster is
+     * kept here: a client that joins halfway through needs the whole list at once, and every change
+     * after that is only what is genuinely new.
+     */
+    private void onPlayerList(PlayerListPacket packet) {
+        BedrockTabList.Update update;
+        synchronized (bedrockLock) {
+            update = tabList.apply(packet);
+            if (!joined) {
+                // Nothing can be sent before Join Game; the roster is delivered whole by join().
+                return;
+            }
+        }
+        if (update.isEmpty()) {
+            return;
+        }
+        try {
+            if (!update.removed().isEmpty()) {
+                channel.write(encoder.playerInfoRemove(update.removed()));
+            }
+            if (!update.added().isEmpty()) {
+                channel.write(encoder.playerInfoAdd(update.added()));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not forward a tab list change: " + exception);
+        }
+    }
+
+    private void sendTabListAdditions(List<TabListEntry> entries) {
+        if (entries.isEmpty()) {
+            return;
+        }
+        try {
+            channel.write(encoder.playerInfoAdd(entries));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the tab list: " + exception);
+        }
     }
 
     private void onBackendTeleport(MovePlayerPacket move) {

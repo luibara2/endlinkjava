@@ -24,6 +24,7 @@ import static org.endstone.endlinkjava.protocol.latest.Java776Packets.KnownPack;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
+import static org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
 
 /** Encodes the bounded clientbound packets needed by the protocol-776 foundation. */
 public final class Java776ClientboundEncoder {
@@ -39,6 +40,18 @@ public final class Java776ClientboundEncoder {
     private static final int MAX_BRAND_CHARACTERS = 128;
 
     private static final Pattern PROFILE_NAME = Pattern.compile("[A-Za-z0-9_]{3,16}");
+
+    /**
+     * The action bits of Player Info Update, one per action in the game's own declaration order:
+     * {@code ADD_PLAYER, INITIALIZE_CHAT, UPDATE_GAME_MODE, UPDATE_LISTED, UPDATE_LATENCY,
+     * UPDATE_DISPLAY_NAME, UPDATE_LIST_ORDER, UPDATE_HAT}. Eight of them, so the set is one byte.
+     */
+    private static final int PLAYER_INFO_ADD_PLAYER = 0x01;
+    private static final int PLAYER_INFO_UPDATE_LISTED = 0x08;
+    private static final int PLAYER_INFO_UPDATE_DISPLAY_NAME = 0x20;
+
+    /** A policy cap on one tab-list packet, far above the players any Endlink backend holds. */
+    public static final int MAX_TAB_LIST_ENTRIES = 1024;
 
     private final int maxPacketBytes;
 
@@ -389,6 +402,70 @@ public final class Java776ClientboundEncoder {
                 .writeFloat(yaw)
                 .writeFloat(pitch)
                 .writeInt(relativeFlags));
+    }
+
+    /**
+     * Player Info Update {@code 0x46}: the packet that fills the tab list.
+     *
+     * <p>The action set is one byte, and each selected action's fields are written per entry in that
+     * same declaration order. Every entry here is a listed addition with a display name:
+     * {@code ADD_PLAYER | UPDATE_LISTED | UPDATE_DISPLAY_NAME}.
+     *
+     * <p>Every profile is written with no properties at all, which is what makes the other edition's
+     * players render with the default skin. A Bedrock skin cannot become a Java one: Java wants a
+     * signed property naming a texture Mojang hosts, and Bedrock sends the skin as raw pixels.
+     */
+    public byte[] playerInfoAdd(List<TabListEntry> entries) throws JavaProtocolException {
+        Objects.requireNonNull(entries, "entries");
+        List<TabListEntry> copy = List.copyOf(entries);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("entries cannot be empty");
+        }
+        if (copy.size() > MAX_TAB_LIST_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "entries cannot exceed " + MAX_TAB_LIST_ENTRIES + " players");
+        }
+        Set<UUID> unique = new HashSet<>();
+        for (TabListEntry entry : copy) {
+            if (!unique.add(entry.playerId())) {
+                throw new IllegalArgumentException("entries list " + entry.playerId() + " twice");
+            }
+        }
+        return packet(0x46, output -> {
+            output.writeByte(PLAYER_INFO_ADD_PLAYER
+                            | PLAYER_INFO_UPDATE_LISTED
+                            | PLAYER_INFO_UPDATE_DISPLAY_NAME)
+                    .writeVarInt(copy.size());
+            for (TabListEntry entry : copy) {
+                output.writeUuid(entry.playerId())
+                        .writeString(entry.name(), TabListEntry.MAX_NAME_CHARACTERS)
+                        .writeVarInt(0)     // No profile properties, so no skin (see above).
+                        .writeBoolean(true) // Listed.
+                        .writeBoolean(entry.displayName() != null);
+                if (entry.displayName() != null) {
+                    output.writeBytes(entry.displayName().toNbt());
+                }
+            }
+        });
+    }
+
+    /** Player Info Remove {@code 0x45}: a plain collection of the profiles that have left. */
+    public byte[] playerInfoRemove(List<UUID> playerIds) throws JavaProtocolException {
+        Objects.requireNonNull(playerIds, "playerIds");
+        List<UUID> copy = List.copyOf(playerIds);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("playerIds cannot be empty");
+        }
+        if (copy.size() > MAX_TAB_LIST_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "playerIds cannot exceed " + MAX_TAB_LIST_ENTRIES + " players");
+        }
+        return packet(0x45, output -> {
+            output.writeVarInt(copy.size());
+            for (UUID playerId : copy) {
+                output.writeUuid(playerId);
+            }
+        });
     }
 
     private byte[] packet(int packetId, FieldEncoder fields) throws JavaProtocolException {

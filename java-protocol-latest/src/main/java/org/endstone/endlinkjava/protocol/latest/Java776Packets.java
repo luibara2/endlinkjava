@@ -476,6 +476,35 @@ public final class Java776Packets {
         }
     }
 
+    /**
+     * One tab-list entry: as much of a Java game profile as a Bedrock player list carries.
+     *
+     * <p>{@code name} is the profile name, which Java caps at sixteen characters and uses as an
+     * identity rather than as a label. {@code displayName} is what the tab list actually draws and is
+     * null for an entry that is drawn by its profile name alone - which is what lets a Bedrock
+     * gamertag keep its spaces and its colours while the profile name beside it stays legal.
+     */
+    public record TabListEntry(UUID playerId, String name, Java776Text displayName) {
+        /** {@code ByteBufCodecs.PLAYER_NAME} is a UTF string capped at sixteen characters. */
+        public static final int MAX_NAME_CHARACTERS = 16;
+
+        public TabListEntry {
+            Objects.requireNonNull(playerId, "playerId");
+            Objects.requireNonNull(name, "name");
+            if (name.isEmpty() || name.length() > MAX_NAME_CHARACTERS) {
+                throw new IllegalArgumentException(
+                        "name is empty or longer than " + MAX_NAME_CHARACTERS + " characters");
+            }
+            if (name.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("name contains a control character");
+            }
+        }
+
+        public TabListEntry(UUID playerId, String name) {
+            this(playerId, name, null);
+        }
+    }
+
     public record LoginProfile(
             UUID profileId,
             String profileName,
