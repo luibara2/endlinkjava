@@ -525,6 +525,21 @@ final class JavaPlaySession {
     /** A backend container waiting for the contents that say how big it is. */
     private record PendingContainer(int bedrockContainerId, ContainerType type, long openedAt) {
     }
+    /**
+     * The chunk the Java client has been told to keep its world around, packed x and z.
+     *
+     * <p>Not a cache and not an optimisation. A Java client keeps a square of columns centred on
+     * whatever {@code set_chunk_cache_center} last named and <b>silently discards every chunk that
+     * arrives outside it</b> - {@code ClientChunkCache.replaceWithPacketData} drops it with one
+     * line in the client's own log and nothing on screen. So the centre has to follow the player,
+     * or terrain simply stops arriving once they are further from it than the view distance.
+     *
+     * <p>This is what made TNT Run's arena a void: the player was teleported 2,900 blocks, the
+     * backend sent all 115 columns of the arena, this side translated and forwarded every one of
+     * them, and the client threw all 115 away because the centre still named the lobby. The hub
+     * never showed it because nobody walks five chunks from its spawn.
+     */
+    private long centreChunk = Long.MIN_VALUE;
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
     private int pendingTeleportId = SPAWN_TELEPORT_ID;
     private int lastTeleportId = SPAWN_TELEPORT_ID;
@@ -630,7 +645,7 @@ final class JavaPlaySession {
         channel.write(encoder.changeDifficulty(2, false));
         channel.write(encoder.setChunkCacheRadius(VIEW_DISTANCE));
         channel.write(encoder.setSimulationDistance(SIMULATION_DISTANCE));
-        channel.write(encoder.setChunkCacheCenter(chunkOf(x), chunkOf(z)));
+        writeChunkCentre(chunkOf(x), chunkOf(z));
 
         // An absolute initial teleport: no relative flags, zero delta (PLAY-030).
         channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
@@ -1293,7 +1308,43 @@ final class JavaPlaySession {
             onGround = ground;
             horizontalCollision = collided;
         }
+        // Before the movement goes on: the backend answers a position with the columns around it,
+        // and a client whose centre is still where it was throws those columns away.
+        keepChunkCentre();
         sendMovementToBackend();
+    }
+
+    /**
+     * Keeps the client's chunk centre on the chunk the player is in.
+     *
+     * <p>A Java server sends this whenever the player crosses a chunk boundary, and it is not
+     * housekeeping: the client discards every column that arrives further from the centre than the
+     * view distance, so a centre left behind is terrain that never appears however faithfully it
+     * was translated. One tiny packet per boundary crossed.
+     */
+    private void keepChunkCentre() {
+        int chunkX;
+        int chunkZ;
+        synchronized (positionLock) {
+            chunkX = chunkOf(x);
+            chunkZ = chunkOf(z);
+            if (columnKey(chunkX, chunkZ) == centreChunk) {
+                return;
+            }
+        }
+        try {
+            writeChunkCentre(chunkX, chunkZ);
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not move the Java client's chunk centre: " + exception);
+        }
+    }
+
+    /** Tells the client where to keep its world, and remembers what it was told. */
+    private void writeChunkCentre(int chunkX, int chunkZ) throws IOException {
+        channel.write(encoder.setChunkCacheCenter(chunkX, chunkZ));
+        synchronized (positionLock) {
+            centreChunk = columnKey(chunkX, chunkZ);
+        }
     }
 
     /**
@@ -2089,7 +2140,7 @@ final class JavaPlaySession {
             terrainReady = false;
             int teleportId = nextTeleportId();
             pendingTeleportId = teleportId;
-            channel.write(encoder.setChunkCacheCenter(chunkOf(x), chunkOf(z)));
+            writeChunkCentre(chunkOf(x), chunkOf(z));
             channel.write(encoder.positionAndLook(teleportId, x, y, z, 0, 0, 0, yaw, pitch, 0));
             traceTeleport("sent " + teleportId + " (entering " + target.javaDimensionType() + ")");
             handshake.resettle(x, y + BEDROCK_EYE_HEIGHT, z);
@@ -2321,6 +2372,10 @@ final class JavaPlaySession {
             handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
                     horizontalCollision, heldKeys);
         }
+        // The backend sends the new place's columns within a tick or two of a teleport like this
+        // one, so the centre has to be there before they are. A 2,900-block teleport into TNT Run's
+        // arena arrived with all its terrain and the client threw every column of it away.
+        keepChunkCentre();
         logRepositionOccasionally(detail);
     }
 

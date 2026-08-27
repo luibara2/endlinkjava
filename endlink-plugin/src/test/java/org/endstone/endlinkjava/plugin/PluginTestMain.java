@@ -231,6 +231,9 @@ public final class PluginTestMain {
         test("a chest opens and its slots are named as the backend names them",
                 this::chestOpensAndItsSlotsAreNamed);
         test("a shift click is carried out one move at a time", this::shiftClickIsOneMoveAtATime);
+        test("an item Bedrock never flattened is drawn rather than dropped",
+                this::bedrockItemsWithAVariantInTheirDamage);
+        test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -1720,6 +1723,14 @@ public final class PluginTestMain {
             incoming.setMessage("hello java");
             incoming.setXuid("");
             acceptor.transport.get().sendToFrontend(incoming);
+
+            // The move above crossed a chunk boundary, so the client is told where to keep its
+            // world before anything else reaches it.
+            JavaPacketReader centre = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x5e, centre.readVarInt(), "the chunk centre follows the player");
+            equal(0, centre.readVarInt(), "into chunk x=0");
+            equal(-1, centre.readVarInt(), "and chunk z=-1");
+            centre.requireFullyRead();
 
             JavaPacketReader chat = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x79, chat.readVarInt(), "system chat id");
@@ -3512,6 +3523,97 @@ public final class PluginTestMain {
                 .build();
     }
     /**
+     * An item Bedrock never flattened is drawn, rather than drawn as nothing.
+     *
+     * <p>Java has sixteen beds and Bedrock has one, called {@code minecraft:bed}, whose colour is
+     * the damage value. A lookup by identifier alone finds no Java item for it and leaves the slot
+     * empty, which is what a TNT Run player saw where the green bed that leaves the game should
+     * have been: a hotbar slot with nothing in it and no way to leave.
+     */
+    private void bedrockItemsWithAVariantInTheirDamage() throws Exception {
+        BedrockInventory inventory = new BedrockInventory(Java776Facts.load());
+        equal(1128,
+                inventory.translate(damaged("minecraft:bed", 1, 13)).orElseThrow().itemId(),
+                "a Bedrock bed with damage 13 is Java's green bed, which is what TNT Run hands out");
+        equal(Java776Facts.load().itemId("minecraft:white_bed").getAsInt(),
+                inventory.translate(damaged("minecraft:bed", 1, 0)).orElseThrow().itemId(),
+                "and damage 0 is the white one - both editions number the dyes the same way");
+        check(inventory.translate(damaged("minecraft:bed", 1, 99)).isEmpty(),
+                "a damage value outside the sixteen colours is left empty and named in the log,"
+                        + " rather than drawn as whichever bed the arithmetic happened to reach");
+        equal(1063,
+                inventory.translate(damaged("minecraft:compass", 1, 0)).orElseThrow().itemId(),
+                "and every other item is still joined by its name alone");
+        check(BedrockInventory.nameOf(damaged("minecraft:bed", 1, 13)).contains("damage=13"),
+                "the log names the damage, because the identifier alone cannot be acted on");
+    }
+
+    /**
+     * The client's chunk centre follows the player, or the terrain it is sent is thrown away.
+     *
+     * <p>A Java client keeps its world in a square centred on whatever {@code set_chunk_cache_center}
+     * last named and <b>silently discards every column that arrives outside it</b>. So a centre left
+     * where the player used to be is not a stale optimisation: it is terrain that never appears,
+     * however faithfully it was translated. TNT Run's arena is 2,900 blocks from its lobby; the
+     * backend sent all 115 of its columns, this side forwarded every one, and the client threw all
+     * 115 away.
+     */
+    private void chunkCentreFollowsThePlayer() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // The player walks two chunks east, which a Java server answers by moving the centre.
+            client.send(positionRotation(40.5, 100.0, 0.5, 0F, 0F, true), FRAME_BYTES);
+            JavaPacketReader centre = new JavaPacketReader(readUntil(client, 0x5e));
+            equal(2, centre.readVarInt(), "the centre follows the player into their new chunk");
+            equal(0, centre.readVarInt(), "and stays where they have not moved");
+            centre.requireFullyRead();
+
+            // Staying in the same chunk says nothing more: this is one packet per boundary crossed,
+            // not one per movement.
+            client.send(positionRotation(41.5, 100.0, 0.5, 0F, 0F, true), FRAME_BYTES);
+            client.send(positionRotation(-2065.5, 100.0, 2055.5, 0F, 0F, true), FRAME_BYTES);
+            JavaPacketReader moved = new JavaPacketReader(readUntil(client, 0x5e));
+            equal(-130, moved.readVarInt(), "and a long way away it follows in one step");
+            equal(128, moved.readVarInt(), "on both axes");
+            moved.requireFullyRead();
+        }
+    }
+
+    /** Reads packets from the client's stream until one carries the wanted id. */
+    private static byte[] readUntil(Client client, int packetId) throws Exception {
+        for (int attempt = 0; attempt < 64; attempt++) {
+            byte[] packet = client.read(FRAME_BYTES);
+            JavaPacketReader reader = new JavaPacketReader(packet);
+            if (reader.readVarInt() == packetId) {
+                byte[] body = new byte[packet.length - 1];
+                System.arraycopy(packet, 1, body, 0, body.length);
+                return body;
+            }
+        }
+        throw new AssertionError("no packet 0x" + Integer.toHexString(packetId) + " arrived");
+    }
+
+    /** One Bedrock item with a damage value, which is where an unflattened item keeps its variant. */
+    private static ItemData damaged(String identifier, int count, int damage) {
+        return ItemData.builder()
+                .definition(new SimpleItemDefinition(identifier, 1, false))
+                .count(count)
+                .damage(damage)
+                .build();
+    }
+    /**
      * A Bedrock form, read the way the hub really writes one.
      *
      * <p>The first vector is the hub's own server selector, copied off the wire: its labels are
@@ -3663,9 +3765,22 @@ public final class PluginTestMain {
     ) {
     }
 
+    /**
+     * The next reposition, past any chunk centre that moved with the player.
+     *
+     * <p>A reposition that crosses a chunk boundary is followed by {@code set_chunk_cache_center},
+     * because a Java client discards every column that arrives outside the square that names. It is
+     * skipped here rather than asserted, and asserted on its own in
+     * {@code the client chunk centre follows the player}.
+     */
     private static Reposition readReposition(Client client) throws Exception {
         JavaPacketReader reader = new JavaPacketReader(client.read(FRAME_BYTES));
-        equal(0x48, reader.readVarInt(), "player position id");
+        int packetId = reader.readVarInt();
+        while (packetId == 0x5e) {
+            reader = new JavaPacketReader(client.read(FRAME_BYTES));
+            packetId = reader.readVarInt();
+        }
+        equal(0x48, packetId, "player position id");
         Reposition reposition = new Reposition(
                 reader.readVarInt(),
                 reader.readDouble(),
