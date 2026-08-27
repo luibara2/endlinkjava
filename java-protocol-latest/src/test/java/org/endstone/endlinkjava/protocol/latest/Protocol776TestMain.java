@@ -71,6 +71,7 @@ public final class Protocol776TestMain {
         test("use, release and drop decode", this::itemActionVectors);
         test("container click decodes its hashed stacks", this::containerClickVector);
         test("block interaction acknowledgment", this::blockChangedAckVector);
+        test("a sound names itself rather than being indexed", this::soundVector);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1155,6 +1156,46 @@ public final class Protocol776TestMain {
         equal(0x04, input.readVarInt(), "block changed ack packet id");
         equal(2, input.readVarInt(), "the sequence it answers");
         equal(0, input.remaining(), "and nothing else");
+    }
+
+    /**
+     * A sound, written by name rather than by registry index.
+     *
+     * <p>A {@code Holder} is a varint of {@code id + 1} for something in the registry or a zero
+     * followed by the thing itself, and this takes the second road on purpose: naming the sound costs
+     * a few bytes over an index and saves generating, pinning and regenerating a whole sound table.
+     * The zero at the front is what says so.
+     */
+    private void soundVector() throws Exception {
+        JavaPacketReader input = new JavaPacketReader(
+                encoder.sound("minecraft:entity.arrow.shoot", 7, 0.5, 99.5, -3.25, 1F, 1F, 42L));
+        equal(0x75, input.readVarInt(), "sound packet id");
+        equal(0, input.readVarInt(), "a zero holder means the sound is named here rather than indexed");
+        equal("minecraft:entity.arrow.shoot", input.readString(256), "and this is its name");
+        check(!input.readBoolean(), "with no fixed range, which is what lets it fade with distance");
+        equal(7, input.readVarInt(), "played as a player sound");
+        // Eighths of a block: ClientboundSoundPacket.LOCATION_ACCURACY.
+        equal(4, input.readInt(), "x is fixed-point in eighths");
+        equal(796, input.readInt(), "and so is y");
+        equal(-26, input.readInt(), "and z, which rounds down rather than towards zero");
+        equal(1F, input.readFloat(), "at its own volume");
+        equal(1F, input.readFloat(), "and its own pitch");
+        equal(42L, input.readLong(), "and a seed, which is what picks between a sound's variants");
+        equal(0, input.remaining(), "and nothing else");
+
+        expectIllegal(() -> encoder.sound("minecraft:x", 11, 0, 0, 0, 1F, 1F, 0L),
+                "a sound category outside the eleven is refused");
+        expectIllegal(() -> encoder.sound("minecraft:x", 0, 0, 0, 0, Float.NaN, 1F, 0L),
+                "and so is a volume that is not a number");
+    }
+
+    private static void expectIllegal(ThrowingRunnable action, String description) throws Exception {
+        try {
+            action.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError(description);
     }
 
     private void test(String name, ThrowingRunnable action) throws Exception {

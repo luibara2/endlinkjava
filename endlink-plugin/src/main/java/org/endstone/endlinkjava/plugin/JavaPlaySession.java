@@ -29,6 +29,8 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryAct
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlaySoundPacket;
 import org.cloudburstmc.protocol.bedrock.data.ModalFormCancelReason;
 import org.cloudburstmc.protocol.bedrock.packet.ClientboundCloseFormPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ModalFormRequestPacket;
@@ -1276,6 +1278,14 @@ final class JavaPlaySession {
             onBackendForm(form);
             return;
         }
+        if (packet instanceof LevelSoundEventPacket sound) {
+            onBackendSound(sound);
+            return;
+        }
+        if (packet instanceof PlaySoundPacket sound) {
+            onBackendNamedSound(sound);
+            return;
+        }
         if (packet instanceof ClientboundCloseFormPacket) {
             // The backend withdrawing its question, which it does when it answers one by opening
             // another. The menu comes off the screen and nothing is answered.
@@ -2502,6 +2512,76 @@ final class JavaPlaySession {
             logOnce("item request refused", "had an inventory click refused by the backend");
             sendWholeInventory();
         }
+    }
+
+    /**
+     * A sound the backend played somewhere in the world.
+     *
+     * <p>Bedrock sends most sounds as a number out of an enum of six hundred and Java names every one
+     * of them with a registry identifier; there is no rule between the two, so what crosses is what
+     * {@link BedrockSounds} names. Anything else is silence and one line in the log, which is better
+     * than a guess: a name a Java client has no file for is silence anyway, and a wrong name is worse
+     * than silence.
+     *
+     * <p>Volume and pitch are not on the wire. Bedrock decides both on the client from the sound
+     * itself, so what goes out is the ordinary one of each, which is what the sound was authored at.
+     */
+    private void onBackendSound(LevelSoundEventPacket packet) {
+        String event = packet.getSound() == null ? null : packet.getSound().name();
+        Optional<BedrockSounds.Sound> sound = BedrockSounds.forEvent(event);
+        if (sound.isEmpty()) {
+            // Named rather than counted: this is the list of what would be worth adding next.
+            logOnce("sound " + event, "has no Java sound for " + event);
+            return;
+        }
+        Vector3f at = packet.getPosition();
+        playSound(sound.get(), at == null ? Vector3f.ZERO : at, 1F, 1F);
+    }
+
+    /**
+     * A sound the backend named outright, which is how a resource pack's own arrive.
+     *
+     * <p>A pack's sound belongs to a Bedrock pack that no Java client has, so most of these can never
+     * cross. The ones that can are Bedrock's own dotted names.
+     */
+    private void onBackendNamedSound(PlaySoundPacket packet) {
+        Optional<BedrockSounds.Sound> sound = BedrockSounds.forName(packet.getSound());
+        if (sound.isEmpty()) {
+            logOnce("named sound " + packet.getSound(),
+                    "has no Java sound for " + packet.getSound());
+            return;
+        }
+        Vector3f at = packet.getPosition();
+        playSound(sound.get(), at == null ? Vector3f.ZERO : at,
+                packet.getVolume(), packet.getPitch());
+    }
+
+    private void playSound(BedrockSounds.Sound sound, Vector3f at, float volume, float pitch) {
+        try {
+            channel.write(encoder.sound(
+                    sound.id(),
+                    sound.source(),
+                    at.getX(),
+                    // Bedrock anchors a player at their eyes and Java at their feet, but a sound is
+                    // at a place in the world rather than on a body: it needs no such correction.
+                    at.getY(),
+                    at.getZ(),
+                    volume <= 0 ? 1F : volume,
+                    pitch <= 0 ? 1F : pitch,
+                    soundSeed()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a sound: " + exception);
+        }
+    }
+
+    /**
+     * Picks between the variants a sound has.
+     *
+     * <p>Java chooses the variant from this rather than at random, so a constant would play the same
+     * footstep every step. It need only vary.
+     */
+    private long soundSeed() {
+        return System.nanoTime();
     }
 
     /**

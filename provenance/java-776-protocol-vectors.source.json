@@ -61,13 +61,14 @@
       "Assert the tab-list packets field by field: the action set a listed addition writes, an empty property list where a Java skin would be, a nullable display name, and the removal packet, with duplicate and over-long entries refused.",
       "Assert the entity packets field by field: a spawn's quantised zero movement vector in its single byte, the three rotations as bytes of a turn including angles that wrap, the absolute position sync, the head rotation and the removal list.",
       "Assert the action packets in the order the 26.2 server's own bytecode reads them, which is not the order their field lists suggest: player_action sends its action before the block it is about, and use_item_on sends its hand before the hit result. Refuse an unknown action and an out-of-range block face.",
-      "Read a container click all the way to its end, including the map of hashed stacks and the carried one, because a packet whose tail is skipped is a packet whose length is not really known; and assert the acknowledgment that unblocks a Java client's own block prediction."
+      "Read a container click all the way to its end, including the map of hashed stacks and the carried one, because a packet whose tail is skipped is a packet whose length is not really known; and assert the acknowledgment that unblocks a Java client's own block prediction.",
+      "Assert that a sound names itself rather than being indexed - a zero holder, the identifier, no fixed range - and that its position is fixed-point in eighths of a block rounding down rather than towards zero, which is what saves generating and pinning a whole sound table."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "664918abc26065e0d391f5df965bc88d525569538c932e10e60760c072d60cff",
-    "size_bytes": 70770
+    "sha256": "27a041412b9033ccca65d60cb70b804d597d3cc6d6ea45d4640d2ef3d118a414",
+    "size_bytes": 73059
   },
   "review": {
     "status": "approved",

@@ -397,6 +397,66 @@ public final class Java776ClientboundEncoder {
         return packet(0x11, output -> output.writeVarInt(containerId));
     }
 
+    /**
+     * Sound {@code 0x75}: one sound, at a place in the world.
+     *
+     * <p>The sound is written <em>inline</em> rather than as a registry index, which is the whole
+     * reason this needs no generated sound table. A {@code Holder} is a varint of {@code id + 1} for
+     * something in the registry, or a zero followed by the thing itself - and for a sound event the
+     * thing itself is its name and an optional fixed range. Naming it costs a few bytes over an index
+     * and saves an entire generated artifact, its provenance manifest and its regeneration.
+     *
+     * <p>The position is fixed-point in eighths of a block, which is
+     * {@code ClientboundSoundPacket.LOCATION_ACCURACY}.
+     *
+     * @param source the {@code SoundSource} ordinal: 0 master, 4 blocks, 7 players, 10 ui
+     * @param seed   picks between the variants a sound has; a sound with one variant ignores it
+     */
+    public byte[] sound(
+            String soundId,
+            int source,
+            double x,
+            double y,
+            double z,
+            float volume,
+            float pitch,
+            long seed
+    ) throws JavaProtocolException {
+        Objects.requireNonNull(soundId, "soundId");
+        if (source < 0 || source > MAX_SOUND_SOURCE) {
+            throw new IllegalArgumentException("source is outside 0.." + MAX_SOUND_SOURCE);
+        }
+        if (!Float.isFinite(volume) || !Float.isFinite(pitch)) {
+            throw new IllegalArgumentException("volume and pitch must be finite");
+        }
+        return packet(0x75, output -> output
+                .writeVarInt(0)
+                .writeString(soundId, MAX_IDENTIFIER_CHARACTERS)
+                .writeBoolean(false)
+                .writeVarInt(source)
+                .writeInt(soundPosition(x))
+                .writeInt(soundPosition(y))
+                .writeInt(soundPosition(z))
+                .writeFloat(volume)
+                .writeFloat(pitch)
+                .writeLong(seed));
+    }
+
+    /** {@code SoundSource.UI}, the last of the eleven a sound may belong to. */
+    private static final int MAX_SOUND_SOURCE = 10;
+    /** A sound's name is a resource identifier, which is bounded like any other. */
+    private static final int MAX_IDENTIFIER_CHARACTERS = 256;
+    /** Eighths of a block: {@code ClientboundSoundPacket.LOCATION_ACCURACY}. */
+    private static final double SOUND_POSITION_ACCURACY = 8.0;
+
+    private static int soundPosition(double coordinate) {
+        double scaled = coordinate * SOUND_POSITION_ACCURACY;
+        if (!Double.isFinite(scaled)) {
+            return 0;
+        }
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(scaled)));
+    }
+
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
     static long blockPosition(int x, int y, int z) {
         return ((long) (x & 0x3ffffff) << 38)
