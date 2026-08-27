@@ -68,13 +68,14 @@
       "Assert that a stack request addresses a slot by the kind of container and the Bedrock index, so one carried container is the hotbar at one end and the inventory at the other, that the crafting slots resolve to nothing rather than to a guess, and that the cursor keeps the backend's own stack network id.",
       "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither.",
       "Drop an item over the loopback socket and have the backend answer by resending byte for byte the inventory it had already sent, and prove the Java client is told the window again anyway: a Java client empties the slot itself and never waits to be told, so an answer that changes nothing on this side still changes everything on the client's.",
-      "Click a slot, have the backend refuse the request the way this hub refuses every one of them, and prove the window comes back holding exactly what it held before: a refusal names only which request failed, so what the click moved has to be remembered or the refused move is sent all over again."
+      "Click a slot, have the backend refuse the request the way this hub refuses every one of them, and prove the window comes back holding exactly what it held before: a refusal names only which request failed, so what the click moved has to be remembered or the refused move is sent all over again.",
+      "Read the hub's own server-selector form off the wire and prove it parses as a menu: labels written as rawtext arrays rather than strings, buttons named elements rather than buttons and each marking its own kind, and every shape that must be refused rather than drawn - a custom_form dialogue, a form with no choices, text that is not JSON, JSON that stops in the middle, and nesting past its bound."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "019f0f4bd56de6447b056ff89134948f30422ad1a74ab4287bddd1e466ad3056",
-    "size_bytes": 193752
+    "sha256": "fd7c8dd25fa1b5ae102871d35a07bcdf0c5c2cae3cb8655f9a1b782ceab4e0db",
+    "size_bytes": 198274
   },
   "review": {
     "status": "approved",

@@ -29,6 +29,10 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryAct
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
+import org.cloudburstmc.protocol.bedrock.data.ModalFormCancelReason;
+import org.cloudburstmc.protocol.bedrock.packet.ClientboundCloseFormPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ModalFormRequestPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ModalFormResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
@@ -136,6 +140,30 @@ final class JavaPlaySession {
     private static final int OUTSIDE_THE_WINDOW = -999;
     /** A click that moved no slot, only the cursor. */
     private static final int NO_SLOT = -1;
+    /**
+     * The window a form's menu is drawn in.
+     *
+     * <p>Any positive id would do - Java lets the server choose - and one is enough because a player
+     * can only be looking at one screen. Zero is the player's own window and is never opened.
+     */
+    private static final int FORM_WINDOW = 119;
+    /** Slots in one row of a chest window, which is what a form's buttons are laid out in. */
+    private static final int MENU_ROW = 9;
+    /** The largest chest window Java has, and so the most buttons a form may be drawn with. */
+    private static final int MENU_MAX_ROWS = 6;
+    /** {@code minecraft:menu} numbers {@code generic_9x1} 0, and each further row one higher. */
+    private static final int MENU_GENERIC_9X1 = 0;
+    /**
+     * The item a button is drawn as.
+     *
+     * <p>Paper, because a button is a label rather than a thing: what the player reads is the item's
+     * name, and paper is the least likely of any item to be mistaken for the thing it names.
+     */
+    private static final int MENU_BUTTON_ITEM_ID = 1057;
+    /** A Java chest window carries the player's own 36 slots after the container's own. */
+    private static final int MENU_PLAYER_SLOTS = 36;
+    /** About as much title as a chest window draws before it runs off the frame. */
+    private static final int MENU_TITLE_CHARACTERS = 32;
     /**
      * How long a Java client's own guess about its inventory is left standing unanswered.
      *
@@ -378,6 +406,18 @@ final class JavaPlaySession {
      * reappeared, which is what made it look intermittent.
      */
     private long clientPredictedInventoryAt;
+    /**
+     * The form the player is being shown, or zero for none.
+     *
+     * <p>A backend waits for an answer to every form it sends, so this is also what says an answer
+     * is still owed: closing the window without one leaves the player standing in a hub that thinks
+     * it is still asking them a question.
+     */
+    private int openFormId;
+    /** Whether that form's answer is a yes/no rather than a button index. */
+    private boolean openFormIsModal;
+    /** How many of the window's slots are buttons, the rest being the player's own inventory. */
+    private int openFormButtons;
     /**
      * Clicks sent and not yet answered, each with what it moved so a refusal can put it back.
      *
@@ -1230,6 +1270,16 @@ final class JavaPlaySession {
         }
         if (packet instanceof InventoryTransactionPacket transaction) {
             onBackendTransaction(transaction);
+            return;
+        }
+        if (packet instanceof ModalFormRequestPacket form) {
+            onBackendForm(form);
+            return;
+        }
+        if (packet instanceof ClientboundCloseFormPacket) {
+            // The backend withdrawing its question, which it does when it answers one by opening
+            // another. The menu comes off the screen and nothing is answered.
+            closeFormMenu(0);
             return;
         }
         if (packet instanceof MobEquipmentPacket equipment) {
@@ -2217,6 +2267,10 @@ final class JavaPlaySession {
      * to send the whole window again.
      */
     private void onJavaContainerClick(ContainerClick click) {
+        if (click.containerId() == FORM_WINDOW) {
+            clickedFormMenu(click);
+            return;
+        }
         if (click.containerId() != PLAYER_WINDOW) {
             // A chest or a furnace: a window this does not model at all yet.
             logUnhandled("click on backend window " + click.containerId());
@@ -2451,6 +2505,161 @@ final class JavaPlaySession {
     }
 
     /**
+     * A form, drawn as the only screen Java has that a server fills itself.
+     *
+     * <p>See {@link BedrockForms}. The hub's compass opens one of these and it is how a player picks
+     * a game, so a Java player without it cannot leave the lobby - which is exactly what "clicking
+     * the compass does nothing" was.
+     */
+    private void onBackendForm(ModalFormRequestPacket form) {
+        Optional<BedrockForms.Menu> menu = BedrockForms.readMenu(form.getFormData());
+        if (menu.isEmpty()) {
+            // A dialogue rather than a menu, or something this cannot read. Answering it as
+            // dismissed is the honest reply: the player was never asked.
+            logUnhandled("backend form this cannot draw");
+            answerForm(form.getFormId(), null);
+            return;
+        }
+        BedrockForms.Menu drawn = menu.get();
+        List<String> buttons = drawn.buttons();
+        int rows = Math.min(MENU_MAX_ROWS, (buttons.size() + MENU_ROW - 1) / MENU_ROW);
+        int slots = rows * MENU_ROW;
+
+        List<ItemStack> contents = new ArrayList<>(slots + MENU_PLAYER_SLOTS);
+        for (int slot = 0; slot < slots; slot++) {
+            contents.add(slot < buttons.size()
+                    ? new ItemStack(MENU_BUTTON_ITEM_ID, 1, buttonLabel(buttons.get(slot)))
+                    : null);
+        }
+        // Java draws the player's own inventory under every chest window and expects to be sent it.
+        List<ItemStack> own;
+        synchronized (bedrockLock) {
+            own = inventory.contents();
+            openFormId = form.getFormId();
+            openFormIsModal = BedrockForms.isModal(form.getFormData());
+            openFormButtons = Math.min(buttons.size(), slots);
+        }
+        for (int slot = BedrockInventory.JAVA_PACK_START; slot < BedrockInventory.JAVA_SLOTS; slot++) {
+            if (slot == BedrockInventory.JAVA_OFFHAND) {
+                continue;
+            }
+            contents.add(own.get(slot));
+        }
+        try {
+            channel.write(encoder.openScreen(
+                    FORM_WINDOW, MENU_GENERIC_9X1 + rows - 1, menuTitle(drawn)));
+            channel.write(encoder.containerSetContent(
+                    FORM_WINDOW, inventoryStateId(), contents, null));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw a backend form: " + exception);
+            answerForm(form.getFormId(), null);
+        }
+    }
+
+    /**
+     * The window's title: the form's own, with the line under it appended when there is one.
+     *
+     * <p>A form has a body and a chest window has only a title, and the body is where the hub asks
+     * the actual question - "Choose where you want to play!" - so dropping it would leave a menu
+     * that never says what it is for.
+     */
+    private Java776Text menuTitle(BedrockForms.Menu menu) {
+        String title = menu.title().isBlank() ? "Menu" : menu.title();
+        String content = menu.content();
+        // A chest window draws its title in one line at a fixed size and simply runs off the end
+        // of the frame, so the body is only appended when both together still fit. The buttons
+        // say what the menu is for either way; a sentence spilling out of the window does not.
+        if (content.isBlank()
+                || visibleLength(title) + visibleLength(content) + 2 > MENU_TITLE_CHARACTERS) {
+            return BedrockChatText.convert(title, null);
+        }
+        return BedrockChatText.convert(title + "  \u00a77" + content, null);
+    }
+
+    /** How wide a label really is, which is not its length: a section code draws nothing. */
+    private static int visibleLength(String text) {
+        int visible = 0;
+        for (int at = 0; at < text.length(); at++) {
+            if (text.charAt(at) == '\u00a7') {
+                at++;
+                continue;
+            }
+            visible++;
+        }
+        return visible;
+    }
+
+    /** One button's label, section codes and all, as the name of the item that stands for it. */
+    private static Java776Text buttonLabel(String text) {
+        // A button's label is often two lines - a name and a "tap to join" under it - and an item
+        // name is one. The first line is the choice; the rest is decoration.
+        int newline = text.indexOf('\n');
+        String first = newline < 0 ? text : text.substring(0, newline);
+        return BedrockChatText.convert(first.isBlank() ? " " : first, null);
+    }
+
+    /**
+     * A click on a form's menu, which is the player choosing.
+     *
+     * @return true when the click was in a form's window and has been dealt with
+     */
+    private boolean clickedFormMenu(ContainerClick click) {
+        int formId;
+        boolean modal;
+        int buttons;
+        synchronized (bedrockLock) {
+            if (click.containerId() != FORM_WINDOW || openFormId == 0) {
+                return click.containerId() == FORM_WINDOW;
+            }
+            formId = openFormId;
+            modal = openFormIsModal;
+            buttons = openFormButtons;
+            openFormId = 0;
+        }
+        if (click.slot() < 0 || click.slot() >= buttons) {
+            // A click on a slot that is not a button, or on the player's own inventory below the
+            // menu. The form stays open and nothing is answered.
+            synchronized (bedrockLock) {
+                openFormId = formId;
+            }
+            return true;
+        }
+        // A list form answers with the index it was given; a modal answers which of its two.
+        answerForm(formId, modal ? String.valueOf(click.slot() == 0) : String.valueOf(click.slot()));
+        closeFormMenu(formId);
+        return true;
+    }
+
+    /** Answers a form. {@code choice} is null for a form the player never got to answer. */
+    private void answerForm(int formId, String choice) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        ModalFormResponsePacket response = new ModalFormResponsePacket();
+        response.setFormId(formId);
+        response.setFormData(choice);
+        response.setCancelReason(choice == null
+                ? Optional.of(ModalFormCancelReason.USER_CLOSED)
+                : Optional.empty());
+        frontend.sendToProxy(response);
+    }
+
+    /** Takes the menu off the screen, whether the player answered it or the backend withdrew it. */
+    private void closeFormMenu(int formId) {
+        synchronized (bedrockLock) {
+            if (openFormId != 0 && openFormId != formId) {
+                return;
+            }
+            openFormId = 0;
+        }
+        try {
+            channel.write(encoder.containerClose(FORM_WINDOW));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not close a form: " + exception);
+        }
+    }
+
+    /**
      * Tells the backend the player's inventory is open, if it has not been told already.
      *
      * <p>This is what a refused click turned out to be. The request itself was right - {@code TAKE
@@ -2483,6 +2692,19 @@ final class JavaPlaySession {
      * close of anything else is named and dropped.
      */
     private void onJavaContainerClose(ContainerClose close) {
+        if (close.containerId() == FORM_WINDOW) {
+            // The player walked away from the question. A backend waits for an answer to every form
+            // it sends, so it is told the form was dismissed rather than left waiting.
+            int formId;
+            synchronized (bedrockLock) {
+                formId = openFormId;
+                openFormId = 0;
+            }
+            if (formId != 0) {
+                answerForm(formId, null);
+            }
+            return;
+        }
         if (close.containerId() != PLAYER_WINDOW) {
             logUnhandled("close of backend window " + close.containerId());
             return;

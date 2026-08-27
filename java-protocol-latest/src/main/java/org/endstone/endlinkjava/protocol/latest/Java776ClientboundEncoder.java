@@ -363,6 +363,40 @@ public final class Java776ClientboundEncoder {
         return packet(0x04, output -> output.writeVarInt(sequence));
     }
 
+    /**
+     * Open Screen {@code 0x3b}: puts a window in front of the player.
+     *
+     * <p>Used for one thing here, and it is not a chest: a Bedrock form is a list of choices with no
+     * Java packet behind it, and a chest window is the only screen Java has whose contents a server
+     * decides outright. So the form's buttons become its slots.
+     *
+     * @param menuType the index of a {@code minecraft:menu} entry: {@code generic_9x1} is 0 and each
+     *                 further row is one more, up to {@code generic_9x6} at 5
+     */
+    public byte[] openScreen(int containerId, int menuType, Java776Text title)
+            throws JavaProtocolException {
+        if (containerId <= 0) {
+            // Zero is the player's own window, which is always open and is never opened.
+            throw new IllegalArgumentException("a container id is positive");
+        }
+        if (menuType < 0) {
+            throw new IllegalArgumentException("menuType cannot be negative");
+        }
+        byte[] component = title.toNbt();
+        return packet(0x3b, output -> output
+                .writeVarInt(containerId)
+                .writeVarInt(menuType)
+                .writeBytes(component));
+    }
+
+    /** Container Close {@code 0x11}: takes the window away again. */
+    public byte[] containerClose(int containerId) throws JavaProtocolException {
+        if (containerId < 0) {
+            throw new IllegalArgumentException("containerId cannot be negative");
+        }
+        return packet(0x11, output -> output.writeVarInt(containerId));
+    }
+
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
     static long blockPosition(int x, int y, int z) {
         return ((long) (x & 0x3ffffff) << 38)
@@ -740,14 +774,37 @@ public final class Java776ClientboundEncoder {
             output.writeVarInt(0);
             return;
         }
-        output.writeVarInt(item.count())
-                .writeVarInt(item.itemId())
+        output.writeVarInt(item.count()).writeVarInt(item.itemId());
+        if (item.customName() == null) {
+            output.writeVarInt(0).writeVarInt(0);
+            return;
+        }
+        // One component added and none removed. A patch is written as the two counts and then the
+        // components themselves, each named by its registry id and followed by its own value.
+        output.writeVarInt(1)
                 .writeVarInt(0)
-                .writeVarInt(0);
+                .writeVarInt(CUSTOM_NAME_COMPONENT)
+                .writeBytes(item.customName().toNbt());
     }
 
-    /** One Java item stack: how many, and of what. */
-    public record ItemStack(int itemId, int count) {
+    /**
+     * {@code minecraft:custom_name}'s index in the data-component registry, which is what names it
+     * on the wire. Its value is a component in the same NBT form every other component uses.
+     */
+    private static final int CUSTOM_NAME_COMPONENT = 6;
+
+    /**
+     * One Java item stack: how many, of what, and what it is called.
+     *
+     * <p>A name is the only component this writes, and it exists for one reason: a Bedrock form's
+     * buttons become slots of a window, and a slot with no name is a blank square. It is null for
+     * every item that came from a backend inventory, which is nearly all of them.
+     */
+    public record ItemStack(int itemId, int count, Java776Text customName) {
+        public ItemStack(int itemId, int count) {
+            this(itemId, count, null);
+        }
+
         public ItemStack {
             if (itemId < 0) {
                 throw new IllegalArgumentException("itemId cannot be negative");

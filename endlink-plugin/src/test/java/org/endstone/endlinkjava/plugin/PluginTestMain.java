@@ -203,6 +203,7 @@ public final class PluginTestMain {
         test("an item the backend gives straight back reaches the client anyway",
                 this::refusedDropReachesTheClient);
         test("a refused click puts back exactly what it moved", this::refusedClickIsUndone);
+        test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -2728,6 +2729,76 @@ public final class PluginTestMain {
             equal(0, window.readVarInt(), "and nothing left on the cursor");
             window.requireFullyRead();
         }
+    }
+
+    /**
+     * A Bedrock form, read the way the hub really writes one.
+     *
+     * <p>The first vector is the hub's own server selector, copied off the wire: its labels are
+     * {@code rawtext} arrays rather than strings, its buttons are called {@code elements} and each
+     * one names its own kind. A parser that only knew the older shape - a {@code buttons} array of
+     * plain strings - would read this as a form with no choices in it and draw an empty menu.
+     *
+     * <p>The rest are the ways a form can be something this must not draw: a dialogue rather than a
+     * menu, a form with nothing to choose from, and JSON written by whatever server the player
+     * happens to be on.
+     */
+    private void bedrockFormMenus() throws Exception {
+        String selector = "{" + quoted("content") + ":{" + quoted("rawtext") + ":[{"
+                + quoted("text") + ":\"\u00a77Choose where you want to play!\"}]},"
+                + quoted("elements") + ":[{" + quoted("image") + ":{" + quoted("data")
+                + ":\"textures/items/dye_powder_orange\"," + quoted("type") + ":\"path\"},"
+                + quoted("text") + ":{" + quoted("rawtext") + ":[{" + quoted("text")
+                + ":\"\u00a76\u00a7lTNT Run\\n\u00a7f\u27a5 \u00a76Tap to Join!\"}]},"
+                + quoted("type") + ":\"button\"},{" + quoted("text") + ":{" + quoted("rawtext")
+                + ":[{" + quoted("text") + ":\"\u00a7c\u00a7lSurvival\"}]},"
+                + quoted("type") + ":\"button\"}]," + quoted("title") + ":{" + quoted("rawtext")
+                + ":[{" + quoted("text") + ":\"Server Selector\"}]}," + quoted("type")
+                + ":\"form\"}";
+
+        BedrockForms.Menu menu = BedrockForms.readMenu(selector).orElseThrow();
+        equal("Server Selector", menu.title(),
+                "the title is joined out of its rawtext pieces, not read as a string");
+        check(menu.content().endsWith("Choose where you want to play!"),
+                "and so is the line under it, which is where the form asks its question");
+        equal(2, menu.buttons().size(), "both elements marked as buttons are choices");
+        check(menu.buttons().get(0).contains("TNT Run"), "the first is the one the hub named first");
+        check(menu.buttons().get(1).contains("Survival"), "and the second the second");
+        check(!BedrockForms.isModal(selector), "a list form is answered by index, not by yes or no");
+
+        // A modal is two named buttons and its answer is a boolean, which is why the two kinds
+        // cannot be answered the same way.
+        String modal = "{" + quoted("type") + ":\"modal\"," + quoted("title") + ":\"Sure?\","
+                + quoted("content") + ":\"Really leave?\"," + quoted("button1") + ":\"Yes\","
+                + quoted("button2") + ":\"No\"}";
+        BedrockForms.Menu confirm = BedrockForms.readMenu(modal).orElseThrow();
+        equal(2, confirm.buttons().size(), "a modal has exactly two");
+        equal("Yes", confirm.buttons().get(0), "named in order");
+        check(BedrockForms.isModal(modal), "and it is answered by which of the two");
+
+        // Everything this must refuse to draw rather than guess at.
+        check(BedrockForms.readMenu("{" + quoted("type") + ":\"custom_form\"}").isEmpty(),
+                "a dialogue of text fields and sliders is not a menu");
+        check(BedrockForms.readMenu("{" + quoted("type") + ":\"form\"," + quoted("elements")
+                        + ":[]}").isEmpty(),
+                "and neither is a form with nothing to choose from");
+        check(BedrockForms.readMenu("not json at all").isEmpty(), "nor is text that is not JSON");
+        check(BedrockForms.readMenu("{" + quoted("type") + ":\"form\"").isEmpty(),
+                "nor JSON that stops in the middle");
+        check(BedrockForms.readMenu(null).isEmpty(), "nor nothing at all");
+
+        // Written by whatever server the player is on, so it is bounded before it is believed.
+        StringBuilder deep = new StringBuilder();
+        for (int level = 0; level < 128; level++) {
+            deep.append("[");
+        }
+        check(BedrockForms.readMenu(deep.toString()).isEmpty(),
+                "a form nested past its bound is refused rather than followed down");
+    }
+
+    /** A JSON name, written out here so the vectors read as the JSON they are. */
+    private static String quoted(String name) {
+        return "\"" + name + "\"";
     }
 
     /** A plain left click on one slot, with no changed slots and an empty cursor. */
