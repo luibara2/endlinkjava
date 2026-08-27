@@ -72,13 +72,14 @@
       "Read the hub's own server-selector form off the wire and prove it parses as a menu: labels written as rawtext arrays rather than strings, buttons named elements rather than buttons and each marking its own kind, and every shape that must be refused rather than drawn - a custom_form dialogue, a form with no choices, text that is not JSON, JSON that stops in the middle, and nesting past its bound.",
       "Translate a hub scoreboard: hold a line whose objective has not been declared, declare it and release the held lines in one batch, keep two lines reading the same thing apart, address a player's own line to the player, negate an ascending sidebar, and read the objective, the display slot and one line back off the Java socket.",
       "Relay a backend switch: a Bedrock dimension change becomes a Java respawn into the world it names, a recentred chunk cache, a teleport onto the feet position it carries, and the removal of the objective the server being left had put on the screen - with the acknowledgment Endlink advances the handover on going back the other way.",
-      "Pin both halves of the loading screen a backend switch opens: a dimension change into a world the backend never declared is passed through and ends nothing, and a change into the backend's own dimension ends it once that world's first column has been assembled and sent."
+      "Pin both halves of the loading screen a backend switch opens: a dimension change into a world the backend never declared is passed through and ends nothing, and a change into the backend's own dimension ends it once that world's first column has been assembled and sent.",
+      "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "d7c638aa748997b2e46f6925f9f048c0e1706ed1d7bec79c6a934d436088a48b",
-    "size_bytes": 221882
+    "sha256": "107a5b3e3568d5578ab963afc5dfe7e6f2e96ddadf82907fb7da75b8e881d64f",
+    "size_bytes": 222448
   },
   "review": {
     "status": "approved",

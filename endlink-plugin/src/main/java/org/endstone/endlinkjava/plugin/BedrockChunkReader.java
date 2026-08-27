@@ -44,18 +44,15 @@ final class BedrockChunkReader {
     private final BedrockBlockMapping mapping;
     private final boolean hashedRuntimeIds;
     private final Java776BlockStates blockStates;
-    private final int waterStateId;
 
     BedrockChunkReader(
             BedrockBlockMapping mapping,
             boolean hashedRuntimeIds,
-            Java776BlockStates blockStates,
-            int waterStateId
+            Java776BlockStates blockStates
     ) {
         this.mapping = mapping;
         this.hashedRuntimeIds = hashedRuntimeIds;
         this.blockStates = blockStates;
-        this.waterStateId = waterStateId;
     }
 
     /**
@@ -162,21 +159,34 @@ final class BedrockChunkReader {
     /**
      * Folds the liquid layer into the block layer.
      *
-     * <p>A block that can hold water becomes its waterlogged self. One that cannot - and an empty
-     * space - becomes the liquid itself, which is how water in front of a wall or under a stair is
-     * there at all. Anything else keeps the block, because a block that cannot be waterlogged and is
-     * not air is the thing the player sees.
+     * <p>An empty space becomes the liquid itself, which is how water in front of a wall or under a
+     * stair is there at all. A block that can hold water becomes its waterlogged self. Anything else
+     * keeps the block, because a block that cannot be waterlogged and is not air is the thing the
+     * player sees.
+     *
+     * <p><b>Every level of it, not only the source.</b> Bedrock's liquid layer carries the flowing
+     * levels as well - {@code minecraft:flowing_water} with a depth, which the mapping resolves to
+     * {@code minecraft:water[level=1..15]} - and testing this layer against the source state alone
+     * kept exactly the sources. A waterfall then arrived as its top block and nothing else: a full
+     * cube of water hanging in the air with dry ground under it, which reads as a mapping fault and
+     * is not one. What belongs here is the question "is there liquid at all", and air is the only
+     * answer that means no.
+     *
+     * <p>Waterlogging is water's alone - Java has no other kind - so a block standing in lava keeps
+     * itself. That costs nothing: nothing waterloggable stands in lava, and {@code waterlogged}
+     * returns a block that cannot hold water unchanged anyway.
      *
      * <p>This is the only thing that puts water into a block: the palette is drained as it is read,
      * so a block is wet here or it is dry.
      */
     private void merge(int[] blocks, int[] liquid, int airStateId) {
         for (int index = 0; index < blocks.length; index++) {
-            if (liquid[index] != waterStateId) {
+            int liquidState = liquid[index];
+            if (liquidState == airStateId) {
                 continue;
             }
             if (blocks[index] == airStateId) {
-                blocks[index] = waterStateId;
+                blocks[index] = liquidState;
                 continue;
             }
             blocks[index] = blockStates.waterlogged(blocks[index]);

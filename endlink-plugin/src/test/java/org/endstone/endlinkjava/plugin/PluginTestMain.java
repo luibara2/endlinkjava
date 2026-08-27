@@ -1028,8 +1028,7 @@ public final class PluginTestMain {
             writeBedrockVarInt(data, second);
 
             BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
-                    Java776Facts.load().blockStates(),
-                    Java776Facts.load().requireBlockStateId("minecraft:water"));
+                    Java776Facts.load().blockStates());
             BedrockChunkReader.Column column = reader.read(data, 1, 0, false);
             equal(1, column.sections().length, "one section decoded");
             int[] states = column.sections()[0];
@@ -1076,8 +1075,7 @@ public final class PluginTestMain {
             writeBedrockVarInt(data, entry);
 
             BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
-                    Java776Facts.load().blockStates(),
-                    Java776Facts.load().requireBlockStateId("minecraft:water"));
+                    Java776Facts.load().blockStates());
             BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
             equal(1, column.sections().length, "one section decoded");
             equal(-3, column.lowestIndex(), "the section reports the Y index it was sent with");
@@ -1452,20 +1450,29 @@ public final class PluginTestMain {
         equal(wet, states.waterlogged(wet), "a block already underwater is left alone");
         equal(air, states.waterlogged(air), "a block that cannot hold water is left alone");
 
-        // The merge itself: index 0 is a waterloggable block in water, index 1 is open water, and
-        // index 2 is a block that cannot hold water and must stay itself.
-        int[] blocks = {dry, air, air};
+        // The merge itself: index 0 is a waterloggable block in water, index 1 is open water,
+        // index 2 is a block that cannot hold water and must stay itself, index 3 is a liquid-layer
+        // state that is not the water source, and index 4 has nothing in the liquid layer at all.
+        //
+        // Index 3 is what this used to get wrong, and it is deliberately a state the fold can know
+        // nothing about: the layer is taken for whatever it holds, and air is the only value that
+        // means "no liquid". On a real server the states that land there are
+        // minecraft:water[level=1..15] - the flowing levels a waterfall is made of below its top
+        // block - and comparing the layer against the source state alone kept exactly the sources.
         int solid = loaded.requireBlockStateId("minecraft:stone");
-        blocks[2] = solid;
-        int[] liquid = {water, water, water};
+        int other = loaded.requireBlockStateId("minecraft:netherrack");
+        int[] blocks = {dry, air, solid, air, solid};
+        int[] liquid = {water, water, water, other, air};
         java.lang.reflect.Method merge = BedrockChunkReader.class
                 .getDeclaredMethod("merge", int[].class, int[].class, int.class);
         merge.setAccessible(true);
-        merge.invoke(new BedrockChunkReader(BedrockBlockMapping.load(), false, states, water),
+        merge.invoke(new BedrockChunkReader(BedrockBlockMapping.load(), false, states),
                 blocks, liquid, air);
         equal(wet, blocks[0], "a waterloggable block becomes its waterlogged self");
         equal(water, blocks[1], "open water in the liquid layer becomes water");
         equal(solid, blocks[2], "a block that cannot hold water keeps its own state");
+        equal(other, blocks[3], "a liquid layer that is not the source is carried too");
+        equal(solid, blocks[4], "and an empty liquid layer changes nothing");
     }
 
     /**
@@ -1523,7 +1530,7 @@ public final class PluginTestMain {
 
             Java776Facts facts = Java776Facts.load();
             BedrockChunkReader reader = new BedrockChunkReader(mapping, false,
-                    facts.blockStates(), facts.requireBlockStateId("minecraft:water"));
+                    facts.blockStates());
             BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
             equal(2, column.blockEntities().size(), "both block entities were read");
 
@@ -1604,8 +1611,7 @@ public final class PluginTestMain {
             writeBedrockVarInt(data, 1);
             writeBedrockVarInt(data, forcedWet);
 
-            BedrockChunkReader reader = new BedrockChunkReader(mapping, false, states,
-                    facts.requireBlockStateId("minecraft:water"));
+            BedrockChunkReader reader = new BedrockChunkReader(mapping, false, states);
             BedrockChunkReader.Column column = reader.read(data, 1, 0, true);
             int decoded = column.sections()[0][0];
             check(!states.isWaterlogged(decoded), "a section with no liquid layer decodes dry");

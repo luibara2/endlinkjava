@@ -8,6 +8,7 @@ import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import io.netty.buffer.ByteBuf;
+import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
@@ -48,6 +49,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AddEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
@@ -112,6 +114,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnsignedCommand;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -124,6 +127,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -313,7 +317,6 @@ final class JavaPlaySession {
             new java.util.LinkedHashMap<>();
     private final BedrockBlockMapping blockMapping;
     private final int airStateId;
-    private final int waterStateId;
     private final int biomeId;
     private final AuthenticatedProfile profile;
     private final FrontendConnection frontend;
@@ -507,7 +510,6 @@ final class JavaPlaySession {
         int biomeCount = facts.catalog().entryCount(BIOME_REGISTRY).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
         this.airStateId = facts.requireBlockStateId("minecraft:air");
-        this.waterStateId = facts.requireBlockStateId("minecraft:water");
         this.blockMapping = BedrockBlockMapping.load();
         this.blockEntities = new BedrockBlockEntities(facts);
         this.chunkEncoder = new Java776ChunkEncoder(
@@ -1061,7 +1063,7 @@ final class JavaPlaySession {
         BedrockChunkReader reader = chunkReader;
         if (reader == null) {
             reader = new BedrockChunkReader(blockMapping, handshake.blockNetworkIdsHashed(),
-                    facts.blockStates(), waterStateId);
+                    facts.blockStates());
             chunkReader = reader;
         }
         return reader;
@@ -1407,6 +1409,10 @@ final class JavaPlaySession {
             onAddPlayer(add);
             return;
         }
+        if (packet instanceof AddEntityPacket add) {
+            onAddEntity(add);
+            return;
+        }
         if (packet instanceof MoveEntityAbsolutePacket move) {
             onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
                     move.isOnGround());
@@ -1675,6 +1681,78 @@ final class JavaPlaySession {
         sendSpawn(tracked);
     }
 
+    /**
+     * Draws something that is not a player: a pig, a cow, a dropped item, a floating label.
+     *
+     * <p>Both editions name an entity kind the same way - {@code minecraft:pig} is
+     * {@code minecraft:pig} - so the Bedrock identifier the packet carries is looked up directly in
+     * the generated catalog's entity registry and nothing has to be mapped by hand. The handful of
+     * kinds the two editions spell differently are the exception rather than the rule, and
+     * {@link BedrockEntityTypes} holds only those; an identifier neither knows is named once and
+     * that line is the list of what to add next.
+     *
+     * <p>Two things differ from a player and both are here rather than in the tracker. Bedrock gives
+     * an entity a unique id and a runtime id and no uuid at all, and Java's spawn needs one, so it
+     * is made from the unique id - Java uses it as an identity and nothing on this wire has to agree
+     * with it. And a player is anchored at the eyes where everything else is anchored at its feet,
+     * which is why this does not take the offset off the position and {@link #onAddPlayer} does.
+     */
+    private void onAddEntity(AddEntityPacket packet) {
+        Vector3f position = packet.getPosition();
+        if (position == null) {
+            return;
+        }
+        String javaIdentifier = BedrockEntityTypes.javaIdentifier(packet.getIdentifier());
+        OptionalInt entityType = javaIdentifier == null
+                ? OptionalInt.empty()
+                : facts.entityTypeId(javaIdentifier);
+        if (entityType.isEmpty()) {
+            logUnhandled("Bedrock entity " + packet.getIdentifier());
+            return;
+        }
+        Vector2f rotation = packet.getRotation();
+        float yaw = rotation == null ? 0F : rotation.getY();
+        float pitch = rotation == null ? 0F : rotation.getX();
+        float headYaw = packet.getHeadRotation();
+
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = entities.spawn(
+                    packet.getRuntimeEntityId(),
+                    packet.getUniqueEntityId(),
+                    entityUuid(packet.getUniqueEntityId()),
+                    position.getX(),
+                    position.getY(),
+                    position.getZ(),
+                    yaw,
+                    pitch,
+                    headYaw,
+                    entityType.getAsInt());
+            if (tracked == null) {
+                logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
+                return;
+            }
+            if (!joined) {
+                // Nothing can be sent before Join Game; join() draws everything tracked by then.
+                return;
+            }
+        }
+        sendSpawn(tracked);
+    }
+
+    /**
+     * A uuid for an entity that has none.
+     *
+     * <p>Bedrock names an entity by two 64-bit ids and Java's spawn packet wants a uuid. Nothing
+     * reads it back - it is an identity for the client's own bookkeeping - so it only has to be
+     * stable for one entity and different for every other, which naming it after the unique id
+     * gives for nothing.
+     */
+    private static UUID entityUuid(long uniqueEntityId) {
+        return UUID.nameUUIDFromBytes(
+                ("endlinkjava:entity:" + uniqueEntityId).getBytes(StandardCharsets.UTF_8));
+    }
+
     private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
         try {
             channel.write(encoder.addEntity(
@@ -1711,7 +1789,7 @@ final class JavaPlaySession {
         onEntityMoved(
                 runtimeEntityId,
                 (double) position.getX(),
-                position.getY() - BEDROCK_EYE_HEIGHT,
+                position.getY() - anchorOffset(runtimeEntityId),
                 (double) position.getZ(),
                 rotation == null ? null : rotation.getY(),
                 rotation == null ? null : rotation.getX(),
@@ -1726,13 +1804,30 @@ final class JavaPlaySession {
      * the rest; Java's position sync is absolute, so the tracker remembers it instead and every
      * packet sent carries all three.
      */
+    /**
+     * How far above its feet the other edition holds this entity, in blocks.
+     *
+     * <p>A player is anchored at the eyes and everything else at its feet ({@code MOVE-011}), so
+     * taking the same offset off every entity would bury every pig in the ground up to its neck.
+     * An entity this side never drew is answered as a player, which costs nothing: the movement is
+     * dropped for want of a body either way.
+     */
+    private double anchorOffset(long runtimeEntityId) {
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked tracked = entities.byRuntimeId(runtimeEntityId);
+            return tracked == null || tracked.entityType() == playerEntityType
+                    ? BEDROCK_EYE_HEIGHT
+                    : 0;
+        }
+    }
+
     private void onEntityDelta(MoveEntityDeltaPacket packet) {
         Set<MoveEntityDeltaPacket.Flag> flags = packet.getFlags();
         onEntityMoved(
                 packet.getRuntimeEntityId(),
                 flags.contains(MoveEntityDeltaPacket.Flag.HAS_X) ? (double) packet.getX() : null,
                 flags.contains(MoveEntityDeltaPacket.Flag.HAS_Y)
-                        ? packet.getY() - BEDROCK_EYE_HEIGHT : null,
+                        ? packet.getY() - anchorOffset(packet.getRuntimeEntityId()) : null,
                 flags.contains(MoveEntityDeltaPacket.Flag.HAS_Z) ? (double) packet.getZ() : null,
                 flags.contains(MoveEntityDeltaPacket.Flag.HAS_YAW) ? packet.getYaw() : null,
                 flags.contains(MoveEntityDeltaPacket.Flag.HAS_PITCH) ? packet.getPitch() : null,
