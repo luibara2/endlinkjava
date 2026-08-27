@@ -16,15 +16,21 @@ import java.util.Optional;
  * like a sentence: {@code minecraft:entity.arrow.shoot}.
  *
  * <p>There is no rule between the two and no table anywhere that states it, so this is written by
- * hand and deliberately short. It covers what a player actually hears in a lobby and in ordinary
- * play - a bow, a footstep, a door, a chest, an experience orb, a click - and nothing else. Anything
- * missing is silent and named once in the log, which is the list of what would be worth adding next.
+ * hand. It covers what a player hears in ordinary play - bows, doors, chests, containers, armour,
+ * buckets, potions, portals, experience, damage and the interface - and it will never be complete.
+ * Anything missing is silent and named once in the log, which is the list of what to add next.
  *
  * <p>Silence is the right failure. Guessing at a name gives a Java client a sound it has no file for,
  * which is silence with a warning in the client's log, or worse, the wrong sound entirely.
  *
- * <p>A sound with no Java counterpart at all - a resource pack's own, which a hub is full of - can
- * never be translated, because the pack that defines it is a Bedrock pack. Those are the strings.
+ * <p><strong>Some Bedrock sounds cannot be translated by name at all</strong>, and are left out on
+ * purpose rather than by omission. {@code STEP}, {@code BREAK}, {@code PLACE} and {@code HIT} name
+ * the <em>action</em> and leave the material to the block, which Bedrock carries separately: mapping
+ * them to one Java sound would make every surface in the world sound like stone. A Java client makes
+ * those sounds for itself from the block it is standing on, so leaving them out costs nothing.
+ *
+ * <p>A resource pack's own sound can never cross either, whatever it is called: the pack that defines
+ * it is a Bedrock pack and no Java client has it. Those arrive as strings.
  */
 final class BedrockSounds {
     /** {@code SoundSource} ordinals, which is how Java says which volume slider governs a sound. */
@@ -53,44 +59,93 @@ final class BedrockSounds {
      * silently wrong rather than merely incomplete.
      */
     private static final Map<String, Sound> BY_EVENT = Map.ofEntries(
-            // Bows and arrows, which is what sent this looking.
+            // Bows, arrows and thrown things.
             Map.entry("BOW", new Sound("minecraft:entity.arrow.shoot", PLAYERS)),
             Map.entry("SHOOT", new Sound("minecraft:entity.arrow.shoot", PLAYERS)),
             Map.entry("BOW_HIT", new Sound("minecraft:entity.arrow.hit", PLAYERS)),
+            Map.entry("BULLET_HIT", new Sound("minecraft:entity.arrow.hit", PLAYERS)),
             Map.entry("CROSSBOW_LOADING_START", new Sound("minecraft:item.crossbow.loading_start", PLAYERS)),
+            Map.entry("CROSSBOW_LOADING_MIDDLE", new Sound("minecraft:item.crossbow.loading_middle", PLAYERS)),
+            Map.entry("CROSSBOW_LOADING_END", new Sound("minecraft:item.crossbow.loading_end", PLAYERS)),
             Map.entry("CROSSBOW_SHOOT", new Sound("minecraft:item.crossbow.shoot", PLAYERS)),
-
-            // Picking things up and putting them down.
-            Map.entry("POP", new Sound("minecraft:entity.item.pickup", PLAYERS)),
+            Map.entry("CROSSBOW_QUICK_CHARGE_START", new Sound("minecraft:item.crossbow.quick_charge_1", PLAYERS)),
             Map.entry("THROW", new Sound("minecraft:entity.egg.throw", PLAYERS)),
+            Map.entry("ITEM_TRIDENT_THROW", new Sound("minecraft:item.trident.throw", PLAYERS)),
+            Map.entry("ITEM_TRIDENT_RETURN", new Sound("minecraft:item.trident.return", PLAYERS)),
+            Map.entry("ITEM_TRIDENT_HIT", new Sound("minecraft:item.trident.hit", PLAYERS)),
+            Map.entry("ITEM_TRIDENT_HIT_GROUND", new Sound("minecraft:item.trident.hit_ground", PLAYERS)),
+            Map.entry("ITEM_TRIDENT_THUNDER", new Sound("minecraft:item.trident.thunder", PLAYERS)),
+
+            // Picking things up, spending them, and being rewarded.
+            Map.entry("POP", new Sound("minecraft:entity.item.pickup", PLAYERS)),
+            Map.entry("DROP_SLOT", new Sound("minecraft:entity.item.pickup", PLAYERS)),
             Map.entry("ORB", new Sound("minecraft:entity.experience_orb.pickup", PLAYERS)),
             Map.entry("LEVELUP", new Sound("minecraft:entity.player.levelup", PLAYERS)),
+            Map.entry("EAT", new Sound("minecraft:entity.generic.eat", PLAYERS)),
+            Map.entry("DRINK", new Sound("minecraft:entity.generic.drink", PLAYERS)),
+            Map.entry("BURP", new Sound("minecraft:entity.player.burp", PLAYERS)),
+            Map.entry("POTION_BREWED", new Sound("minecraft:block.brewing_stand.brew", BLOCKS)),
+            Map.entry("BOTTLE_DRAGONBREATH", new Sound("minecraft:item.bottle.fill_dragonbreath", PLAYERS)),
+            Map.entry("BUCKET_FILL_WATER", new Sound("minecraft:item.bucket.fill", PLAYERS)),
+            Map.entry("BUCKET_FILL_LAVA", new Sound("minecraft:item.bucket.fill_lava", PLAYERS)),
+            Map.entry("BUCKET_FILL_FISH", new Sound("minecraft:item.bucket.fill_fish", PLAYERS)),
+            Map.entry("BUCKET_EMPTY_WATER", new Sound("minecraft:item.bucket.empty", PLAYERS)),
+            Map.entry("BUCKET_EMPTY_LAVA", new Sound("minecraft:item.bucket.empty_lava", PLAYERS)),
+            Map.entry("BUCKET_EMPTY_FISH", new Sound("minecraft:item.bucket.empty_fish", PLAYERS)),
+
+            // Armour, which is one sound per material on both editions.
+            Map.entry("ARMOR_EQUIP_GENERIC", new Sound("minecraft:item.armor.equip_generic", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_CHAIN", new Sound("minecraft:item.armor.equip_chain", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_DIAMOND", new Sound("minecraft:item.armor.equip_diamond", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_GOLD", new Sound("minecraft:item.armor.equip_gold", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_IRON", new Sound("minecraft:item.armor.equip_iron", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_LEATHER", new Sound("minecraft:item.armor.equip_leather", PLAYERS)),
+            Map.entry("ARMOR_EQUIP_ELYTRA", new Sound("minecraft:item.armor.equip_elytra", PLAYERS)),
 
             // Hitting, being hit, and dying.
             Map.entry("ATTACK", new Sound("minecraft:entity.player.attack.strong", PLAYERS)),
             Map.entry("ATTACK_STRONG", new Sound("minecraft:entity.player.attack.strong", PLAYERS)),
             Map.entry("ATTACK_NODAMAGE", new Sound("minecraft:entity.player.attack.nodamage", PLAYERS)),
             Map.entry("HURT", new Sound("minecraft:entity.player.hurt", PLAYERS)),
+            Map.entry("HURT_IN_WATER", new Sound("minecraft:entity.player.hurt_drown", PLAYERS)),
             Map.entry("DEATH", new Sound("minecraft:entity.player.death", PLAYERS)),
+            Map.entry("THORNS", new Sound("minecraft:enchant.thorns.hit", PLAYERS)),
             Map.entry("FALL_BIG", new Sound("minecraft:entity.player.big_fall", PLAYERS)),
             Map.entry("FALL_SMALL", new Sound("minecraft:entity.player.small_fall", PLAYERS)),
             Map.entry("SPLASH", new Sound("minecraft:entity.generic.splash", PLAYERS)),
-            Map.entry("BURP", new Sound("minecraft:entity.player.burp", PLAYERS)),
-            Map.entry("EAT", new Sound("minecraft:entity.generic.eat", PLAYERS)),
-            Map.entry("DRINK", new Sound("minecraft:entity.generic.drink", PLAYERS)),
+            Map.entry("SWIM", new Sound("minecraft:entity.generic.swim", PLAYERS)),
+            Map.entry("FLOP", new Sound("minecraft:entity.fish.flop", NEUTRAL)),
 
             // The world doing things.
             Map.entry("EXPLODE", new Sound("minecraft:entity.generic.explode", BLOCKS)),
             Map.entry("IGNITE", new Sound("minecraft:item.flintandsteel.use", BLOCKS)),
+            Map.entry("FUSE", new Sound("minecraft:entity.tnt.primed", BLOCKS)),
             Map.entry("FIZZ", new Sound("minecraft:block.fire.extinguish", BLOCKS)),
-            // Named by the hub on its first evening, which is what the log is for.
+            Map.entry("ITEM_FIZZ", new Sound("minecraft:block.fire.extinguish", BLOCKS)),
+            Map.entry("EXTINGUISH_FIRE", new Sound("minecraft:block.fire.extinguish", BLOCKS)),
             Map.entry("CAMPFIRE_CRACKLE", new Sound("minecraft:block.campfire.crackle", BLOCKS)),
             Map.entry("THUNDER", new Sound("minecraft:entity.lightning_bolt.thunder", WEATHER)),
+            Map.entry("LAVA_POP", new Sound("minecraft:block.lava.pop", BLOCKS)),
+            Map.entry("LAVA", new Sound("minecraft:block.lava.ambient", BLOCKS)),
+            Map.entry("GLASS", new Sound("minecraft:block.glass.break", BLOCKS)),
+            Map.entry("PORTAL", new Sound("minecraft:block.portal.ambient", BLOCKS)),
+            Map.entry("PORTAL_TRAVEL", new Sound("minecraft:block.portal.travel", PLAYERS)),
             Map.entry("TELEPORT", new Sound("minecraft:entity.enderman.teleport", PLAYERS)),
+            Map.entry("PISTON_IN", new Sound("minecraft:block.piston.contract", BLOCKS)),
+            Map.entry("PISTON_OUT", new Sound("minecraft:block.piston.extend", BLOCKS)),
+            Map.entry("RANDOM_ANVIL_USE", new Sound("minecraft:block.anvil.use", BLOCKS)),
+            Map.entry("BEACON_ACTIVATE", new Sound("minecraft:block.beacon.activate", BLOCKS)),
+            Map.entry("BEACON_DEACTIVATE", new Sound("minecraft:block.beacon.deactivate", BLOCKS)),
+            Map.entry("BEACON_POWER", new Sound("minecraft:block.beacon.power_select", BLOCKS)),
+            Map.entry("BEACON_AMBIENT", new Sound("minecraft:block.beacon.ambient", BLOCKS)),
 
-            // Containers and doors, which a lobby is made of.
+            // Containers, doors and everything a lobby is built out of.
             Map.entry("CHEST_OPEN", new Sound("minecraft:block.chest.open", BLOCKS)),
             Map.entry("CHEST_CLOSED", new Sound("minecraft:block.chest.close", BLOCKS)),
+            Map.entry("ENDERCHEST_OPEN", new Sound("minecraft:block.ender_chest.open", BLOCKS)),
+            Map.entry("ENDERCHEST_CLOSED", new Sound("minecraft:block.ender_chest.close", BLOCKS)),
+            Map.entry("SHULKERBOX_OPEN", new Sound("minecraft:block.shulker_box.open", BLOCKS)),
+            Map.entry("SHULKERBOX_CLOSED", new Sound("minecraft:block.shulker_box.close", BLOCKS)),
             Map.entry("DOOR_OPEN", new Sound("minecraft:block.wooden_door.open", BLOCKS)),
             Map.entry("DOOR_CLOSE", new Sound("minecraft:block.wooden_door.close", BLOCKS)),
             Map.entry("TRAPDOOR_OPEN", new Sound("minecraft:block.wooden_trapdoor.open", BLOCKS)),
@@ -99,10 +154,20 @@ final class BedrockSounds {
             Map.entry("FENCE_GATE_CLOSE", new Sound("minecraft:block.fence_gate.close", BLOCKS)),
             Map.entry("BUTTON_CLICK_ON", new Sound("minecraft:block.stone_button.click_on", BLOCKS)),
             Map.entry("BUTTON_CLICK_OFF", new Sound("minecraft:block.stone_button.click_off", BLOCKS)),
+            Map.entry("POWER_ON", new Sound("minecraft:block.lever.click", BLOCKS)),
+            Map.entry("POWER_OFF", new Sound("minecraft:block.lever.click", BLOCKS)),
 
-            // The interface.
+            // The interface, and the two a server uses to say yes and no.
             Map.entry("CLICK", new Sound("minecraft:ui.button.click", UI)),
-            Map.entry("NOTE", new Sound("minecraft:block.note_block.harp", RECORDS))
+            Map.entry("DENY", new Sound("minecraft:block.note_block.bass", UI)),
+            Map.entry("NOTE", new Sound("minecraft:block.note_block.harp", RECORDS)),
+            Map.entry("STOP_RECORD", new Sound("minecraft:block.note_block.snare", RECORDS)),
+
+            // Fireworks, which every lobby has and no client generates for itself.
+            Map.entry("LAUNCH", new Sound("minecraft:entity.firework_rocket.launch", AMBIENT)),
+            Map.entry("BLAST", new Sound("minecraft:entity.firework_rocket.blast", AMBIENT)),
+            Map.entry("LARGE_BLAST", new Sound("minecraft:entity.firework_rocket.large_blast", AMBIENT)),
+            Map.entry("TWINKLE", new Sound("minecraft:entity.firework_rocket.twinkle", AMBIENT))
     );
 
     /**
@@ -113,10 +178,18 @@ final class BedrockSounds {
      */
     private static final Map<String, Sound> BY_NAME = Map.ofEntries(
             Map.entry("random.bow", new Sound("minecraft:entity.arrow.shoot", PLAYERS)),
+            Map.entry("random.levelup", new Sound("minecraft:entity.player.levelup", PLAYERS)),
+            Map.entry("random.door_open", new Sound("minecraft:block.wooden_door.open", BLOCKS)),
+            Map.entry("random.door_close", new Sound("minecraft:block.wooden_door.close", BLOCKS)),
+            Map.entry("random.chestopen", new Sound("minecraft:block.chest.open", BLOCKS)),
+            Map.entry("random.chestclosed", new Sound("minecraft:block.chest.close", BLOCKS)),
+            Map.entry("random.eat", new Sound("minecraft:entity.generic.eat", PLAYERS)),
+            Map.entry("random.drink", new Sound("minecraft:entity.generic.drink", PLAYERS)),
+            Map.entry("random.splash", new Sound("minecraft:entity.generic.splash", PLAYERS)),
+            Map.entry("random.toast", new Sound("minecraft:ui.toast.in", UI)),
             Map.entry("random.bowhit", new Sound("minecraft:entity.arrow.hit", PLAYERS)),
             Map.entry("random.pop", new Sound("minecraft:entity.item.pickup", PLAYERS)),
             Map.entry("random.orb", new Sound("minecraft:entity.experience_orb.pickup", PLAYERS)),
-            Map.entry("random.levelup", new Sound("minecraft:entity.player.levelup", PLAYERS)),
             Map.entry("random.click", new Sound("minecraft:ui.button.click", UI)),
             Map.entry("random.explode", new Sound("minecraft:entity.generic.explode", BLOCKS)),
             Map.entry("random.anvil_land", new Sound("minecraft:block.anvil.land", BLOCKS)),

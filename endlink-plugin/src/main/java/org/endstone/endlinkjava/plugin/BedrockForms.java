@@ -12,14 +12,13 @@ import java.util.Optional;
  * A Bedrock form, read out of the JSON a backend sends, in the only shape Java can draw.
  *
  * <p>Bedrock servers ask a player questions with a form: a title, a line of text, and a list of
- * buttons, rendered by the client from JSON the server writes. **Java has no such packet and no such
- * screen.** The hub's compass opens one, which is how a player picks which game to play, so a Java
- * player with no form is a player who cannot leave the lobby.
+ * buttons, rendered by the client from JSON the server writes. It is how a Bedrock server offers any
+ * choice at all - which game to join, whether to confirm, which kit to take - so a player with no
+ * form is a player who cannot answer any of them.
  *
- * <p>What Java does have is a chest window, and a row of buttons is a row of slots. So a simple form
- * becomes a window whose title is the form's, whose slots are its buttons and whose item names are
- * the button labels, and a click on slot <em>n</em> becomes the answer "n". A player sees a menu and
- * picks from it; that it is made of items rather than buttons is not something they have to know.
+ * <p>Java asks the same question with a **dialog**, which is the same screen: a title, a line of
+ * text, and a list of buttons. This reads the form; {@link org.endstone.endlinkjava.protocol.latest.Java776Dialog}
+ * writes the dialog.
  *
  * <p>Only the two forms that are lists of choices are read. A {@code custom_form} - text fields,
  * sliders, dropdowns - is a dialogue rather than a menu and has no honest counterpart here; it is
@@ -80,9 +79,10 @@ final class BedrockForms {
         String content = label(form.get("content"));
         List<String> buttons = new ArrayList<>();
         if ("form".equals(type)) {
-            // Older servers call the list buttons; newer ones call it elements and mark each entry's
-            // kind, because the same list can hold things that are not buttons. The hub uses the
-            // second, and a translation that only knew the first would draw an empty menu.
+            // Older servers call the list buttons and fill it with plain strings; newer ones call
+            // it elements and mark each entry's kind, because the same list can hold things that are
+            // not buttons. Both are in the wild, and a translation that knew only one of them would
+            // read half the servers there are as offering no choices at all.
             Object listed = form.get("buttons") instanceof List<?>
                     ? form.get("buttons")
                     : form.get("elements");
@@ -133,9 +133,9 @@ final class BedrockForms {
      * One piece of text out of a form, which is not always a string.
      *
      * <p>Bedrock writes a label either as a plain string or as a {@code rawtext} array of pieces to
-     * be run together, and the hub uses the second for every one of them. Both come back as the
-     * text a player should read, section codes and all - turning those into a Java component is
-     * {@link BedrockChatText}'s job and is done later, on the way out.
+     * be run together, and both are common. Either way it comes back as the text a player should
+     * read, section codes and all - turning those into a Java component is {@link BedrockChatText}'s
+     * job and is done later, on the way out.
      */
     private static String label(Object value) {
         if (value instanceof String text) {

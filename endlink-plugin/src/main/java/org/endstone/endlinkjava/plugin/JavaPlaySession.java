@@ -156,7 +156,7 @@ final class JavaPlaySession {
     /**
      * How long a Java client's own guess about its inventory is left standing unanswered.
      *
-     * <p>The backend answers every one of them in practice - a hub that refuses a drop resends the
+     * <p>Backends answer every one of them in practice - a server that refuses a drop resends the
      * whole inventory within a tick or two - so this is the case that should never happen rather than
      * the usual path. It exists because the cost of being wrong is the player's items appearing to be
      * gone, and the cost of being needlessly right is one packet.
@@ -389,8 +389,8 @@ final class JavaPlaySession {
      * <p>A Java client does not wait to be told what a drop did: it empties the slot itself and
      * expects the server to correct it if it was wrong. So "the backend has not changed anything
      * since it last spoke" is <em>not</em> the same as "the client already knows", and treating them
-     * as the same is what left a player with nothing after four drops the hub had given straight
-     * back - the hub's answer matched this side's view exactly, so nothing was sent, and the client
+     * as the same is what left a player with nothing after four drops a server had given straight
+     * back - its answer matched this side's view exactly, so nothing was sent, and the client
      * went on believing its own guess. Any other action resent the whole window and everything
      * reappeared, which is what made it look intermittent.
      */
@@ -399,8 +399,8 @@ final class JavaPlaySession {
      * The form the player is being shown, or zero for none.
      *
      * <p>A backend waits for an answer to every form it sends, so this is also what says an answer
-     * is still owed: closing the window without one leaves the player standing in a hub that thinks
-     * it is still asking them a question.
+     * is still owed: a Bedrock server waits for an answer to every form it sends, for ever, so a
+     * player who walks away from one leaves it still asking.
      */
     private int openFormId;
     /** Whether that form's answer is a yes/no rather than a button index. */

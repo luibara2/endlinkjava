@@ -28,7 +28,7 @@ import java.util.UUID;
  */
 final class BedrockTabList {
     /**
-     * How many players may be listed at once. A backend that lists more than this is not a hub with a
+     * How many players may be listed at once. A backend that lists more than this is not a server with a
      * crowd on it, and the cap is what stops one from growing this without limit.
      */
     static final int MAX_ENTRIES = 512;

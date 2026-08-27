@@ -45,8 +45,8 @@ import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
  * </pre>
  *
  * <p>{@code itemInHand} is always the backend's own {@link ItemData} rather than a translation of it.
- * A hub decides what a click means from the item it sent, and an item rebuilt from the Java side is
- * not the one it sent.
+ * A server decides what a use means from the item it handed out - its identifier, its tag, its
+ * damage - and an item rebuilt from the Java side is not the one it sent.
  */
 final class BedrockItemActions {
     /** {@code ITEM_USE} on a block. */

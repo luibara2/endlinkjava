@@ -60,10 +60,9 @@ final class BedrockInventory {
     /**
      * What the backend actually sent for each slot, kept beside the translation.
      *
-     * <p>The Java client is shown the translation, but the backend has to be told what the
-     * player is holding in its own terms - a hub opens its menu from the item in the hand, and an
-     * equipment packet claiming an empty hand is a player holding nothing as far as it is
-     * concerned.
+     * <p>The Java client is shown the translation, but the backend has to be told what the player
+     * is holding in its own terms - a server acts on the item it handed out, and an equipment packet
+     * claiming an empty hand is a player holding nothing as far as it is concerned.
      */
     private final ItemData[] raw = new ItemData[JAVA_SLOTS];
     private int heldHotbarSlot;
