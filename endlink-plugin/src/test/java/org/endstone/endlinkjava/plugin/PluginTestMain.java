@@ -46,6 +46,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryAct
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryTransactionType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.ItemUseTransaction;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets;
 import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
@@ -195,6 +196,8 @@ public final class PluginTestMain {
         test("a Java slot is addressed the way a stack request addresses it",
                 this::bedrockRequestSlots);
         test("a block action rides the next input tick", this::bedrockBlockActionsRideTheInput);
+        test("an item the backend gives straight back reaches the client anyway",
+                this::refusedDropReachesTheClient);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -2562,6 +2565,101 @@ public final class PluginTestMain {
                 .definition(new SimpleItemDefinition(identifier, 1, false))
                 .count(count)
                 .build();
+    }
+
+    /**
+     * A drop the backend refuses still has to reach the Java client.
+     *
+     * <p>This is the bug that made four drops empty a hub player's inventory. A Java client does not
+     * wait to be told what a drop did: it empties the slot itself. The hub refused every drop and
+     * resent the inventory it already had, which was identical to this side's view - so nothing had
+     * "changed", nothing was sent, and the client went on believing its own guess. Any unrelated
+     * action resent the whole window and everything reappeared at once, which is what made it look
+     * intermittent rather than wrong.
+     *
+     * <p>The test is therefore the awkward case on purpose: the backend says <em>exactly what it
+     * said before</em>, and the client must still be told.
+     */
+    private void refusedDropReachesTheClient() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(bedrockItem("minecraft:bow", 1));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the window arrives once the backend has said what is in it");
+
+            // The player drops the held bow. The client has already emptied the slot itself.
+            client.send(dropHeldItem(), FRAME_BYTES);
+            InventoryTransactionPacket drop = awaitPacket(
+                    acceptor, InventoryTransactionPacket.class, "the drop reaches the backend");
+            equal(InventoryTransactionType.NORMAL, drop.getTransactionType(),
+                    "as the legacy transaction a hotbar drop still is");
+
+            // The hub refuses it by resending the inventory it already had - byte for byte what this
+            // side already believes.
+            InventoryContentPacket unchanged = new InventoryContentPacket();
+            unchanged.setContainerId(ContainerId.INVENTORY);
+            unchanged.setContents(carried);
+            acceptor.transport.get().sendToFrontend(unchanged);
+
+            // The drop carried a sequence, so its acknowledgment comes first - without which the
+            // client would stop predicting block interactions altogether.
+            JavaPacketReader acknowledgment = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x04, acknowledgment.readVarInt(), "the interaction sequence is answered");
+            equal(1, acknowledgment.readVarInt(), "naming the sequence the client sent");
+            acknowledgment.requireFullyRead();
+
+            JavaPacketReader window = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x12, window.readVarInt(),
+                    "and the client is told the window again anyway, because it is the client's"
+                            + " guess that changed and not the backend's answer");
+            equal(0, window.readVarInt(), "the player's own window");
+            window.readVarInt();
+            equal(46, window.readVarInt(), "all 46 slots");
+            for (int slot = 0; slot < 46; slot++) {
+                int count = window.readVarInt();
+                if (slot == 36) {
+                    equal(1, count, "the bow is still in the first hotbar slot");
+                    window.readVarInt();
+                    window.readVarInt();
+                    window.readVarInt();
+                } else {
+                    equal(0, count, "and every other slot is still empty");
+                }
+            }
+            equal(0, window.readVarInt(), "with nothing on the cursor");
+            window.requireFullyRead();
+        }
+    }
+
+    /** Java's {@code player_action}: the action first, then the block it is not about, then a face. */
+    private static byte[] dropHeldItem() throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(32);
+        packet.writeVarInt(0x29)
+                .writeVarInt(Java776Packets.PlayerActionType.DROP_ITEM.ordinal())
+                .writeLong(0)
+                .writeByte(0)
+                .writeVarInt(1);
+        return packet.toByteArray();
     }
 
     private static byte[] setCarriedItem(int slot) throws Exception {

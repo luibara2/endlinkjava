@@ -66,13 +66,14 @@
       "Translate a Bedrock world clock into a Java one and prove a paused backend clock becomes a rate of zero, which is the only thing that stops a Java client running its own clock on into the night.",
       "Assert every field of the packets an action becomes against a capture taken beside the backend rather than against a reading of the protocol: a use on nothing and on a block, a release carrying the head position where a use carries the player one, and a drop as the two-action legacy transaction a modern client still sends for the hotbar.",
       "Assert that a stack request addresses a slot by the kind of container and the Bedrock index, so one carried container is the hotbar at one end and the inventory at the other, that the crafting slots resolve to nothing rather than to a guess, and that the cursor keeps the backend's own stack network id.",
-      "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither."
+      "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither.",
+      "Drop an item over the loopback socket and have the backend answer by resending byte for byte the inventory it had already sent, and prove the Java client is told the window again anyway: a Java client empties the slot itself and never waits to be told, so an answer that changes nothing on this side still changes everything on the client's."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "4d714197472ae881b89a2e1f294f45c3ec6a663ddda0e78f47fd115c1712fff7",
-    "size_bytes": 182989
+    "sha256": "0f2e0ad0a6bc727fd66672687ce3ca5aba3b11f12eba58e26a4c6afd2b0c7c1f",
+    "size_bytes": 188475
   },
   "review": {
     "status": "approved",

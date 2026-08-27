@@ -132,6 +132,15 @@ final class JavaPlaySession {
     /** The slot a Java client names when the click was outside the window entirely. */
     private static final int OUTSIDE_THE_WINDOW = -999;
     /**
+     * How long a Java client's own guess about its inventory is left standing unanswered.
+     *
+     * <p>The backend answers every one of them in practice - a hub that refuses a drop resends the
+     * whole inventory within a tick or two - so this is the case that should never happen rather than
+     * the usual path. It exists because the cost of being wrong is the player's items appearing to be
+     * gone, and the cost of being needlessly right is one packet.
+     */
+    private static final long PREDICTED_INVENTORY_DEADLINE_MILLIS = 250L;
+    /**
      * How many item-stack requests may be outstanding before their ids stop being remembered.
      *
      * <p>The set exists to tell a refusal of one of ours from an answer to something else, and a
@@ -352,6 +361,18 @@ final class JavaPlaySession {
      * {@code container_close} is what takes it back.
      */
     private boolean backendInventoryOpen;
+    /**
+     * When the Java client last changed its own inventory on its own authority, or zero.
+     *
+     * <p>A Java client does not wait to be told what a drop did: it empties the slot itself and
+     * expects the server to correct it if it was wrong. So "the backend has not changed anything
+     * since it last spoke" is <em>not</em> the same as "the client already knows", and treating them
+     * as the same is what left a player with nothing after four drops the hub had given straight
+     * back - the hub's answer matched this side's view exactly, so nothing was sent, and the client
+     * went on believing its own guess. Any other action resent the whole window and everything
+     * reappeared, which is what made it look intermittent.
+     */
+    private long clientPredictedInventoryAt;
     /** Requests sent and not yet answered, so a refusal of ours is told from an unrelated answer. */
     private final Set<Integer> outstandingItemRequests = new HashSet<>();
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
@@ -913,6 +934,7 @@ final class JavaPlaySession {
         keepAliveSentAt = System.nanoTime();
         while (true) {
             maintainKeepAlive();
+            settlePredictedInventory();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
         }
@@ -1799,6 +1821,7 @@ final class JavaPlaySession {
             return;
         }
         boolean changed = false;
+        boolean predicted;
         synchronized (bedrockLock) {
             for (int index = 0; index < contents.size(); index++) {
                 OptionalInt javaSlot = BedrockInventory.javaSlot(packet.getContainerId(), index);
@@ -1809,8 +1832,12 @@ final class JavaPlaySession {
                 noteUntranslatedItem(item);
                 changed |= inventory.set(javaSlot.getAsInt(), item).isPresent();
             }
+            predicted = takePredictedInventoryChange();
         }
-        if (changed) {
+        // Changed, or the client has a guess of its own outstanding: the backend saying the same
+        // thing it said before is exactly how a refused drop comes back, and it is the case the
+        // client most needs to hear about.
+        if (changed || predicted) {
             sendWholeInventory();
         }
     }
@@ -1829,7 +1856,16 @@ final class JavaPlaySession {
         synchronized (bedrockLock) {
             noteUntranslatedItem(packet.getItem());
             OptionalInt moved = inventory.set(javaSlot.getAsInt(), packet.getItem());
-            if (moved.isEmpty() || !joined) {
+            boolean predicted = takePredictedInventoryChange();
+            if (!joined) {
+                return;
+            }
+            if (moved.isEmpty()) {
+                // Nothing moved, but the client may still be holding a guess of its own about this
+                // window, and one slot cannot say which. The whole window can.
+                if (predicted) {
+                    sendWholeInventoryLocked();
+                }
                 return;
             }
             slot = moved.getAsInt();
@@ -1839,6 +1875,45 @@ final class JavaPlaySession {
             channel.write(encoder.containerSetSlot(PLAYER_WINDOW, inventoryStateId(), slot, item));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver an inventory slot: " + exception);
+        }
+    }
+
+    /**
+     * Notes that the Java client has just changed its own inventory without being told to.
+     *
+     * <p>Dropping, using and clicking are all predicted locally by a Java client, so after any of
+     * them the client's view and this side's can differ without either having changed since they
+     * last agreed. The backend's next word about the inventory settles it, whatever that word is.
+     */
+    private void notePredictedInventoryChange() {
+        synchronized (bedrockLock) {
+            clientPredictedInventoryAt = System.nanoTime();
+        }
+    }
+
+    /** Whether a prediction is outstanding, clearing it. Called with {@link #bedrockLock} held. */
+    private boolean takePredictedInventoryChange() {
+        boolean predicted = clientPredictedInventoryAt != 0;
+        clientPredictedInventoryAt = 0;
+        return predicted;
+    }
+
+    /**
+     * Corrects a prediction the backend never answered.
+     *
+     * <p>Every backend seen so far answers, so this is the safety net rather than the mechanism: a
+     * client left holding an uncorrected guess believes items it still owns are gone, and no later
+     * packet would put that right on its own.
+     */
+    private void settlePredictedInventory() {
+        synchronized (bedrockLock) {
+            if (clientPredictedInventoryAt == 0
+                    || TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clientPredictedInventoryAt)
+                            < PREDICTED_INVENTORY_DEADLINE_MILLIS) {
+                return;
+            }
+            clientPredictedInventoryAt = 0;
+            sendWholeInventoryLocked();
         }
     }
 
@@ -1857,6 +1932,18 @@ final class JavaPlaySession {
             }
             contents = inventory.contents();
         }
+        writeWholeInventory(contents);
+    }
+
+    /** The same, for callers already holding {@link #bedrockLock}. */
+    private void sendWholeInventoryLocked() {
+        if (!joined) {
+            return;
+        }
+        writeWholeInventory(inventory.contents());
+    }
+
+    private void writeWholeInventory(List<ItemStack> contents) {
         try {
             channel.write(encoder.containerSetContent(
                     PLAYER_WINDOW, inventoryStateId(), contents, null));
@@ -1950,6 +2037,8 @@ final class JavaPlaySession {
         }
         frontend.sendToProxy(BedrockItemActions.useOnAir(slot, held, eyePosition()));
         handshake.queueInputFlag(PlayerAuthInputData.START_USING_ITEM);
+        // Using something can consume it, and the client has already decided that it did.
+        notePredictedInventoryChange();
     }
 
     /** Using the held item on a block: a right click on a door, a button, a chest. */
@@ -2015,6 +2104,8 @@ final class JavaPlaySession {
             held = inventory.rawHotbarItem(slot);
         }
         frontend.sendToProxy(BedrockItemActions.release(slot, held, eyePosition()));
+        // Loosing a bow spends an arrow as far as the client is concerned, whatever the hub decides.
+        notePredictedInventoryChange();
     }
 
     /**
@@ -2039,6 +2130,8 @@ final class JavaPlaySession {
             return;
         }
         frontend.sendToProxy(BedrockItemActions.drop(bedrockSlot.getAsInt(), held, count));
+        // The client emptied the slot itself the moment the key went down.
+        notePredictedInventoryChange();
     }
 
     /**
@@ -2097,6 +2190,7 @@ final class JavaPlaySession {
         }
         if (request != null) {
             frontend.sendToProxy(request);
+            notePredictedInventoryChange();
         }
         // Either way the Java client is told what this side now believes: it predicted the click
         // itself, and a click that produced no request is one whose prediction has to be undone.
@@ -2124,6 +2218,7 @@ final class JavaPlaySession {
                 count,
                 BedrockItemActions.slot(
                         target.get().container(), target.get().slot(), item.getNetId()))));
+        notePredictedInventoryChange();
     }
 
     /**
