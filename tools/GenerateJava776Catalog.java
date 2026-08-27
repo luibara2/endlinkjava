@@ -213,6 +213,22 @@ public final class GenerateJava776Catalog {
                     .append('\n');
         }
 
+        // The numeric id of every menu. Open Screen names the kind of window it is putting in front
+        // of the player by this id and nothing else, so a chest cannot be opened without it, and the
+        // id decides how many slots the client draws - which is the difference between a chest and a
+        // double chest.
+        Map<String, Integer> menus = registryIds.get("minecraft:menu");
+        if (menus == null || menus.isEmpty()) {
+            throw new IllegalStateException("the registry report carries no menus");
+        }
+        if (!menus.containsKey("minecraft:generic_9x3")) {
+            throw new IllegalStateException("the menu registry has no minecraft:generic_9x3");
+        }
+        for (Map.Entry<String, Integer> menu : new TreeMap<>(menus).entrySet()) {
+            text.append("menu ").append(menu.getKey()).append(' ').append(menu.getValue())
+                    .append('\n');
+        }
+
         // Two facts about block states that a translated world cannot be built without, and that no
         // packet carries. Bedrock leaves out the properties these describe and its client works them
         // out locally, so a proxy has to do the same and needs to know where they live in a state id.

@@ -50,6 +50,7 @@ public final class Java776Facts {
     private final Map<String, Integer> blockEntityTypeIds;
     private final Map<String, Integer> entityTypeIds;
     private final Map<String, Integer> itemIds;
+    private final Map<String, Integer> menuIds;
     private final Java776BlockStates blockStates;
 
     private Java776Facts(
@@ -60,6 +61,7 @@ public final class Java776Facts {
             Map<String, Integer> blockEntityTypeIds,
             Map<String, Integer> entityTypeIds,
             Map<String, Integer> itemIds,
+            Map<String, Integer> menuIds,
             Java776BlockStates blockStates
     ) {
         this.minecraftVersion = minecraftVersion;
@@ -69,6 +71,7 @@ public final class Java776Facts {
         this.blockEntityTypeIds = Map.copyOf(blockEntityTypeIds);
         this.entityTypeIds = Map.copyOf(entityTypeIds);
         this.itemIds = Map.copyOf(itemIds);
+        this.menuIds = Map.copyOf(menuIds);
         this.blockStates = blockStates;
     }
 
@@ -160,6 +163,18 @@ public final class Java776Facts {
         return id == null ? OptionalInt.empty() : OptionalInt.of(id);
     }
 
+    /**
+     * The numeric id of a menu, or empty when the name is not a Java menu.
+     *
+     * <p>{@code open_screen} names the kind of window it puts in front of the player by this id
+     * alone, and the kind is also what decides how many slots the client draws - so it is the
+     * difference between a chest and a double chest, not decoration.
+     */
+    public OptionalInt menuId(String menuId) {
+        Integer id = menuIds.get(Objects.requireNonNull(menuId, "menuId"));
+        return id == null ? OptionalInt.empty() : OptionalInt.of(id);
+    }
+
     /** The numeric type of an entity a codec requires. */
     public int requireEntityTypeId(String entityId) throws JavaProtocolException {
         OptionalInt id = entityTypeId(entityId);
@@ -186,6 +201,7 @@ public final class Java776Facts {
         Map<String, Integer> blockEntityTypes = new LinkedHashMap<>();
         Map<String, Integer> entityTypes = new LinkedHashMap<>();
         Map<String, Integer> items = new LinkedHashMap<>();
+        Map<String, Integer> menus = new LinkedHashMap<>();
         List<int[]> stairs = new ArrayList<>();
         List<int[]> waterloggable = new ArrayList<>();
         Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
@@ -314,6 +330,19 @@ public final class Java776Facts {
                                     "generated facts declare item " + itemId + " twice");
                         }
                     }
+                    case "menu" -> {
+                        int at = value.lastIndexOf(' ');
+                        if (at <= 0) {
+                            throw new JavaProtocolException(
+                                    "malformed menu fact on line " + lineNumber);
+                        }
+                        String menuId = value.substring(0, at);
+                        if (menus.putIfAbsent(
+                                menuId, parseNonNegative(value.substring(at + 1), lineNumber)) != null) {
+                            throw new JavaProtocolException(
+                                    "generated facts declare menu " + menuId + " twice");
+                        }
+                    }
                     case "stairs" -> stairs.add(parseFields(value, 4, lineNumber));
                     case "waterloggable" -> waterloggable.add(parseFields(value, 3, lineNumber));
                     default -> throw new JavaProtocolException(
@@ -368,8 +397,11 @@ public final class Java776Facts {
         if (!items.containsKey("minecraft:air")) {
             throw new JavaProtocolException("generated protocol facts carry no item ids");
         }
+        if (!menus.containsKey("minecraft:generic_9x3")) {
+            throw new JavaProtocolException("generated protocol facts carry no menu ids");
+        }
         return new Java776Facts(version, protocol, catalog, blocks, blockEntityTypes, entityTypes,
-                items, Java776BlockStates.of(stairs, waterloggable));
+                items, menus, Java776BlockStates.of(stairs, waterloggable));
     }
 
     /** Parses {@code <tag-id> <numeric entry> ...}; a tag with no entry is legal and stays empty. */

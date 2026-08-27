@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-generated-catalog",
   "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
-  "description": "Minimized Java 26.2 / protocol 776 facts: the namespaced entry identifiers of the 27 dynamic registries the configuration state offers, every vanilla tag flattened to the numeric ids the wire form carries, and the default block-state ids of the fourteen blocks named by the terrain encoder, for the blocks whose states carry a property Bedrock leaves out, where that property lives inside the block's run of state ids, and the numeric type id of every block entity. It also carries the numeric id of every item, without which no inventory can be sent.",
+  "description": "Minimized Java 26.2 / protocol 776 facts: the namespaced entry identifiers of the 27 dynamic registries the configuration state offers, every vanilla tag flattened to the numeric ids the wire form carries, and the default block-state ids of the fourteen blocks named by the terrain encoder, for the blocks whose states carry a property Bedrock leaves out, where that property lives inside the block's run of state ids, and the numeric type id of every block entity. It also carries the numeric id of every item, without which no inventory can be sent, and of every menu, without which no container window can be opened.",
   "classification": "generated-facts",
   "distribution": "runtime",
   "contains_third_party_expression": false,
@@ -33,7 +33,7 @@
   "generation": {
     "method": "deterministic-generator",
     "tool": "tools/GenerateJava776Catalog.java",
-    "tool_revision": "generator:java-776-catalog-v3",
+    "tool_revision": "generator:java-776-catalog-v4",
     "command": "java tools/GenerateJava776Catalog.java --server-jar <server.jar> --blocks-report <generated/reports/blocks.json> --registries-report <generated/reports/registries.json> --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt",
     "environment": "JDK 21 single-file source launch; official server jar verified against its manifest SHA-1 before any value is read",
     "steps": [
@@ -49,18 +49,19 @@
       "For every block whose states carry a waterlogged or stair-shape property, emit the block's first state id and the stride of that property, discarding block names, property names and every value domain. Java numbers a block's states contiguously by its sorted properties, so a stride is all that is needed to read the property out of a state id or to build the id that differs in it.",
       "Emit the identifier and built-in numeric id of every block entity type, sorted by identifier. A chest, sign or shulker box is drawn by a renderer keyed on that id rather than by its block model, so a chunk that names none of them draws none of them.",
       "Emit the identifier and built-in numeric id of every entity type, sorted by identifier, and refuse a report with no minecraft:player in it. An add_entity packet names what it is spawning by that number alone - the wire carries no identifier - so nothing can be drawn without it.",
-      "Emit the numeric id of every item from the registry report, which is how a Java item stack names what it holds - the wire carries no identifier - so that a Bedrock inventory, which names its items the other way round, can be joined to it by name."
+      "Emit the numeric id of every item from the registry report, which is how a Java item stack names what it holds - the wire carries no identifier - so that a Bedrock inventory, which names its items the other way round, can be joined to it by name.",
+      "Emit the identifier and built-in numeric id of every menu, sorted by identifier. Open Screen names the kind of window it puts in front of the player by that number alone, and the number also fixes how many slots the client draws, which is what separates a chest from a double chest."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "224862f1fff8a962dea9fc943db7988072b40216f51a4e19e7adb809f61e05a0",
-    "size_bytes": 140856
+    "sha256": "c5a7e05d703c77adbb990e27165030abc527d0053933d3b5b8db4e31db820087",
+    "size_bytes": 141560
   },
   "review": {
     "status": "approved",
     "reviewer": "EndlinkJava generated-facts extraction review",
-    "reviewed_on": "2026-08-25",
+    "reviewed_on": "2026-08-27",
     "redistribution_approved": true,
     "notes": "The output carries only namespaced identifiers and numeric ids required by named codecs: registry entry names the client resolves from its own core pack, vanilla tag memberships expressed purely as numbers, and fourteen block-state ids. It contains no NBT, prose, asset, language string, recipe, loot table, property domain, or report structure, and no Mojang source or schema was converted. The tags are not optional: a client that receives none cannot parse dimension_type, whose infiniburn field is a block tag, nor any enchantment, whose exclusive_set is one. MAINTAINER RATIFICATION IS STILL OUTSTANDING: this row records the engineering minimization review only, and the human distribution decision required by PROVENANCE_POLICY 'Factual and generated data' and RELEASE_GATES gate 0 has not been signed off by a maintainer yet. Do not treat a public release as cleared on the strength of this manifest alone."
   }

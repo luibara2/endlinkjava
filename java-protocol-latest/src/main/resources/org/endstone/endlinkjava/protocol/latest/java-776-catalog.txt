@@ -2895,6 +2895,31 @@ item minecraft:zombie_nautilus_spawn_egg 1214
 item minecraft:zombie_spawn_egg 1212
 item minecraft:zombie_villager_spawn_egg 1215
 item minecraft:zombified_piglin_spawn_egg 1242
+menu minecraft:anvil 8
+menu minecraft:beacon 9
+menu minecraft:blast_furnace 10
+menu minecraft:brewing_stand 11
+menu minecraft:cartography_table 23
+menu minecraft:crafter_3x3 7
+menu minecraft:crafting 12
+menu minecraft:enchantment 13
+menu minecraft:furnace 14
+menu minecraft:generic_3x3 6
+menu minecraft:generic_9x1 0
+menu minecraft:generic_9x2 1
+menu minecraft:generic_9x3 2
+menu minecraft:generic_9x4 3
+menu minecraft:generic_9x5 4
+menu minecraft:generic_9x6 5
+menu minecraft:grindstone 15
+menu minecraft:hopper 16
+menu minecraft:lectern 17
+menu minecraft:loom 18
+menu minecraft:merchant 19
+menu minecraft:shulker_box 20
+menu minecraft:smithing 21
+menu minecraft:smoker 22
+menu minecraft:stonecutter 24
 stairs 3907 20 10 2
 stairs 5747 20 10 2
 stairs 8678 20 10 2
