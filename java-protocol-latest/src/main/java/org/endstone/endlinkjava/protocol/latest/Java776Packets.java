@@ -293,6 +293,24 @@ public final class Java776Packets {
     }
 
     /**
+     * The player pressing a button on a dialog.
+     *
+     * <p>{@code id} is whatever the dialog's button named, so it is the answer itself rather than a
+     * reference to one - which is what lets a dialog be shown without keeping anything about it.
+     *
+     * <p>The payload a button may also carry is read and dropped: it is where a dialog's input
+     * controls put their values, and nothing here asks for any.
+     */
+    public record CustomClickAction(String id) implements Serverbound {
+        /** {@code ByteBufCodecs.lengthPrefixed(65536)}, which is what the packet's own codec allows. */
+        public static final int MAX_PAYLOAD_BYTES = 65_536;
+
+        public CustomClickAction {
+            Objects.requireNonNull(id, "id");
+        }
+    }
+
+    /**
      * What kind of click was made on a slot. Java's own enum, whose {@code id} is what goes on the
      * wire and is not the ordinal - {@code PICKUP} is 0 but the numbering is declared per constant.
      */

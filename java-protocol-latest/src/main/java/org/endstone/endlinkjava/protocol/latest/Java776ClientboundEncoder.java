@@ -457,6 +457,24 @@ public final class Java776ClientboundEncoder {
         return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, Math.floor(scaled)));
     }
 
+    /**
+     * Show Dialog {@code 0x8c}: puts a question in front of the player.
+     *
+     * <p>The dialog is written inline rather than named out of the dialog registry - a zero where the
+     * registry index would be, then the whole thing as NBT. That is what lets a proxy with no
+     * datapack of its own ask anything at all; see {@link Java776Dialog}.
+     */
+    public byte[] showDialog(byte[] dialogNbt) throws JavaProtocolException {
+        Objects.requireNonNull(dialogNbt, "dialogNbt");
+        return packet(0x8c, output -> output.writeVarInt(0).writeBytes(dialogNbt));
+    }
+
+    /** Clear Dialog {@code 0x8b}: takes the question away again, and carries nothing. */
+    public byte[] clearDialog() throws JavaProtocolException {
+        return packet(0x8b, output -> {
+        });
+    }
+
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
     static long blockPosition(int x, int y, int z) {
         return ((long) (x & 0x3ffffff) << 38)

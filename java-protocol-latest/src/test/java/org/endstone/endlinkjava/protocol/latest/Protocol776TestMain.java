@@ -73,6 +73,7 @@ public final class Protocol776TestMain {
         test("block interaction acknowledgment", this::blockChangedAckVector);
         test("a sound names itself rather than being indexed", this::soundVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
+        test("a dialog is written inline and answers by name", this::dialogVector);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -986,10 +987,11 @@ public final class Protocol776TestMain {
                 decoder.decode(JavaConnectionPhase.CONFIGURATION, configuration).packet());
         equal(0x40, unhandledConfiguration.packetId(), "unhandled configuration identifier");
 
-        // 0x44 is custom_click_action, the last serverbound play identifier of protocol 776 and one
-        // this does not translate. It was 0x3f - swing - until swing became a packet this understands.
-        byte[] play = {0x44, 0x00};
-        equal(0x44,
+        // 0x11 is container_button_click, a real protocol 776 identifier this does not translate. It
+        // was swing, and then custom_click_action, until each of those became a packet this
+        // understands - which is what this test is really for.
+        byte[] play = {0x11, 0x00};
+        equal(0x11,
                 require(UnhandledPacket.class,
                         decoder.decode(JavaConnectionPhase.PLAY, play).packet()).packetId(),
                 "unhandled play identifier");
@@ -1300,6 +1302,60 @@ public final class Protocol776TestMain {
             throw new AssertionError("the column has no real light section");
         }
         return section;
+    }
+
+    /**
+     * A dialog, written inline, and the answer that comes back from one.
+     *
+     * <p>Inline is the whole point: a dialog is normally a datapack registry entry and a proxy has no
+     * datapack, so the zero at the front - where the registry index would be - is what makes the
+     * screen possible at all. Every field name here is out of the 26.2 server's own codecs.
+     */
+    private void dialogVector() throws Exception {
+        byte[] dialog = Java776Dialog.multiAction(
+                Java776Text.literal("Server Selector"),
+                Java776Text.literal("Choose where you want to play!"),
+                List.of(new Java776Dialog.Button(
+                        Java776Text.literal("TNT Run"), "endlinkjava:form/7/0")),
+                new Java776Dialog.Button(Java776Text.literal("Close"), "endlinkjava:form/7/cancel"));
+
+        JavaPacketReader input = new JavaPacketReader(encoder.showDialog(dialog));
+        equal(0x8c, input.readVarInt(), "show dialog packet id");
+        equal(0, input.readVarInt(),
+                "a zero holder means the dialog is written here rather than named out of a registry"
+                        + " this side has no way to put anything in");
+        byte[] body = input.readRemaining();
+        equal(10, body[0] & 0xff, "and what follows is an unnamed root compound");
+
+        String nbt = new String(body, StandardCharsets.ISO_8859_1);
+        check(nbt.contains("minecraft:multi_action"), "a list of choices is a multi-action dialog");
+        check(nbt.contains("Server Selector"), "carrying the title");
+        check(nbt.contains("minecraft:plain_message") && nbt.contains("Choose where you want to play!"),
+                "and the line under it as a plain message body");
+        check(nbt.contains("after_action") && nbt.contains("close"),
+                "closing itself once the player has chosen, the way a Bedrock form does");
+        check(nbt.contains("minecraft:dynamic/custom") && nbt.contains("endlinkjava:form/7/0"),
+                "and every button names the answer it stands for, so nothing has to be remembered");
+        check(nbt.contains("exit_action") && nbt.contains("endlinkjava:form/7/cancel"),
+                "including the way out, which is what an Escape produces as well");
+
+        JavaPacketReader cleared = new JavaPacketReader(encoder.clearDialog());
+        equal(0x8b, cleared.readVarInt(), "clear dialog packet id");
+        equal(0, cleared.remaining(), "which carries nothing at all");
+
+        // The answer. Its payload is where a dialog's input controls put their values; it is length
+        // prefixed, which is the one thing that makes it safe to read past without understanding.
+        JavaPacketWriter answer = new JavaPacketWriter(64);
+        answer.writeVarInt(0x44).writeString("endlinkjava:form/7/0", 256).writeVarInt(1).writeByte(0);
+        equal("endlinkjava:form/7/0",
+                require(CustomClickAction.class,
+                        decoder.decode(JavaConnectionPhase.PLAY, answer.toByteArray()).packet()).id(),
+                "the answer is the id the button carried");
+
+        JavaPacketWriter oversized = new JavaPacketWriter(64);
+        oversized.writeVarInt(0x44).writeString("endlinkjava:x", 256).writeVarInt(1 << 20);
+        expectProtocol(() -> decoder.decode(JavaConnectionPhase.PLAY, oversized.toByteArray()),
+                "a payload claiming more than the packet's own codec allows is refused");
     }
 
     private void test(String name, ThrowingRunnable action) throws Exception {

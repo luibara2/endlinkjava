@@ -63,13 +63,14 @@
       "Assert the action packets in the order the 26.2 server's own bytecode reads them, which is not the order their field lists suggest: player_action sends its action before the block it is about, and use_item_on sends its hand before the hit result. Refuse an unknown action and an out-of-range block face.",
       "Read a container click all the way to its end, including the map of hashed stacks and the carried one, because a packet whose tail is skipped is a packet whose length is not really known; and assert the acknowledgment that unblocks a Java client's own block prediction.",
       "Assert that a sound names itself rather than being indexed - a zero holder, the identifier, no fixed range - and that its position is fixed-point in eighths of a block rounding down rather than towards zero, which is what saves generating and pinning a whole sound table.",
-      "Roof a column over so no sunlight reaches inside it, and prove it is dark lit on its own and lit through its wall once the column beside it is known to be open to the sky - which is the difference between a building whose wall is black and one lit by the street outside it, and it is decided a column away."
+      "Roof a column over so no sunlight reaches inside it, and prove it is dark lit on its own and lit through its wall once the column beside it is known to be open to the sky - which is the difference between a building whose wall is black and one lit by the street outside it, and it is decided a column away.",
+      "Assert a dialog is written inline rather than named out of a registry this side cannot put anything in - the zero holder, the unnamed root compound, the multi-action type, the plain-message body, and every button naming the answer it stands for including the exit one an Escape produces - and read the answer back, refusing a payload larger than the packet's own codec allows."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "990985facf4cff0b951109cc42098424bc377ef83ce546dd462186f5b6783659",
-    "size_bytes": 77736
+    "sha256": "2845470f69609531d3f23702aa7ab0b7f33d09728078ffccaa3d7f7452f63511",
+    "size_bytes": 81332
   },
   "review": {
     "status": "approved",

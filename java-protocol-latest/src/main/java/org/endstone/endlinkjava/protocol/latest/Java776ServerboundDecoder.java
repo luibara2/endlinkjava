@@ -24,6 +24,8 @@ public final class Java776ServerboundDecoder {
     private static final int MAX_CHANGED_SLOTS = 128;
     /** The cap the game's own hashed-component codec carries. */
     private static final int MAX_COMPONENT_HASHES = 256;
+    /** A resource identifier, which is what a dialog button's answer is named by. */
+    private static final int MAX_IDENTIFIER_CHARACTERS = 256;
     private static final float MINIMUM_CHUNK_RATE = 0.01F;
     private static final float MAXIMUM_CHUNK_RATE = 64F;
 
@@ -144,6 +146,7 @@ public final class Java776ServerboundDecoder {
             case 0x35 -> new HeldSlot(range(input.readShort(), 0, 8, "hotbar slot"));
             case 0x3f -> new Swing(hand(input.readVarInt()));
             case 0x42 -> decodeUseItemOn(input);
+            case 0x44 -> decodeCustomClickAction(input);
             case 0x43 -> new UseItem(
                     hand(input.readVarInt()),
                     nonNegative(input.readVarInt(), "use sequence"),
@@ -287,6 +290,23 @@ public final class Java776ServerboundDecoder {
         byte[] acknowledged = input.readBytes(3);
         int checksum = input.readUnsignedByte();
         return new ChatMessage(message, timestamp, salt, signature, offset, acknowledged, checksum);
+    }
+
+    /**
+     * A dialog button being pressed.
+     *
+     * <p>The payload is length-prefixed, which is the one thing that makes it safe to skip: the
+     * length is on the wire, so the packet can be read to its end without understanding a byte of the
+     * NBT inside it. It carries the values of a dialog's input controls, and nothing here asks for
+     * any.
+     */
+    private CustomClickAction decodeCustomClickAction(JavaPacketReader input)
+            throws JavaProtocolException {
+        String id = input.readString(MAX_IDENTIFIER_CHARACTERS);
+        int payload = count(
+                input.readVarInt(), CustomClickAction.MAX_PAYLOAD_BYTES, "dialog payload bytes");
+        input.readBytes(payload);
+        return new CustomClickAction(id);
     }
 
     /**
