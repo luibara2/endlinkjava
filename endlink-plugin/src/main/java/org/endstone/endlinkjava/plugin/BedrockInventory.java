@@ -330,7 +330,11 @@ final class BedrockInventory implements JavaWindow {
         if (definition == null) {
             return Optional.empty();
         }
-        String identifier = definition.getIdentifier();
+        // Nearly always the identifier it arrived with. The exceptions are the items Bedrock never
+        // flattened - one bed with its colour in the damage value where Java has sixteen - which
+        // find no Java item at all under the name they came in with.
+        String identifier =
+                BedrockItemNames.javaIdentifier(definition.getIdentifier(), item.getDamage());
         if (identifier == null || identifier.isEmpty() || "minecraft:air".equals(identifier)) {
             return Optional.empty();
         }
@@ -343,14 +347,21 @@ final class BedrockInventory implements JavaWindow {
         return Optional.of(new ItemStack(javaId.getAsInt(), count));
     }
 
-    /** The identifier of an item the translation could not place, for the log. Never null. */
+    /**
+     * The identifier of an item the translation could not place, for the log. Never null.
+     *
+     * <p>The damage value rides along because it is half of the name for the items Bedrock never
+     * flattened: {@code minecraft:bed} says nothing about which of Java's sixteen beds it is, and a
+     * log line without it cannot be acted on. See {@link BedrockItemNames}.
+     */
     static String nameOf(ItemData item) {
         if (item == null || item.getDefinition() == null) {
             return "an item with no definition";
         }
         String identifier = item.getDefinition().getIdentifier();
-        return identifier == null || identifier.isEmpty()
+        String name = identifier == null || identifier.isEmpty()
                 ? "runtime id " + item.getDefinition().getRuntimeId()
                 : identifier;
+        return item.getDamage() == 0 ? name : name + " damage=" + item.getDamage();
     }
 }
