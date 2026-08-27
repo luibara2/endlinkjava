@@ -782,7 +782,8 @@ final class JavaPlaySession {
             // state it is sent, so the same decisions have to be made here or every corner in the
             // world is squared off and every fence line is a row of separate posts. Stairs go first:
             // whether a fence reaches out to a stair depends on the face that stair's corner leaves.
-            StairShapes.resolve(neighbourhood(chunkX, chunkZ, decoded), facts.blockStates());
+            ColumnNeighbourhood around = neighbourhood(chunkX, chunkZ, decoded);
+            StairShapes.resolve(around, facts.blockStates());
             BlockJoints.resolve(neighbourhood(chunkX, chunkZ, decoded), joints);
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
@@ -794,7 +795,9 @@ final class JavaPlaySession {
             Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections,
                     translateBlockEntities(bedrockBlockEntities));
             channel.write(encoder.chunkBatchStart());
-            channel.write(chunkEncoder.levelChunkWithLight(column));
+            // Lit against whatever is already beside it, so a wall with a sunlit street on the
+            // other side of a chunk boundary is not simply black.
+            channel.write(chunkEncoder.levelChunkWithLight(column, around));
             channel.write(encoder.chunkBatchFinished(1));
             releaseLoadingScreen(chunkX, chunkZ);
             settleSeams(chunkX, chunkZ, bedrockDimension, decoded);
@@ -849,6 +852,8 @@ final class JavaPlaySession {
                 own.settled |= 1 << side;
                 neighbour.settled |= 1 << back;
                 settleFace(neighbourX, neighbourZ, back, bedrockDimension, neighbour.sections);
+                // That column was lit against a wall with nothing behind it. Now there is something.
+                settleLight(neighbourX, neighbourZ, bedrockDimension, neighbour.sections);
                 if (neighbour.settled == (1 << Java776Connections.SIDES) - 1) {
                     // Every seam this one has is settled, so nothing in it can change again.
                     sentColumns.remove(neighbourKey);
@@ -888,6 +893,34 @@ final class JavaPlaySession {
             // its tests. A seam that settles nothing is the common case and says nothing.
             logOnce("chunk seam", "settled a chunk seam: " + settled[0]
                     + " block(s) on the " + sideName(face) + " side of " + chunkX + ", " + chunkZ);
+        }
+    }
+
+    /**
+     * Works out a column's light again now that one more of its neighbours is there, and sends it.
+     *
+     * <p>The light half of {@link #settleSeams}. A column that arrived before its neighbours was lit
+     * against walls with nothing behind them, and no later packet corrects that on its own: a Java
+     * client keeps the light it was given with the chunk until it is given different light. So the
+     * whole column's light is computed again and sent as a light update, which is a fraction of a
+     * chunk and does not re-mesh anything.
+     */
+    private void settleLight(
+            int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] sections) {
+        try {
+            List<Section> encoded = new ArrayList<>(bedrockDimension.sections());
+            for (int index = 0; index < bedrockDimension.sections(); index++) {
+                int[] blocks = index < sections.length ? sections[index] : null;
+                encoded.add(blocks == null
+                        ? new Uniform(airStateId, biomeId)
+                        : new Dense(blocks, biomeId));
+            }
+            Column column = new Column(
+                    chunkX, chunkZ, bedrockDimension.minimumY(), encoded, List.of());
+            channel.write(chunkEncoder.lightUpdate(
+                    column, neighbourhood(chunkX, chunkZ, sections)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not settle a chunk's light: " + exception);
         }
     }
 

@@ -4,6 +4,8 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import org.endstone.endlinkjava.protocol.latest.Java776Neighbourhood;
+
 /**
  * One column and whatever is known of the four columns around it.
  *
@@ -16,7 +18,7 @@ package org.endstone.endlinkjava.plugin;
  * <p>A neighbour that has not arrived yet reads as nothing, which is exactly what resolving a lone
  * column used to do everywhere.
  */
-final class ColumnNeighbourhood {
+final class ColumnNeighbourhood implements Java776Neighbourhood {
     /** Blocks along one edge of a section, and the width of the x and z fields of an index. */
     static final int WIDTH = 16;
 
@@ -58,7 +60,8 @@ final class ColumnNeighbourhood {
      * <p>Anything further out, or below or above the column, is {@link #NOTHING}: no rule here looks
      * more than one block sideways, so one block of reach is the whole of what a neighbour is for.
      */
-    int at(int x, int y, int z) {
+    @Override
+    public int at(int x, int y, int z) {
         if (y < 0 || y >= height) {
             return NOTHING;
         }
@@ -82,6 +85,31 @@ final class ColumnNeighbourhood {
         }
         int[] section = column[y >> 4];
         return section == null ? NOTHING : section[index(x, y, z)];
+    }
+
+    /**
+     * Whether the column holding a position has arrived, which is a different question from whether
+     * anything is in it.
+     *
+     * <p>A column that is there still holds nothing through most of the sky above its terrain, and
+     * open sky is exactly where light comes from - so light asks this before it believes a wall is
+     * in shadow.
+     */
+    @Override
+    public boolean knows(int x, int z) {
+        if (x < 0) {
+            return west != null;
+        }
+        if (x >= WIDTH) {
+            return east != null;
+        }
+        if (z < 0) {
+            return north != null;
+        }
+        if (z >= WIDTH) {
+            return south != null;
+        }
+        return true;
     }
 
     /** Writes into this column itself; a neighbour is only ever read. */

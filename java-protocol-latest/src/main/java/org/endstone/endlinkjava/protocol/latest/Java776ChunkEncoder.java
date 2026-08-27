@@ -76,9 +76,21 @@ public final class Java776ChunkEncoder {
         this.light = Objects.requireNonNull(light, "light");
     }
 
-    /** Encodes one column, with full sky light above the surface and no block light. */
+    /** Encodes one column, resolved on its own, with nothing known of the columns beside it. */
     public byte[] levelChunkWithLight(Column column) throws JavaProtocolException {
+        return levelChunkWithLight(column, Java776Neighbourhood.NONE);
+    }
+
+    /**
+     * Encodes one column, lit against whatever is known of the four columns around it.
+     *
+     * <p>Light is the only thing here that reads past the column's own walls; see
+     * {@link Java776Neighbourhood}.
+     */
+    public byte[] levelChunkWithLight(Column column, Java776Neighbourhood around)
+            throws JavaProtocolException {
         Objects.requireNonNull(column, "column");
+        Objects.requireNonNull(around, "around");
         JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
         int height = column.sections().size() * 16;
         int[] states = flatten(column, height);
@@ -95,7 +107,29 @@ public final class Java776ChunkEncoder {
         output.writeByteArray(sections.toByteArray(), maxPacketBytes);
 
         writeBlockEntities(output, column);
-        writeLight(output, states, height);
+        writeLight(output, states, height, around);
+        return output.toByteArray();
+    }
+
+    /**
+     * Light Update {@code 0x30}: the same light a column was sent with, worked out again.
+     *
+     * <p>A column that arrives before its neighbours is lit against walls with nothing behind them,
+     * and nothing it is sent later changes that on its own. When a neighbour does arrive, the first
+     * column's light is computed again with the neighbour in place and sent as this - which is the
+     * light half of what {@code settleSeams} already does for the blocks themselves.
+     */
+    public byte[] lightUpdate(Column column, Java776Neighbourhood around)
+            throws JavaProtocolException {
+        Objects.requireNonNull(column, "column");
+        Objects.requireNonNull(around, "around");
+        int height = column.sections().size() * 16;
+        int[] states = flatten(column, height);
+        JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        output.writeVarInt(0x30)
+                .writeVarInt(column.chunkX())
+                .writeVarInt(column.chunkZ());
+        writeLight(output, states, height, around);
         return output.toByteArray();
     }
 
@@ -268,13 +302,14 @@ public final class Java776ChunkEncoder {
      * That leaves a seam at a chunk boundary under an overhang and beside a light source, and
      * nowhere else.
      */
-    private void writeLight(JavaPacketWriter output, int[] states, int height)
+    private void writeLight(
+            JavaPacketWriter output, int[] states, int height, Java776Neighbourhood around)
             throws JavaProtocolException {
         // Masks cover one section below and one above the column, so real section i is bit i + 1
         // (CHUNK-016).
         int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
-        byte[] sky = skyLight(states, height);
+        byte[] sky = skyLight(states, height, around);
         byte[] block = blockLight(states, height);
 
         long[] mask = new long[(lightSections + 63) / 64];
@@ -310,7 +345,7 @@ public final class Java776ChunkEncoder {
      * face of every building black. Sky light therefore spreads sideways from where it lands, losing
      * what each block it enters takes out of it.
      */
-    private byte[] skyLight(int[] states, int height) {
+    private byte[] skyLight(int[] states, int height, Java776Neighbourhood around) {
         byte[] sky = new byte[states.length];
         IntQueue queue = new IntQueue(states.length);
 
@@ -327,7 +362,55 @@ public final class Java776ChunkEncoder {
                 queue.add(at);
             }
         }
+        seedFromNeighbours(states, sky, queue, height, around);
         return spread(states, sky, queue, height);
+    }
+
+    /**
+     * Lets sunlight in through the column's four walls, from the columns beyond them.
+     *
+     * <p>Sunlight landing in the street lights the face of the building beside it, and when the two
+     * are in different columns a column lit alone leaves that face black - a whole wall in shadow
+     * with its edges on a chunk boundary, which is what this exists to stop.
+     *
+     * <p>What is read from outside is only how far sunlight falls straight down the strip beyond each
+     * wall. That is the light that is really there in the open, and it is the part a wall is lit by.
+     * Light that reached the neighbouring strip by spreading sideways within its own column is not
+     * modelled and would need that column's whole walk; what it would add is a little more light deep
+     * under an overhang, and its absence is dimness rather than blackness.
+     */
+    private void seedFromNeighbours(
+            int[] states, byte[] sky, IntQueue queue, int height, Java776Neighbourhood around) {
+        for (int side = 0; side < 4; side++) {
+            for (int along = 0; along < 16; along++) {
+                // The strip just outside this wall, and the column's own blocks against it.
+                int outsideX = side == 0 ? -1 : side == 1 ? 16 : along;
+                int outsideZ = side == 2 ? -1 : side == 3 ? 16 : along;
+                int insideX = side == 0 ? 0 : side == 1 ? 15 : along;
+                int insideZ = side == 2 ? 0 : side == 3 ? 15 : along;
+                if (!around.knows(outsideX, outsideZ)) {
+                    // That column has not arrived. Its wall is settled when it does.
+                    continue;
+                }
+                for (int y = height - 1; y >= 0; y--) {
+                    int beyond = around.at(outsideX, y, outsideZ);
+                    // Nothing there is open sky, which is where the light is coming from; only
+                    // something that really stops the sun ends the strip.
+                    if (beyond != Java776Neighbourhood.NOTHING && !light.passesSunlight(beyond)) {
+                        // Once something outside stops the sun, everything below it is in shadow as
+                        // far as this can see, and there is nothing left to let in.
+                        break;
+                    }
+                    int at = y * HEIGHTMAP_COLUMNS + (insideZ << 4) + insideX;
+                    int reduced = MAX_LIGHT - Math.max(1, light.dampening(states[at]));
+                    if (reduced <= sky[at]) {
+                        continue;
+                    }
+                    sky[at] = (byte) reduced;
+                    queue.add(at);
+                }
+            }
+        }
     }
 
     /**

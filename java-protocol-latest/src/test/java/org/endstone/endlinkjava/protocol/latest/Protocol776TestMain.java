@@ -72,6 +72,7 @@ public final class Protocol776TestMain {
         test("container click decodes its hashed stacks", this::containerClickVector);
         test("block interaction acknowledgment", this::blockChangedAckVector);
         test("a sound names itself rather than being indexed", this::soundVector);
+        test("sunlight comes in through the wall from the next column", this::neighbourLight);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1196,6 +1197,109 @@ public final class Protocol776TestMain {
             return;
         }
         throw new AssertionError(description);
+    }
+
+    /**
+     * A column roofed over is dark, unless the column beside it is open to the sky.
+     *
+     * <p>This is the difference between a building whose wall is black and one whose wall is lit by
+     * the street outside it. The two are in different columns, and a column lit on its own has
+     * nothing beyond its walls to be lit by - which is a whole wall in shadow with its edges square
+     * on a chunk boundary.
+     *
+     * <p>The test column is roofed at the top and empty underneath, so no sunlight reaches inside it
+     * by itself. Nothing else changes between the two halves of the test but what is known to be
+     * beside it.
+     */
+    private void neighbourLight() throws Exception {
+        int stone = 5;
+        int[] roofed = new int[Java776Chunk.SECTION_BLOCKS];
+        // The topmost layer of the section is solid, and everything below it is air.
+        for (int offset = 15 * 256; offset < Java776Chunk.SECTION_BLOCKS; offset++) {
+            roofed[offset] = stone;
+        }
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0, List.of(new Java776Chunk.Dense(roofed, 4)));
+        Java776ChunkEncoder encoder776 =
+                new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load());
+
+        byte[] alone = skySection(encoder776.levelChunkWithLight(column));
+        equal(0, skyLevel(alone, 0),
+                "a roofed column lit on its own is dark inside, because nothing beyond its walls"
+                        + " is known to be there");
+
+        // The same column, with the one to its west arrived and open to the sky all the way down.
+        Java776Neighbourhood openToTheWest = new Java776Neighbourhood() {
+            @Override
+            public int at(int x, int y, int z) {
+                // Air everywhere outside the column's west wall, and nothing known anywhere else.
+                return x < 0 ? 0 : Java776Neighbourhood.NOTHING;
+            }
+
+            @Override
+            public boolean knows(int x, int z) {
+                return x < 0;
+            }
+        };
+        byte[] beside = skySection(encoder776.levelChunkWithLight(column, openToTheWest));
+        check(skyLevel(beside, 0) > 0,
+                "with the street beside it, sunlight comes in through the wall and the inside is lit");
+        check(skyLevel(beside, 1) > 0,
+                "and the light spreads on inwards rather than stopping at the wall it came through");
+        for (int position = 0; position < 4096; position++) {
+            check(skyLevel(beside, position) >= skyLevel(alone, position),
+                    "and no position anywhere in the column is darker than it was");
+        }
+    }
+
+    /** One position's sky level, which is a nibble: a byte of this array holds two of them. */
+    private static int skyLevel(byte[] section, int position) {
+        int packed = section[position >> 1] & 0xff;
+        return (position & 1) == 0 ? packed & 0x0f : packed >> 4;
+    }
+
+    /**
+     * The sky-light nibbles of the column's one real section.
+     *
+     * <p>The masks cover one section below the column and one above, so the real section is the
+     * second of the three arrays.
+     */
+    private static byte[] skySection(byte[] chunkPacket) throws Exception {
+        JavaPacketReader input = new JavaPacketReader(chunkPacket);
+        input.readVarInt();
+        input.readInt();
+        input.readInt();
+        int heightmaps = input.readVarInt();
+        for (int index = 0; index < heightmaps; index++) {
+            input.readVarInt();
+            int longs = input.readVarInt();
+            for (int word = 0; word < longs; word++) {
+                input.readLong();
+            }
+        }
+        input.readByteArray(1 << 20);
+        int blockEntities = input.readVarInt();
+        for (int index = 0; index < blockEntities; index++) {
+            throw new AssertionError("the light vector's column has no block entities");
+        }
+        for (int set = 0; set < 4; set++) {
+            int longs = input.readVarInt();
+            for (int word = 0; word < longs; word++) {
+                input.readLong();
+            }
+        }
+        int skyArrays = input.readVarInt();
+        byte[] section = null;
+        for (int index = 0; index < skyArrays; index++) {
+            byte[] array = input.readByteArray(4096);
+            if (index == 1) {
+                section = array;
+            }
+        }
+        if (section == null) {
+            throw new AssertionError("the column has no real light section");
+        }
+        return section;
     }
 
     private void test(String name, ThrowingRunnable action) throws Exception {
