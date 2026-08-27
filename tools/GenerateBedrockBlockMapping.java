@@ -50,6 +50,19 @@ public final class GenerateBedrockBlockMapping {
     private static final String MAPPING_SHA256 =
             "b70797b2ce0d47bef552861562fbdb037201e9763db8cfa59e0a06e55eff0aa8";
 
+    /**
+     * The two names Bedrock gives each liquid, each pointing at the other.
+     *
+     * <p>{@code minecraft:water} and {@code minecraft:flowing_water} are one block under two names,
+     * and so are the two lavas. Which name a server uses is the server's choice, and the mapping has
+     * to answer for both.
+     */
+    private static final Map<String, String> LIQUID_TWIN = Map.of(
+            "minecraft:water", "minecraft:flowing_water",
+            "minecraft:flowing_water", "minecraft:water",
+            "minecraft:lava", "minecraft:flowing_lava",
+            "minecraft:flowing_lava", "minecraft:lava");
+
     private static final int BEDROCK_PROTOCOL = 2168;
     private static final int JAVA_PROTOCOL = 776;
 
@@ -105,6 +118,45 @@ public final class GenerateBedrockBlockMapping {
             }
         }
 
+        // Bedrock names each liquid twice and means the same block by both. Mojang's own
+        // Java-to-Bedrock mapping only ever produces one of the two per depth - the source under
+        // "water", every flowing level under "flowing_water" - so resolving Java states alone leaves
+        // the other half of each pair with no Java state at all. That half is not unused: a server
+        // is free to send either name, and BDS sends flowing water as minecraft:water with a depth,
+        // which arrived here as nothing and rendered as air. Only the source of a waterfall drew.
+        //
+        // The two names are the same block, so the twin's answer is this entry's answer.
+        int aliased = 0;
+        for (int index = 0; index < palette.size(); index++) {
+            if (javaForPalette[index] >= 0) {
+                continue;
+            }
+            Map<String, Object> entry = palette.get(index);
+            String twinName = LIQUID_TWIN.get(namespaced(entry.get("name").toString()));
+            if (twinName == null) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> states = (Map<String, Object>) entry.getOrDefault("states", Map.of());
+            Integer twin = paletteIndex.get(key(twinName, states));
+            if (twin == null || javaForPalette[twin] < 0) {
+                continue;
+            }
+            javaForPalette[index] = javaForPalette[twin];
+            aliased++;
+        }
+
+        // A liquid that is still unresolved means the pairing above stopped being true, and a world
+        // with unresolved liquid in it is a world with holes where the water should be. Say so
+        // rather than emit it.
+        for (int index = 0; index < palette.size(); index++) {
+            String name = namespaced(palette.get(index).get("name").toString());
+            if (LIQUID_TWIN.containsKey(name) && javaForPalette[index] < 0) {
+                throw new IllegalStateException(
+                        "Bedrock liquid state has no Java counterpart: " + paletteKey(palette.get(index)));
+            }
+        }
+
         int mapped = 0;
         StringBuilder text = new StringBuilder(1 << 19);
         text.append("# EndlinkJava Bedrock-to-Java block-state mapping. Generated: do not edit by hand.\n");
@@ -130,6 +182,8 @@ public final class GenerateBedrockBlockMapping {
         byte[] written = Files.readAllBytes(output);
         System.out.println("bedrock states   " + palette.size());
         System.out.println("java states      " + javaToBedrock.size() + " (all resolved: " + resolved + ")");
+        System.out.println("liquid aliased   " + aliased
+                + " (the name each liquid also answers to)");
         System.out.println("bedrock mapped   " + mapped
                 + " (" + (100 * mapped / palette.size()) + "% of the palette)");
         System.out.println("wrote  " + output);

@@ -1040,6 +1040,7 @@ public final class PluginTestMain {
             equal(mapping.javaStateForPaletteIndex(second), states[256], "Y-fastest order transposed");
             equal(mapping.javaStateForPaletteIndex(first), states[1], "the neighbour along X is unchanged");
             equal(0, column.unmapped(), "both palette entries resolved");
+            check(column.unmappedIds().isEmpty(), "and none was named as missing");
         } finally {
             data.release();
         }

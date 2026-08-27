@@ -40,6 +40,8 @@ final class BedrockChunkReader {
     private static final int MAX_STORAGES = 8;
     /** More block entities than a section can physically hold means the payload is not what it says. */
     private static final int MAX_BLOCK_ENTITIES = SECTION_BLOCKS;
+    /** How many distinct missing block ids one column will name. Enough to see a pattern. */
+    private static final int MAX_REPORTED_UNMAPPED = 16;
 
     private final BedrockBlockMapping mapping;
     private final boolean hashedRuntimeIds;
@@ -64,7 +66,12 @@ final class BedrockChunkReader {
      * @param unmapped      how many palette entries had no Java counterpart and were rendered as air
      * @param blockEntities the Bedrock block entity compounds that followed the sections
      */
-    record Column(int[][] sections, int lowestIndex, int unmapped, List<NbtMap> blockEntities) {
+    record Column(
+            int[][] sections,
+            int lowestIndex,
+            int unmapped,
+            java.util.Set<Integer> unmappedIds,
+            List<NbtMap> blockEntities) {
     }
 
     /**
@@ -82,6 +89,10 @@ final class BedrockChunkReader {
         }
         int[][] sections = new int[sectionCount][];
         int[] unmapped = new int[1];
+        // The ids themselves, not only how many. A block that renders as air is invisible by
+        // definition, so the runtime id is the only thing that says *which* block is missing - and
+        // the palette it came from names it. Bounded because it is filled from the wire.
+        java.util.Set<Integer> unmappedIds = new java.util.LinkedHashSet<>();
         int lowest = 0;
         for (int index = 0; index < sectionCount; index++) {
             if (!data.isReadable()) {
@@ -108,7 +119,7 @@ final class BedrockChunkReader {
 
             int[] javaStates = null;
             for (int storage = 0; storage < storages; storage++) {
-                int[] decoded = readStorage(data, airStateId, unmapped);
+                int[] decoded = readStorage(data, airStateId, unmapped, unmappedIds);
                 if (storage == 0) {
                     // The block layer.
                     javaStates = decoded;
@@ -122,7 +133,7 @@ final class BedrockChunkReader {
             }
             sections[index] = javaStates;
         }
-        return new Column(sections, lowest, unmapped[0],
+        return new Column(sections, lowest, unmapped[0], java.util.Set.copyOf(unmappedIds),
                 blockEntities ? readBlockEntities(data) : List.of());
     }
 
@@ -194,7 +205,8 @@ final class BedrockChunkReader {
     }
 
     /** Reads one paletted storage and returns its 4,096 Java state ids in Java index order. */
-    private int[] readStorage(ByteBuf data, int airStateId, int[] unmapped)
+    private int[] readStorage(
+            ByteBuf data, int airStateId, int[] unmapped, java.util.Set<Integer> unmappedIds)
             throws JavaProtocolException {
         int header = data.readUnsignedByte();
         int bitsPerBlock = header >>> 1;
@@ -226,6 +238,9 @@ final class BedrockChunkReader {
             int javaState = mapping.javaState(runtimeId, hashedRuntimeIds);
             if (javaState == BedrockBlockMapping.UNMAPPED) {
                 unmapped[0]++;
+                if (unmappedIds.size() < MAX_REPORTED_UNMAPPED) {
+                    unmappedIds.add(runtimeId);
+                }
                 javaState = airStateId;
             }
             // The liquid layer is what says a block stands in water, and it is read below. A state

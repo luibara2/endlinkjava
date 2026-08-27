@@ -652,7 +652,7 @@ final class JavaPlaySession {
                     false);
 
             if (decoded.unmapped() > 0) {
-                logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
+                reportUnmapped(decoded);
             }
             // The same column, whichever way the backend chose to deliver it: a stair corner and a
             // fence arm still have to be worked out, and its seams still have to be settled against
@@ -788,7 +788,7 @@ final class JavaPlaySession {
                     pending.sections[sectionIndex] = decoded.sections()[0];
                     pending.blockEntities.addAll(decoded.blockEntities());
                     if (decoded.unmapped() > 0) {
-                        logUnhandled("Bedrock block states with no Java equivalent, rendered as air");
+                        reportUnmapped(decoded);
                     }
                 } catch (JavaProtocolException | RuntimeException exception) {
                     safeLog("Could not translate a backend sub-chunk: " + exception);
@@ -1036,6 +1036,21 @@ final class JavaPlaySession {
             }
         }
         return translated;
+    }
+
+    /**
+     * Says which Bedrock blocks had no Java counterpart, once per id.
+     *
+     * <p>A block rendered as air is invisible by definition, so a count alone says that something is
+     * missing and nothing about what. The runtime id does: it is the id the backend's own palette
+     * gave the block, and reading it back out of that palette names the block outright. That is the
+     * difference between "some blocks did not translate" and "every flowing level of water did".
+     */
+    private void reportUnmapped(BedrockChunkReader.Column decoded) {
+        for (int runtimeId : decoded.unmappedIds()) {
+            logOnce("unmapped block " + runtimeId,
+                    "has no Java block for the backend's block id " + runtimeId);
+        }
     }
 
     /** Ends the Java client's loading screen once the column it spawned in has been delivered. */
