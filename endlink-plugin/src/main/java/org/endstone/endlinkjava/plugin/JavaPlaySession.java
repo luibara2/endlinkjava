@@ -13,6 +13,11 @@ import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerSlotType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseContainer;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseSlot;
+import org.cloudburstmc.protocol.bedrock.packet.ContainerOpenPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponse;
@@ -153,8 +158,6 @@ final class JavaPlaySession {
     private static final int PLAYER_WINDOW = 0;
     /** The slot a Java client names when the click was outside the window entirely. */
     private static final int OUTSIDE_THE_WINDOW = -999;
-    /** A click that moved no slot, only the cursor. */
-    private static final int NO_SLOT = -1;
     /**
      * What a dialog's buttons name themselves, and therefore what comes back when one is pressed.
      *
@@ -179,7 +182,23 @@ final class JavaPlaySession {
      * <p>The set exists to tell a refusal of one of ours from an answer to something else, and a
      * client that clicked faster than the backend answered would otherwise grow it without bound.
      */
-    private static final int MAX_OUTSTANDING_ITEM_REQUESTS = 64;
+    /** No item-stack request is outstanding. A real request id is negative. */
+    private static final int NO_ITEM_REQUEST = 0;
+    /**
+     * How many clicks may be waiting to be translated before they start being dropped.
+     *
+     * <p>One move is in flight at a time, so a client clicking faster than the backend answers would
+     * otherwise grow this without bound. Dropping the click and sending the window back undoes the
+     * client's own prediction, which is the honest answer to a click this side will not carry out.
+     */
+    private static final int MAX_QUEUED_CLICKS = 32;
+    /**
+     * How long a move may be in flight before the plan behind it is abandoned.
+     *
+     * <p>Every backend seen answers within a tick or two. What this guards against is one that never
+     * does: the queue would stall, and every click after it would be silently swallowed.
+     */
+    private static final long ITEM_REQUEST_DEADLINE_MILLIS = 2_000L;
     private static final long KEEP_ALIVE_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(10);
     private static final long KEEP_ALIVE_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(15);
     private static final int MAX_QUEUED_BEDROCK_PACKETS = 256;
@@ -432,6 +451,8 @@ final class JavaPlaySession {
      * {@code container_close} is what takes it back.
      */
     private boolean backendInventoryOpen;
+    /** Whether that packet is still owed to the host, which is never sent under the lock. */
+    private boolean openInventoryOwed;
     /**
      * When the Java client last changed its own inventory on its own authority, or zero.
      *
@@ -457,22 +478,52 @@ final class JavaPlaySession {
     /** How many of the window's slots are buttons, the rest being the player's own inventory. */
     private int openFormButtons;
     /**
-     * Clicks sent and not yet answered, each with what it moved so a refusal can put it back.
+     * The container the backend has opened in front of the player, or null for none.
      *
-     * <p>A click is applied to this side's view as it is sent, because both ends predict. When the
-     * backend refuses it, the client undoes its own prediction and this side has to undo its own -
-     * and the refusal says only which request failed, never what was in the slot before it. So what
-     * was there is kept here until the answer comes.
+     * <p>Only one at a time, which is what both editions allow: a player has their own window and at
+     * most one other thing open.
      */
-    private final Map<Integer, ClickUndo> outstandingItemRequests = new LinkedHashMap<>();
-
+    private BedrockContainerWindow openWindow;
     /**
-     * What one click moved, in the backend's own terms, as it was before the click.
+     * A container the backend has opened whose contents have not arrived yet.
      *
-     * <p>{@code javaSlot} is {@link #NO_SLOT} for a click that touched only the cursor, which is
-     * what throwing the held stack out of the window is.
+     * <p>How many slots it has is not in {@code ContainerOpenPacket} - a chest and a double chest
+     * are both {@code CONTAINER} - and Java has a different menu per size, so the window cannot be
+     * opened until the backend has said. It says it in the very next packet.
      */
-    private record ClickUndo(int javaSlot, ItemData slotBefore, ItemData cursorBefore) {
+    private PendingContainer pendingContainer;
+    /** Clicks the client has made and this side has not finished translating. */
+    private final Deque<ContainerClick> queuedClicks = new ArrayDeque<>();
+    /** The window the current plan is about. */
+    private JavaWindow currentWindow;
+    /** The moves the current click asked for, and how far through them this side is. */
+    private List<WindowClickPlan.Move> currentMoves = List.of();
+    private int currentMove;
+    /** The request the backend has not answered, or {@link #NO_ITEM_REQUEST}. */
+    private int outstandingRequestId = NO_ITEM_REQUEST;
+    /** What that request moved, as it was before, so a refusal can put it back. */
+    private ItemRequestUndo outstandingUndo;
+    /** When that request went out, which is what a backend that never answers is caught by. */
+    private long itemRequestSentAt;
+    /**
+     * Whether anything has moved since the windows were last sent.
+     *
+     * <p>A plan is several moves and the client is told once, at the end: it has drawn its own
+     * prediction of the whole click already, and sending a half-finished window in the middle would
+     * take that away and put it back.
+     */
+    private boolean itemRequestsMovedSomething;
+
+    /** What one position of a window held before the move that is in flight. */
+    private record PositionBefore(int position, ItemData item) {
+    }
+
+    /** One move's worth of undo: the window it was in, and what it moved as it was before. */
+    private record ItemRequestUndo(JavaWindow window, List<PositionBefore> positions) {
+    }
+
+    /** A backend container waiting for the contents that say how big it is. */
+    private record PendingContainer(int bedrockContainerId, ContainerType type, long openedAt) {
     }
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
     private int pendingTeleportId = SPAWN_TELEPORT_ID;
@@ -1368,6 +1419,14 @@ final class JavaPlaySession {
         }
         if (packet instanceof SetEntityMotionPacket motion) {
             onBackendVelocity(motion);
+            return;
+        }
+        if (packet instanceof ContainerOpenPacket open) {
+            onBackendContainerOpen(open);
+            return;
+        }
+        if (packet instanceof ContainerClosePacket close) {
+            onBackendContainerClose(close);
             return;
         }
         if (packet instanceof InventoryContentPacket content) {
@@ -2330,9 +2389,12 @@ final class JavaPlaySession {
     /**
      * A whole Bedrock container at once.
      *
-     * <p>Only the containers that make up the player's own inventory are taken - the carried slots,
-     * the armour and the off hand. A chest or a furnace is a window this does not model yet, and
-     * writing one into the player's inventory would put its contents in their pack.
+     * <p>Three kinds arrive here. The containers that make up the player's own inventory - the
+     * carried slots, the armour and the off hand - are written into the player window. The contents
+     * of a container the backend has just opened are what say how big it is, so they are what
+     * actually opens the Java window. The contents of one already open are written into it. Anything
+     * else is a window this does not model, and writing one into the player's inventory would put
+     * its contents in their pack.
      */
     private void onInventoryContent(InventoryContentPacket packet) {
         List<ItemData> contents = packet.getContents();
@@ -2340,9 +2402,7 @@ final class JavaPlaySession {
             return;
         }
         if (!containerIsThePlayers(packet.getContainerId())) {
-            // A chest, a furnace, the crafting UI's own scratch container: a window this does not
-            // model, and writing one into the player's inventory would put its contents in their pack.
-            logUnhandled("backend container " + packet.getContainerId());
+            onBackendContainerContent(packet.getContainerId(), contents);
             return;
         }
         synchronized (bedrockLock) {
@@ -2362,16 +2422,207 @@ final class JavaPlaySession {
         // Java client predicts its own inventory continuously - so the two can differ at any moment,
         // with nothing in this packet to say so. The hub restoring a fired arrow a second later is
         // exactly that case: identical to what it sent before, and the one thing the client needs.
+        sendOpenWindows();
+    }
+
+    /**
+     * The backend opening a chest, a barrel or anything else in front of the player.
+     *
+     * <p>Nothing is shown yet. {@code ContainerOpenPacket} says what sort of container it is and
+     * never how many slots it has - a chest and a double chest are both {@code CONTAINER} - and Java
+     * has a different menu per size, whose size the client draws exactly. So the window is opened by
+     * the contents that follow, which is the only statement of the size on the wire and arrives in
+     * the very next packet.
+     */
+    private void onBackendContainerOpen(ContainerOpenPacket packet) {
+        int containerId = packet.getId();
+        if (containerId < ContainerId.FIRST || containerId > ContainerId.LAST) {
+            // The player's own window, which is always open, or an id that names no container.
+            return;
+        }
+        // Whatever was open has been replaced. The backend opened this one itself, so it is not
+        // told about the old one: it is the one that closed it.
+        closeContainerWindow(false);
+        synchronized (bedrockLock) {
+            pendingContainer =
+                    new PendingContainer(containerId, packet.getType(), System.nanoTime());
+        }
+    }
+
+    /**
+     * The contents of a container that is not part of the player's own inventory.
+     *
+     * <p>This is where a chest is actually opened: the size decides the Java menu, and the menu is
+     * what {@code open_screen} names.
+     */
+    private void onBackendContainerContent(int containerId, List<ItemData> contents) {
+        BedrockContainerWindow window;
+        boolean unmodelled = false;
+        boolean newlyOpened = false;
+        ContainerType pendingType = null;
+        synchronized (bedrockLock) {
+            PendingContainer pending = pendingContainer;
+            BedrockContainerWindow open = openWindow;
+            if (open != null && open.bedrockContainerId() == containerId) {
+                fillContainerLocked(open, contents);
+                window = open;
+            } else if (pending != null && pending.bedrockContainerId() == containerId) {
+                pendingContainer = null;
+                pendingType = pending.type();
+                Optional<BedrockContainerWindow> opened = BedrockContainerWindow.open(
+                        containerId, javaWindowIdFor(containerId), pending.type(), contents.size(),
+                        facts, inventory);
+                if (opened.isEmpty()) {
+                    unmodelled = true;
+                    window = null;
+                } else {
+                    window = opened.get();
+                    openWindow = window;
+                    newlyOpened = true;
+                    fillContainerLocked(window, contents);
+                }
+            } else {
+                window = null;
+            }
+        }
+        if (unmodelled) {
+            // A furnace, an anvil, a merchant: a window whose slots each mean something, laid out
+            // differently on the two editions. Drawing it as a chest would let the player put an
+            // item into a slot that means something else, so it is refused outright - and the
+            // backend is told, or it would go on believing the player has it open.
+            logUnhandled("backend container kind " + containerId);
+            refuseBackendContainer(containerId, pendingType);
+            return;
+        }
+        if (window == null) {
+            logUnhandled("backend container " + containerId);
+            return;
+        }
+        // Only a window that was not there already is opened. Sending Open Screen again for one on
+        // the screen tears the client menu down and builds a new one, losing whatever the player is
+        // holding on the cursor.
+        showContainerWindow(window, newlyOpened);
+    }
+
+    /** Writes a whole container's contents, which is what a backend sends when it opens one. */
+    private void fillContainerLocked(BedrockContainerWindow window, List<ItemData> contents) {
+        for (int index = 0; index < window.size(); index++) {
+            ItemData item = index < contents.size() ? contents.get(index) : null;
+            noteUntranslatedItem(item);
+            window.set(index, item);
+        }
+    }
+
+    /**
+     * The Java container id for a Bedrock one.
+     *
+     * <p>Java refuses container zero for anything but the player's own window, and Bedrock's ids run
+     * from one, so the backend's own id is used unchanged wherever it can be - which makes every log
+     * line about a window name the same number on both sides.
+     */
+    private static int javaWindowIdFor(int bedrockContainerId) {
+        return bedrockContainerId > 0 && bedrockContainerId <= 100 ? bedrockContainerId : 100;
+    }
+
+    /** Puts the window on the client's screen and fills it. */
+    private void showContainerWindow(BedrockContainerWindow window, boolean open) {
+        List<ItemStack> contents;
+        ItemStack carried;
+        synchronized (bedrockLock) {
+            if (!joined || openWindow != window) {
+                return;
+            }
+            contents = window.contents();
+            carried = inventory.cursorStack();
+        }
+        try {
+            if (open) {
+                channel.write(encoder.openScreen(
+                        window.javaWindowId(), window.menuId(), window.title()));
+            }
+            channel.write(encoder.containerSetContent(
+                    window.javaWindowId(), inventoryStateId(), contents, carried));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not open a container window: " + exception);
+        }
+    }
+
+    /** Tells the backend a container it opened is closed, which is what a client that will not draw it owes. */
+    private void refuseBackendContainer(int bedrockContainerId, ContainerType type) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        ContainerClosePacket closed = new ContainerClosePacket();
+        closed.setId((byte) bedrockContainerId);
+        closed.setServerInitiated(false);
+        closed.setType(type == null ? ContainerType.NONE : type);
+        frontend.sendToProxy(closed);
+    }
+
+    /**
+     * The backend closing a container.
+     *
+     * <p>A backend closes a window for its own reasons - the player walked away from the chest, or
+     * the block was broken - and a Java client that is not told goes on drawing it over a window
+     * nothing will answer for.
+     */
+    private void onBackendContainerClose(ContainerClosePacket packet) {
+        int containerId = packet.getId();
+        synchronized (bedrockLock) {
+            PendingContainer pending = pendingContainer;
+            if (pending != null && pending.bedrockContainerId() == containerId) {
+                // Closed before its contents ever arrived, so nothing was ever drawn.
+                pendingContainer = null;
+                return;
+            }
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.bedrockContainerId() != containerId) {
+                return;
+            }
+        }
+        closeContainerWindow(false);
+    }
+
+    /**
+     * Takes the open container window off the client's screen.
+     *
+     * @param tellTheBackend whether the backend should be told, which is true only when this side is
+     *                       the one closing it
+     */
+    private void closeContainerWindow(boolean tellTheBackend) {
+        BedrockContainerWindow closing;
+        synchronized (bedrockLock) {
+            closing = openWindow;
+            openWindow = null;
+            pendingContainer = null;
+            if (closing != null) {
+                // Every plan still to run was worked out inside a window that is no longer there.
+                abandonItemRequestsLocked();
+                inventory.holdOnCursor(null);
+            }
+        }
+        if (closing == null) {
+            return;
+        }
+        if (tellTheBackend) {
+            refuseBackendContainer(closing.bedrockContainerId(), closing.type());
+        }
+        try {
+            channel.write(encoder.containerClose(closing.javaWindowId()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not close a container window: " + exception);
+        }
         sendWholeInventory();
     }
 
     /** One changed slot, which is one packet rather than a rebuild of the whole window. */
     private void onInventorySlot(InventorySlotPacket packet) {
+        if (!containerIsThePlayers(packet.getContainerId())) {
+            onBackendContainerSlot(packet);
+            return;
+        }
         OptionalInt javaSlot = BedrockInventory.javaSlot(packet.getContainerId(), packet.getSlot());
         if (javaSlot.isEmpty()) {
-            if (!containerIsThePlayers(packet.getContainerId())) {
-                logUnhandled("backend container " + packet.getContainerId());
-            }
             return;
         }
         ItemStack item;
@@ -2383,10 +2634,11 @@ final class JavaPlaySession {
             if (!joined) {
                 return;
             }
-            if (predicted) {
+            if (predicted || openWindow != null) {
                 // One slot cannot repair a guess the client made about a different one, and there is
-                // nothing here that says which slot that was. The whole window says all of them.
-                sendWholeInventoryLocked();
+                // nothing here that says which slot that was. The whole window says all of them -
+                // and while a container is open the same slot has a different number in it.
+                sendOpenWindowsLocked();
                 return;
             }
             item = inventory.contents().get(slot);
@@ -2396,6 +2648,36 @@ final class JavaPlaySession {
             channel.write(encoder.containerSetSlot(PLAYER_WINDOW, inventoryStateId(), slot, item));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver an inventory slot: " + exception);
+        }
+    }
+
+    /** One changed slot of the container the backend has open in front of the player. */
+    private void onBackendContainerSlot(InventorySlotPacket packet) {
+        ItemStack item;
+        int windowId;
+        int slot = packet.getSlot();
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.bedrockContainerId() != packet.getContainerId()) {
+                logUnhandled("backend container " + packet.getContainerId());
+                return;
+            }
+            if (slot < 0 || slot >= open.size()) {
+                return;
+            }
+            noteUntranslatedItem(packet.getItem());
+            open.set(slot, packet.getItem());
+            takePredictedInventoryChange();
+            if (!joined) {
+                return;
+            }
+            windowId = open.javaWindowId();
+            item = open.contents().get(slot);
+        }
+        try {
+            channel.write(encoder.containerSetSlot(windowId, inventoryStateId(), slot, item));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a container slot: " + exception);
         }
     }
 
@@ -2427,14 +2709,29 @@ final class JavaPlaySession {
      * packet would put that right on its own.
      */
     private void settlePredictedInventory() {
+        boolean stalled = false;
         synchronized (bedrockLock) {
-            if (clientPredictedInventoryAt == 0
-                    || TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clientPredictedInventoryAt)
-                            < PREDICTED_INVENTORY_DEADLINE_MILLIS) {
-                return;
+            if (outstandingRequestId != NO_ITEM_REQUEST
+                    && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - itemRequestSentAt)
+                            >= ITEM_REQUEST_DEADLINE_MILLIS) {
+                // A backend that never answered. Everything after this move was planned inside a
+                // window it was going to produce, so the whole plan goes and the client is corrected.
+                logOnce("item request unanswered",
+                        "had an inventory move the backend never answered");
+                outstandingRequestId = NO_ITEM_REQUEST;
+                undoLocked();
+                abandonItemRequestsLocked();
+                stalled = true;
             }
-            clientPredictedInventoryAt = 0;
-            sendWholeInventoryLocked();
+            if (!stalled) {
+                if (clientPredictedInventoryAt == 0
+                        || TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clientPredictedInventoryAt)
+                                < PREDICTED_INVENTORY_DEADLINE_MILLIS) {
+                    return;
+                }
+                clientPredictedInventoryAt = 0;
+            }
+            sendOpenWindowsLocked();
         }
     }
 
@@ -2482,7 +2779,7 @@ final class JavaPlaySession {
         if (touched) {
             // Sent whether or not it differs from what this side held, for the same reason every
             // other inventory answer is: it is the client's belief that has moved, not ours.
-            sendWholeInventory();
+            sendOpenWindows();
         }
     }
 
@@ -2495,29 +2792,72 @@ final class JavaPlaySession {
     /** Sends the whole player window, which is what a Java client wants after a bulk change. */
     private void sendWholeInventory() {
         List<ItemStack> contents;
+        ItemStack carried;
         synchronized (bedrockLock) {
             if (!joined) {
                 return;
             }
             contents = inventory.contents();
+            carried = inventory.cursorStack();
         }
-        writeWholeInventory(contents);
+        writeWindow(PLAYER_WINDOW, contents, carried);
+    }
+
+    /**
+     * Sends every window the client has open, which is the player's own and at most one other.
+     *
+     * <p>Both, always, because they overlap: a container window draws the player's pack and hotbar
+     * under its own slots, so a change to one of those slots is a change to both windows, and the
+     * player's own window has to be right for the moment the container closes.
+     */
+    private void sendOpenWindows() {
+        List<ItemStack> contents;
+        ItemStack carried;
+        BedrockContainerWindow open;
+        List<ItemStack> containerContents = null;
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+            contents = inventory.contents();
+            carried = inventory.cursorStack();
+            open = openWindow;
+            if (open != null) {
+                containerContents = open.contents();
+            }
+        }
+        writeWindow(PLAYER_WINDOW, contents, carried);
+        if (open != null) {
+            writeWindow(open.javaWindowId(), containerContents, carried);
+        }
     }
 
     /** The same, for callers already holding {@link #bedrockLock}. */
-    private void sendWholeInventoryLocked() {
+    private void sendOpenWindowsLocked() {
         if (!joined) {
             return;
         }
-        writeWholeInventory(inventory.contents());
+        ItemStack carried = inventory.cursorStack();
+        writeWindow(PLAYER_WINDOW, inventory.contents(), carried);
+        BedrockContainerWindow open = openWindow;
+        if (open != null) {
+            writeWindow(open.javaWindowId(), open.contents(), carried);
+        }
     }
 
-    private void writeWholeInventory(List<ItemStack> contents) {
+    /**
+     * One window and what is on the cursor.
+     *
+     * <p>The cursor rides on every one of these because Java carries it in the same packet, and it
+     * is not decoration: a click that takes a stack puts it on the cursor, and a window sent with an
+     * empty cursor beside it is the player watching what they just picked up disappear.
+     */
+    private void writeWindow(int windowId, List<ItemStack> contents, ItemStack carried) {
         try {
             channel.write(encoder.containerSetContent(
-                    PLAYER_WINDOW, inventoryStateId(), contents, null));
+                    windowId, inventoryStateId(), contents, carried));
         } catch (IOException | RuntimeException exception) {
-            safeLog("Could not deliver the inventory: " + exception);
+            safeLog("Could not deliver a window: " + exception);
         }
     }
 
@@ -2704,250 +3044,367 @@ final class JavaPlaySession {
     }
 
     /**
-     * A click on a slot of the player's own window.
+     * A click on a slot of an open window.
      *
-     * <p>Java describes a click by what was clicked and lets the server work out what it means;
-     * Bedrock describes the move itself. So the meaning is worked out here, from the window this side
-     * already keeps: an empty cursor over a full slot is a take, a full cursor over an empty slot is
-     * a place, and a full cursor over a different item is a swap.
+     * <p>Java says <em>what was clicked</em> and Bedrock says <em>what moves</em>, and the client
+     * has already worked out the second: {@code container_click} carries every slot the click
+     * changed and what the cursor ends up holding, because the client ran the menu's own rules
+     * before sending it. So the click is not interpreted here - it is compared against the window
+     * this side keeps, and the difference is the list of moves. See {@link WindowClickPlan}.
      *
-     * <p>The move is applied to this side's own view as it is sent, because both ends predict: the
-     * Java client has already drawn the result, and the backend will confirm or refuse it. A refusal
-     * arrives as an {@code ItemStackResponsePacket} that is not {@code OK}, and the answer to that is
-     * to send the whole window again.
+     * <p>Clicks are queued rather than translated as they arrive. One move is in flight at a time,
+     * and the backend's answer to it carries the stack network ids the <em>next</em> move has to
+     * name: Bedrock renumbers a stack every time its count changes, so a second move planned from
+     * ids read before the first would be refused on exactly the field the very first click was
+     * refused on. A click that arrives while a plan is running is queued whole, because its own
+     * changed slots describe a window that plan has not finished producing yet.
      */
     private void onJavaContainerClick(ContainerClick click) {
-        if (click.containerId() != PLAYER_WINDOW) {
-            // A chest or a furnace: a window this does not model at all yet.
-            logUnhandled("click on backend window " + click.containerId());
-            sendWholeInventory();
-            return;
-        }
         if (!frontend.isOpen()) {
             return;
         }
-        openBackendInventory();
-        switch (click.kind()) {
-            case PICKUP -> clickPickup(click);
-            case THROW -> clickThrow(click);
-            default -> {
-                logUnhandled("container click " + click.kind());
-                sendWholeInventory();
+        boolean unknownWindow = false;
+        synchronized (bedrockLock) {
+            if (windowById(click.containerId()) == null) {
+                unknownWindow = true;
+            } else if (queuedClicks.size() >= MAX_QUEUED_CLICKS) {
+                // A client clicking faster than the backend answers. Dropping the click and sending
+                // the window back is the honest answer; growing the queue is not.
+                logOnce("click queue full", "clicked faster than the backend answered");
+                abandonItemRequestsLocked();
+            } else {
+                queuedClicks.add(click);
             }
         }
+        if (unknownWindow) {
+            logUnhandled("click on backend window " + click.containerId());
+            sendOpenWindows();
+            return;
+        }
+        // The client has drawn the result of its own click already, so from here until the plan is
+        // finished this side owes it either the same answer or a correction.
+        notePredictedInventoryChange();
+        driveItemRequests();
     }
 
-    /** The ordinary click: take a stack onto the cursor, put one down, or exchange the two. */
-    private void clickPickup(ContainerClick click) {
+    /** The window a Java container id names, or null when the client named one this side has not opened. */
+    private JavaWindow windowById(int javaWindowId) {
+        if (javaWindowId == PLAYER_WINDOW) {
+            return inventory;
+        }
+        BedrockContainerWindow open = openWindow;
+        return open != null && open.javaWindowId() == javaWindowId ? open : null;
+    }
+
+    /**
+     * Sends the next move of the current plan, if nothing is already in flight.
+     *
+     * <p>When the plan runs out and the queue is empty, the windows are sent once - which is the
+     * moment this side and the client agree again, whether the backend accepted every move or
+     * refused one and everything was put back.
+     */
+    private void driveItemRequests() {
         BedrockPacket request;
+        boolean settled = false;
         synchronized (bedrockLock) {
-            if (click.slot() == OUTSIDE_THE_WINDOW) {
-                request = planDropFromCursor(click.button() == 0);
-            } else {
-                Optional<BedrockInventory.BedrockSlot> target =
-                        BedrockInventory.bedrockSlot(click.slot());
-                if (target.isEmpty()) {
-                    // The crafting result and the 2x2 grid, which Bedrock keeps in a container this
-                    // does not model. Refusing is honest; guessing would move a real item somewhere
-                    // wrong.
-                    logUnhandled("click on Java slot " + click.slot());
-                    request = null;
-                } else {
-                    request = planPickup(click, target.get());
-                }
+            if (outstandingRequestId != NO_ITEM_REQUEST) {
+                return;
+            }
+            request = nextItemRequestLocked();
+            if (request == null) {
+                settled = itemRequestsMovedSomething;
+                itemRequestsMovedSomething = false;
             }
         }
         if (request != null) {
+            InteractPacket open = takeOwedInventoryOpen();
+            if (open != null) {
+                // Before the first click of the session, which is where a real client sends it.
+                frontend.sendToProxy(open);
+            }
             frontend.sendToProxy(request);
-            notePredictedInventoryChange();
-        }
-        // Either way the Java client is told what this side now believes: it predicted the click
-        // itself, and a click that produced no request is one whose prediction has to be undone.
-        sendWholeInventory();
-    }
-
-    /** Throwing a stack out of the open window, which is the request form rather than a transaction. */
-    private void clickThrow(ContainerClick click) {
-        Optional<BedrockInventory.BedrockSlot> target = BedrockInventory.bedrockSlot(click.slot());
-        if (target.isEmpty()) {
-            logUnhandled("throw from Java slot " + click.slot());
             return;
         }
-        ItemData item;
-        int requestId;
-        synchronized (bedrockLock) {
-            item = inventory.rawItem(click.slot());
-            if (item == null || item.isNull() || item.getCount() <= 0) {
+        if (settled) {
+            sendOpenWindows();
+        }
+    }
+
+    /**
+     * The next move to send, planning the next queued click when the current plan is spent.
+     *
+     * <p>Called with {@link #bedrockLock} held: planning reads the window and applying the move
+     * changes it, and a second click that read the window between them would plan from a state that
+     * never existed.
+     */
+    private BedrockPacket nextItemRequestLocked() {
+        while (true) {
+            while (currentMove < currentMoves.size()) {
+                WindowClickPlan.Move move = currentMoves.get(currentMove++);
+                BedrockPacket request = sendMoveLocked(currentWindow, move);
+                if (request != null) {
+                    return request;
+                }
+                // A move naming a slot Bedrock has no address for - the crafting grid and its result
+                // are the only ones - so the rest of this click is abandoned rather than half done.
+                logUnhandled("a click on a slot with no Bedrock address");
+                currentMoves = List.of();
+                currentMove = 0;
+                itemRequestsMovedSomething = true;
+            }
+            ContainerClick click = queuedClicks.poll();
+            if (click == null) {
+                return null;
+            }
+            planClickLocked(click);
+        }
+    }
+
+    /** Works out what one queued click moves and makes it the current plan. */
+    private void planClickLocked(ContainerClick click) {
+        currentMoves = List.of();
+        currentMove = 0;
+        JavaWindow window = windowById(click.containerId());
+        if (window == null) {
+            return;
+        }
+        currentWindow = window;
+        Map<Integer, WindowClickPlan.Stack> before = new LinkedHashMap<>();
+        Map<Integer, WindowClickPlan.Stack> after = new LinkedHashMap<>();
+        for (Java776Packets.ChangedSlot changed : click.changedSlots()) {
+            int slot = changed.slot();
+            if (slot < 0 || slot >= window.slotCount()) {
+                logUnhandled("a click naming slot " + slot + " of a window with "
+                        + window.slotCount());
+                itemRequestsMovedSomething = true;
                 return;
             }
-            // Nothing is applied for a throw, so the undo is what is already there: a refusal has
-            // only to say so again.
-            requestId = takeItemRequestId(click.slot(), item, inventory.cursor());
+            before.put(slot, stackOfLocked(window, slot));
+            after.put(slot, stackOf(changed.stack()));
         }
-        int count = click.button() == 0 ? 1 : item.getCount();
-        frontend.sendToProxy(BedrockItemActions.request(requestId, BedrockItemActions.drop(
-                count,
-                BedrockItemActions.slot(
-                        target.get().container(), target.get().slot(), item.getNetId()))));
-        notePredictedInventoryChange();
+        before.put(WindowClickPlan.CURSOR, stackOfLocked(window, WindowClickPlan.CURSOR));
+        after.put(WindowClickPlan.CURSOR, stackOf(click.carried()));
+        boolean dropsAllowed = click.kind() == Java776Packets.ContainerClickKind.THROW
+                || (click.kind() == Java776Packets.ContainerClickKind.PICKUP
+                        && click.slot() == OUTSIDE_THE_WINDOW);
+        WindowClickPlan.Plan plan = WindowClickPlan.plan(before, after, dropsAllowed);
+        if (plan.refused()) {
+            logOnce("refused click " + plan.refusal(),
+                    "made a click this side refused: " + plan.refusal());
+            itemRequestsMovedSomething = true;
+            return;
+        }
+        if (window.javaWindowId() == PLAYER_WINDOW && !plan.moves().isEmpty()) {
+            // A real client opens its own inventory with an InteractPacket long before it clicks
+            // anything in it, and a backend validates a request against a container it believes is
+            // open. A chest needs none of this: the backend opened it itself.
+            openBackendInventoryLocked();
+        }
+        currentMoves = plan.moves();
+    }
+
+    /** One position of a window as a Java client would draw it, the cursor included. */
+    private WindowClickPlan.Stack stackOfLocked(JavaWindow window, int position) {
+        ItemData item = itemAtLocked(window, position);
+        return inventory.translate(item)
+                .map(stack -> WindowClickPlan.Stack.of(stack.itemId(), stack.count()))
+                .orElse(WindowClickPlan.Stack.EMPTY);
+    }
+
+    /** One position as the client claims it will be after its own click. */
+    private static WindowClickPlan.Stack stackOf(Java776Packets.HashedStack claimed) {
+        return claimed == null || !claimed.present()
+                ? WindowClickPlan.Stack.EMPTY
+                : WindowClickPlan.Stack.of(claimed.itemId(), claimed.count());
+    }
+
+    /** What the backend last said is at one position of a window, or on the cursor. */
+    private ItemData itemAtLocked(JavaWindow window, int position) {
+        return position == WindowClickPlan.CURSOR ? inventory.cursor() : window.rawItem(position);
+    }
+
+    /** Puts an item at one position of a window, or on the cursor. */
+    private void setAtLocked(JavaWindow window, int position, ItemData item) {
+        if (position == WindowClickPlan.CURSOR) {
+            inventory.holdOnCursor(item);
+        } else {
+            window.set(position, item);
+        }
+    }
+
+    /** How Bedrock addresses one position of a window, or null for one it has no name for. */
+    private ItemStackRequestSlotData addressLocked(JavaWindow window, int position, ItemData item) {
+        int netId = item == null ? 0 : item.getNetId();
+        if (position == WindowClickPlan.CURSOR) {
+            return BedrockItemActions.cursor(netId);
+        }
+        Optional<BedrockInventory.BedrockSlot> address = window.slotAddress(position);
+        return address.map(slot -> BedrockItemActions.slot(slot.container(), slot.slot(), netId))
+                .orElse(null);
     }
 
     /**
-     * Works out what one ordinary click means and applies it to this side's own view.
+     * Builds one move's request and applies it to this side's view, remembering what to put back.
      *
-     * <p>Called with {@link #bedrockLock} held, because the decision and the change to the window
-     * have to be one step: a second click that read the window between them would plan its move from
-     * a cursor that had already moved.
+     * <p>The move is applied as it is sent because the client applied it before sending: until the
+     * backend answers, both sides believe it happened, and the answer either confirms that or is a
+     * refusal that has to put both of them back.
      *
-     * @return the request to send, or null for a click that means nothing
+     * @return the request, or null for a move naming a slot Bedrock has no address for
      */
-    private BedrockPacket planPickup(ContainerClick click, BedrockInventory.BedrockSlot target) {
-        ItemData slotItem = inventory.rawItem(click.slot());
-        ItemData cursorItem = inventory.cursor();
-        boolean slotEmpty = slotItem == null || slotItem.isNull() || slotItem.getCount() <= 0;
-        if (slotEmpty && cursorItem == null) {
+    private BedrockPacket sendMoveLocked(JavaWindow window, WindowClickPlan.Move move) {
+        ItemData source = itemAtLocked(window, move.from());
+        if (source == null || source.isNull() || source.getCount() <= 0) {
             return null;
         }
-        int cursorNetId = inventory.cursorNetId();
-        // Read before anything moves: this is what a refusal has to put back.
-        ClickUndo undo = new ClickUndo(click.slot(), slotItem, cursorItem);
-        if (cursorItem == null) {
-            // Left takes the whole stack, right takes half of it rounded up - the game's own rule.
-            int count = click.button() == 0 ? slotItem.getCount() : (slotItem.getCount() + 1) / 2;
-            ItemStackRequestAction action = BedrockItemActions.take(
-                    count,
-                    BedrockItemActions.slot(target.container(), target.slot(), slotItem.getNetId()),
-                    cursorNetId);
-            applyTake(click.slot(), slotItem, count);
-            return BedrockItemActions.request(rememberClick(undo), action);
-        }
-        if (slotEmpty || sameStack(slotItem, cursorItem)) {
-            int count = click.button() == 0 ? cursorItem.getCount() : 1;
-            ItemStackRequestAction action = BedrockItemActions.place(
-                    count,
-                    cursorNetId,
-                    BedrockItemActions.slot(
-                            target.container(),
-                            target.slot(),
-                            slotEmpty ? 0 : slotItem.getNetId()));
-            applyPlace(click.slot(), slotItem, cursorItem, count);
-            return BedrockItemActions.request(rememberClick(undo), action);
-        }
-        if (click.button() != 0) {
-            // Right-clicking one item while holding a different one is not a swap on either side.
+        ItemStackRequestSlotData from = addressLocked(window, move.from(), source);
+        if (from == null) {
             return null;
         }
-        ItemStackRequestAction action = BedrockItemActions.swap(
-                cursorNetId,
-                BedrockItemActions.slot(target.container(), target.slot(), slotItem.getNetId()));
-        inventory.set(click.slot(), cursorItem);
-        inventory.holdOnCursor(slotItem);
-        return BedrockItemActions.request(rememberClick(undo), action);
-    }
-
-    /** Clicking outside the window with a full cursor, which throws what is on it. */
-    private BedrockPacket planDropFromCursor(boolean wholeStack) {
-        ItemData cursorItem = inventory.cursor();
-        if (cursorItem == null) {
-            return null;
+        int count = Math.max(1, Math.min(move.count(), source.getCount()));
+        List<PositionBefore> undo = new ArrayList<>(2);
+        ItemStackRequestAction action;
+        if (move.to() == WindowClickPlan.DROPPED) {
+            action = BedrockItemActions.drop(count, from);
+            undo.add(new PositionBefore(move.from(), source));
+            int remaining = source.getCount() - count;
+            setAtLocked(window, move.from(),
+                    remaining <= 0 ? null : source.toBuilder().count(remaining).build());
+        } else {
+            ItemData target = itemAtLocked(window, move.to());
+            ItemStackRequestSlotData to = addressLocked(window, move.to(), target);
+            if (to == null) {
+                return null;
+            }
+            undo.add(new PositionBefore(move.from(), source));
+            undo.add(new PositionBefore(move.to(), target));
+            if (move.swap()) {
+                action = BedrockItemActions.swap(from, to);
+                setAtLocked(window, move.from(), target);
+                setAtLocked(window, move.to(), source);
+            } else {
+                action = BedrockItemActions.transfer(count, from, to);
+                int remaining = source.getCount() - count;
+                setAtLocked(window, move.from(),
+                        remaining <= 0 ? null : source.toBuilder().count(remaining).build());
+                boolean landingEmpty = target == null || target.isNull() || target.getCount() <= 0;
+                ItemData landing = landingEmpty ? source : target;
+                int landed = (landingEmpty ? 0 : target.getCount()) + count;
+                setAtLocked(window, move.to(), landing.toBuilder().count(landed).build());
+            }
         }
-        int count = wholeStack ? cursorItem.getCount() : 1;
-        ClickUndo undo = new ClickUndo(NO_SLOT, null, cursorItem);
-        ItemStackRequestAction action = BedrockItemActions.drop(
-                count, BedrockItemActions.cursor(inventory.cursorNetId()));
-        int remaining = cursorItem.getCount() - count;
-        inventory.holdOnCursor(
-                remaining <= 0 ? null : cursorItem.toBuilder().count(remaining).build());
-        return BedrockItemActions.request(rememberClick(undo), action);
-    }
-
-    /** Takes the next request id and remembers what to put back. */
-    private int rememberClick(ClickUndo undo) {
-        return takeItemRequestId(undo.javaSlot(), undo.slotBefore(), undo.cursorBefore());
-    }
-
-    private void applyTake(int javaSlot, ItemData slotItem, int count) {
-        int remaining = slotItem.getCount() - count;
-        inventory.set(javaSlot, remaining <= 0 ? null : slotItem.toBuilder().count(remaining).build());
-        inventory.holdOnCursor(slotItem.toBuilder().count(count).build());
-    }
-
-    private void applyPlace(int javaSlot, ItemData slotItem, ItemData cursorItem, int count) {
-        boolean slotEmpty = slotItem == null || slotItem.isNull() || slotItem.getCount() <= 0;
-        int landed = (slotEmpty ? 0 : slotItem.getCount()) + count;
-        inventory.set(javaSlot, cursorItem.toBuilder().count(landed).build());
-        int remaining = cursorItem.getCount() - count;
-        inventory.holdOnCursor(
-                remaining <= 0 ? null : cursorItem.toBuilder().count(remaining).build());
-    }
-
-    /**
-     * Whether two stacks would merge, which is the difference between a place and a swap.
-     *
-     * <p>The identifier alone is not enough - a hub's named bow and a plain bow share an identifier
-     * and do not stack - so the tag is compared too, which is the comparison the backend will make.
-     */
-    private static boolean sameStack(ItemData left, ItemData right) {
-        return left != null
-                && right != null
-                && left.getDefinition() != null
-                && right.getDefinition() != null
-                && Objects.equals(
-                        left.getDefinition().getIdentifier(), right.getDefinition().getIdentifier())
-                && left.getDamage() == right.getDamage()
-                && Objects.equals(left.getTag(), right.getTag());
-    }
-
-    /**
-     * The next request id, and what to put back if the backend refuses it.
-     *
-     * <p>Called with {@link #bedrockLock} held, and only where a request is really being built: an
-     * id taken for a click that turns out to mean nothing would sit in the outstanding map for ever,
-     * and enough of them would fill it and stop a real refusal being recognised.
-     *
-     * <p>The undo is taken <em>before</em> the click is applied, which is why every caller reads the
-     * slot and the cursor first and passes what it read.
-     */
-    private int takeItemRequestId(int javaSlot, ItemData slotBefore, ItemData cursorBefore) {
         int requestId = nextItemRequestId;
         nextItemRequestId -= 2;
-        if (outstandingItemRequests.size() < MAX_OUTSTANDING_ITEM_REQUESTS) {
-            outstandingItemRequests.put(requestId, new ClickUndo(javaSlot, slotBefore, cursorBefore));
-        }
-        return requestId;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(requestId, action);
     }
 
     /**
-     * The backend's answer to a click.
+     * The backend's answer to one move.
      *
-     * <p>An accepted request needs nothing done: the move was applied when it was sent and the two
-     * sides already agree. A refused one leaves this side's view wrong in a way the answer cannot
-     * repair on its own - it names slots, counts and stack ids but never what item is in them - so
-     * the whole window is sent again and the cursor is dropped.
+     * <p>An accepted move is answered with the slots it changed and the stack network id each of
+     * them now carries, and <b>those ids are the point</b>: Bedrock gives a stack a new one whenever
+     * its count changes, so the next move of the same plan has to name what this answer said. A
+     * refused one puts back exactly what the move touched and abandons the rest of the plan, because
+     * every move after it was worked out from a window that never came to be.
      */
     private void onItemStackResponse(ItemStackResponsePacket packet) {
         boolean refused = false;
+        boolean answered = false;
         synchronized (bedrockLock) {
             for (ItemStackResponse response : packet.getEntries()) {
-                ClickUndo undo = outstandingItemRequests.remove(response.getRequestId());
-                if (undo == null || response.getResult() == ItemStackResponseStatus.OK) {
+                if (outstandingRequestId == NO_ITEM_REQUEST
+                        || response.getRequestId() != outstandingRequestId) {
                     continue;
                 }
-                // Put back exactly what the click moved. Resending the window without this sends
-                // the refused move all over again - the slot the client had already emptied stays
-                // empty on both sides, and the item only reappears when the backend next happens to
-                // say something different. That is the item vanishing until an unrelated click.
-                if (undo.javaSlot() != NO_SLOT) {
-                    inventory.set(undo.javaSlot(), undo.slotBefore());
+                outstandingRequestId = NO_ITEM_REQUEST;
+                answered = true;
+                if (response.getResult() == ItemStackResponseStatus.OK) {
+                    applyResponseLocked(response);
+                    outstandingUndo = null;
+                    continue;
                 }
-                inventory.holdOnCursor(undo.cursorBefore());
+                logOnce("item request refused " + response.getResult(),
+                        "had an inventory move refused by the backend: " + response.getResult());
+                undoLocked();
+                abandonItemRequestsLocked();
                 refused = true;
             }
         }
-        if (refused) {
-            logOnce("item request refused", "had an inventory click refused by the backend");
-            sendWholeInventory();
+        if (answered) {
+            driveItemRequests();
         }
+        if (refused) {
+            sendOpenWindows();
+        }
+    }
+
+    /** Writes the counts and the new stack network ids an accepted move produced. */
+    private void applyResponseLocked(ItemStackResponse response) {
+        List<ItemStackResponseContainer> containers = response.getContainers();
+        if (containers == null) {
+            return;
+        }
+        for (ItemStackResponseContainer container : containers) {
+            ContainerSlotType kind = container.getContainerName() == null
+                    ? null
+                    : container.getContainerName().getContainer();
+            List<ItemStackResponseSlot> items = container.getItems();
+            if (kind == null || items == null) {
+                continue;
+            }
+            for (ItemStackResponseSlot item : items) {
+                applyResponseSlotLocked(kind, item.getSlot(), item.getCount(),
+                        item.getStackNetworkId());
+            }
+        }
+    }
+
+    /** One slot of one kind of container, wherever in this side's windows it lives. */
+    private void applyResponseSlotLocked(ContainerSlotType kind, int index, int count, int netId) {
+        if (kind == ContainerSlotType.CURSOR) {
+            inventory.applyCursorResponse(count, netId);
+            return;
+        }
+        BedrockContainerWindow open = openWindow;
+        if (open != null && kind == open.slotType()) {
+            open.applyResponse(index, count, netId);
+            return;
+        }
+        OptionalInt javaSlot = switch (kind) {
+            case HOTBAR, INVENTORY, HOTBAR_AND_INVENTORY ->
+                    BedrockInventory.javaSlot(ContainerId.INVENTORY, index);
+            case ARMOR -> BedrockInventory.javaSlot(ContainerId.ARMOR, index);
+            case OFFHAND -> BedrockInventory.javaSlot(ContainerId.OFFHAND, index);
+            default -> OptionalInt.empty();
+        };
+        if (javaSlot.isPresent()) {
+            inventory.applyResponse(javaSlot.getAsInt(), count, netId);
+        }
+    }
+
+    /** Puts back what the refused move moved, in the order that undoes it. */
+    private void undoLocked() {
+        ItemRequestUndo undo = outstandingUndo;
+        outstandingUndo = null;
+        if (undo == null) {
+            return;
+        }
+        List<PositionBefore> positions = undo.positions();
+        for (int index = positions.size() - 1; index >= 0; index--) {
+            setAtLocked(undo.window(), positions.get(index).position(), positions.get(index).item());
+        }
+    }
+
+    /** Throws away every move still to be made, which a refusal and a stall both call for. */
+    private void abandonItemRequestsLocked() {
+        currentMoves = List.of();
+        currentMove = 0;
+        queuedClicks.clear();
+        itemRequestsMovedSomething = true;
     }
 
     /**
@@ -3179,18 +3636,29 @@ final class JavaPlaySession {
      * client's capture shows the {@code InteractPacket} going out the moment the inventory is opened
      * and long before any click.
      */
-    private void openBackendInventory() {
+    private void openBackendInventoryLocked() {
+        if (backendInventoryOpen) {
+            return;
+        }
+        // Put aside rather than sent: everything on this path runs under bedrockLock, and handing
+        // a packet to the host while holding it invites a deadlock.
+        backendInventoryOpen = true;
+        openInventoryOwed = true;
+    }
+
+    /** The packet {@link #openBackendInventoryLocked()} put aside, or null when none is owed. */
+    private InteractPacket takeOwedInventoryOpen() {
         synchronized (bedrockLock) {
-            if (backendInventoryOpen) {
-                return;
+            if (!openInventoryOwed) {
+                return null;
             }
-            backendInventoryOpen = true;
+            openInventoryOwed = false;
         }
         InteractPacket open = new InteractPacket();
         open.setAction(InteractPacket.Action.OPEN_INVENTORY);
         open.setRuntimeEntityId(bedrockRuntimeEntityId);
         open.setMousePosition(Vector3f.ZERO);
-        frontend.sendToProxy(open);
+        return open;
     }
 
     /**
@@ -3203,7 +3671,15 @@ final class JavaPlaySession {
      */
     private void onJavaContainerClose(ContainerClose close) {
         if (close.containerId() != PLAYER_WINDOW) {
-            logUnhandled("close of backend window " + close.containerId());
+            BedrockContainerWindow open;
+            synchronized (bedrockLock) {
+                open = openWindow;
+            }
+            if (open == null || open.javaWindowId() != close.containerId()) {
+                logUnhandled("close of backend window " + close.containerId());
+                return;
+            }
+            closeContainerWindow(true);
             return;
         }
         boolean wasOpen;

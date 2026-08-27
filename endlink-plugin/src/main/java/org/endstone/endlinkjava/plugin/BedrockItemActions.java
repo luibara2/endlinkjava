@@ -210,20 +210,26 @@ final class BedrockItemActions {
         return packet;
     }
 
-    /** Taking a stack out of a slot and onto the cursor. */
-    static ItemStackRequestAction take(int count, ItemStackRequestSlotData source, int cursorNetId) {
-        return new TakeAction(count, source, cursor(cursorNetId));
+    /**
+     * Moving a stack out of one slot and into another.
+     *
+     * <p>Bedrock has two words for the same move and picks between them by where the stack is going:
+     * {@code TAKE} when the destination is the cursor and {@code PLACE} everywhere else, which is
+     * what a real client sends and is the only thing that distinguishes them. Shift-clicking is a
+     * run of {@code PLACE}s from one slot into several, which is what {@code PlaceAction}'s own
+     * documentation calls it.
+     */
+    static ItemStackRequestAction transfer(
+            int count, ItemStackRequestSlotData source, ItemStackRequestSlotData destination) {
+        return destination.getContainerName().getContainer() == ContainerSlotType.CURSOR
+                ? new TakeAction(count, source, destination)
+                : new PlaceAction(count, source, destination);
     }
 
-    /** Putting the cursor's stack into a slot. */
-    static ItemStackRequestAction place(
-            int count, int cursorNetId, ItemStackRequestSlotData destination) {
-        return new PlaceAction(count, cursor(cursorNetId), destination);
-    }
-
-    /** Exchanging the cursor's stack with a slot's, which is one click on two different items. */
-    static ItemStackRequestAction swap(int cursorNetId, ItemStackRequestSlotData slot) {
-        return new SwapAction(cursor(cursorNetId), slot);
+    /** Exchanging two slots' stacks, which is one click on two different items. */
+    static ItemStackRequestAction swap(
+            ItemStackRequestSlotData source, ItemStackRequestSlotData destination) {
+        return new SwapAction(source, destination);
     }
 
     /** Throwing a stack out of an open window, which is the request form rather than a transaction. */
@@ -243,6 +249,21 @@ final class BedrockItemActions {
      */
     static ItemStackRequestSlotData slot(ContainerSlotType container, int slot, int stackNetworkId) {
         return new ItemStackRequestSlotData(
-                container, slot, stackNetworkId, new FullContainerName(container, 0));
+                container, slot, stackNetworkId, new FullContainerName(container, NOT_DYNAMIC));
     }
+
+    /**
+     * The dynamic container id, which every container named here is <em>without</em>.
+     *
+     * <p>A {@code FullContainerName} carries an optional integer beside the kind, and the option is
+     * on the wire: {@code writeOptionalNull} writes a present flag and then the value, so a
+     * {@code dynamicId} of zero and no {@code dynamicId} at all are different bytes. It names one of
+     * the containers a bundle opens inside another container - the only kind Bedrock numbers - and a
+     * chest, a hotbar or the cursor has none.
+     *
+     * <p>This was a zero, which is a container the backend has never heard of rather than no
+     * container at all, and it is what {@code FAILED_TO_VALIDATE_SRC_SLOT} was: the kind and the
+     * index in the trace matched a real client's exactly, and this field is not printed by either.
+     */
+    private static final Integer NOT_DYNAMIC = null;
 }

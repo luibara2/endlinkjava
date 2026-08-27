@@ -23,6 +23,13 @@ import org.cloudburstmc.protocol.bedrock.data.clock.SyncWorldClockStateData;
 import org.cloudburstmc.protocol.bedrock.data.clock.WorldClockData;
 import org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
+import org.cloudburstmc.protocol.bedrock.data.inventory.FullContainerName;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.PlaceAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.TakeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseContainer;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseSlot;
+import org.cloudburstmc.protocol.bedrock.packet.ContainerOpenPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
@@ -218,6 +225,12 @@ public final class PluginTestMain {
         test("an item the backend gives straight back reaches the client anyway",
                 this::refusedDropReachesTheClient);
         test("a refused click puts back exactly what it moved", this::refusedClickIsUndone);
+        test("a click is read from what the client says its own click did",
+                this::clicksAreReadFromTheClientsOwnAnswer);
+        test("a container is drawn as the menu its own size names", this::containerSizeDecidesTheMenu);
+        test("a chest opens and its slots are named as the backend names them",
+                this::chestOpensAndItsSlotsAreNamed);
+        test("a shift click is carried out one move at a time", this::shiftClickIsOneMoveAtATime);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -3125,12 +3138,18 @@ public final class PluginTestMain {
                     "the window arrives once the backend has said what is in it");
 
             // The player picks the compass up off its hotbar slot, which is Java's slot 36.
-            client.send(containerClick(36), FRAME_BYTES);
+            client.send(pickUp(36, 1063, 1), FRAME_BYTES);
             ItemStackRequestPacket request = awaitPacket(
                     acceptor, ItemStackRequestPacket.class, "the click reaches the backend");
             int requestId = request.getRequests().get(0).getRequestId();
-            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
-                    "and this side tells the client what it now believes");
+            TakeAction take = (TakeAction) request.getRequests().get(0).getActions()[0];
+            check(take.getSource().getContainerName().getDynamicId() == null,
+                    "and it names no dynamic container, which is what a real client omits and what"
+                            + " a zero here made the backend refuse");
+            check(take.getDestination().getContainerName().getDynamicId() == null,
+                    "on both ends of the move");
+            // Nothing is sent to the client yet: it has drawn the result of its own click, and this
+            // side owes it either the same answer or a correction once the backend has spoken.
 
             // The backend refuses it, the way this hub refuses every one of them today.
             ItemStackResponsePacket refusal = new ItemStackResponsePacket();
@@ -3161,6 +3180,337 @@ public final class PluginTestMain {
         }
     }
 
+    /**
+     * A click is read out of what the client says its own click did, not worked out again here.
+     *
+     * <p>These are the shapes that make the difference: an exchange, which has to become one action
+     * rather than two moves that would each put a stack down where another is standing; a shift
+     * click, which is one stack leaving and several arriving; and a claim that cannot be honoured.
+     */
+    private void clicksAreReadFromTheClientsOwnAnswer() {
+        // Picking a stack up: the slot empties and the cursor fills.
+        WindowClickPlan.Plan pickup = WindowClickPlan.plan(
+                Map.of(36, new WindowClickPlan.Stack(7, 12),
+                        WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY),
+                Map.of(36, WindowClickPlan.Stack.EMPTY,
+                        WindowClickPlan.CURSOR, new WindowClickPlan.Stack(7, 12)),
+                false);
+        equal(1, pickup.moves().size(), "a pick-up is one move");
+        equal(36, pickup.moves().get(0).from(), "out of the slot");
+        equal(WindowClickPlan.CURSOR, pickup.moves().get(0).to(), "and onto the cursor");
+        equal(12, pickup.moves().get(0).count(), "carrying the whole stack");
+
+        // An exchange: two different items change places between a slot and the cursor.
+        WindowClickPlan.Plan swap = WindowClickPlan.plan(
+                Map.of(9, new WindowClickPlan.Stack(7, 3),
+                        WindowClickPlan.CURSOR, new WindowClickPlan.Stack(8, 5)),
+                Map.of(9, new WindowClickPlan.Stack(8, 5),
+                        WindowClickPlan.CURSOR, new WindowClickPlan.Stack(7, 3)),
+                false);
+        equal(1, swap.moves().size(), "an exchange is one move, not two");
+        check(swap.moves().get(0).swap(),
+                "and it is a swap: putting one down where the other stands is refused by any"
+                        + " container, so reading it as two transfers would break every such click");
+
+        // A shift click: one stack leaves and the client has already decided where it lands.
+        WindowClickPlan.Plan quickMove = WindowClickPlan.plan(
+                Map.of(44, new WindowClickPlan.Stack(7, 64),
+                        9, new WindowClickPlan.Stack(7, 60),
+                        10, WindowClickPlan.Stack.EMPTY,
+                        WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY),
+                Map.of(44, WindowClickPlan.Stack.EMPTY,
+                        9, new WindowClickPlan.Stack(7, 64),
+                        10, new WindowClickPlan.Stack(7, 60),
+                        WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY),
+                false);
+        equal(2, quickMove.moves().size(),
+                "a shift click is as many moves as the client says it filled slots - the merge into"
+                        + " the partial stack and the remainder into the empty one");
+        int moved = 0;
+        for (WindowClickPlan.Move move : quickMove.moves()) {
+            equal(44, move.from(), "every one of them out of the slot that was clicked");
+            moved += move.count();
+        }
+        equal(64, moved, "and between them they carry the whole stack");
+
+        // Nothing is invented. A slot that gains what no slot lost is a click this side will not make.
+        WindowClickPlan.Plan invented = WindowClickPlan.plan(
+                Map.of(9, WindowClickPlan.Stack.EMPTY,
+                        WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY),
+                Map.of(9, new WindowClickPlan.Stack(7, 64),
+                        WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY),
+                false);
+        check(invented.refused(), "an item arriving from nowhere refuses the whole click");
+
+        // A stack leaving with nowhere to go is a throw, and only the clicks that really throw
+        // one are allowed to say so.
+        Map<Integer, WindowClickPlan.Stack> before = Map.of(
+                9, new WindowClickPlan.Stack(7, 2), WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY);
+        Map<Integer, WindowClickPlan.Stack> after = Map.of(
+                9, WindowClickPlan.Stack.EMPTY, WindowClickPlan.CURSOR, WindowClickPlan.Stack.EMPTY);
+        check(WindowClickPlan.plan(before, after, false).refused(),
+                "a stack vanishing out of an ordinary click is refused");
+        WindowClickPlan.Plan thrown = WindowClickPlan.plan(before, after, true);
+        equal(1, thrown.moves().size(), "and is a throw when the click was a throw");
+        equal(WindowClickPlan.DROPPED, thrown.moves().get(0).to(), "out of the window entirely");
+    }
+
+    /**
+     * A container's size comes off the wire, because nothing else says it.
+     *
+     * <p>{@code ContainerOpenPacket} carries the kind and not the size, and a chest and a double
+     * chest are both {@code CONTAINER}. Java has a different menu per size and draws exactly what the
+     * menu says, so opening the window on the packet that announces it would mean guessing - and the
+     * guess is wrong for every double chest, which is the common case a player notices.
+     */
+    private void containerSizeDecidesTheMenu() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory player = new BedrockInventory(facts);
+        BedrockContainerWindow chest = BedrockContainerWindow
+                .open(3, 3, ContainerType.CONTAINER, 27, facts, player).orElseThrow();
+        equal(facts.menuId("minecraft:generic_9x3").getAsInt(), chest.menuId(),
+                "a 27-slot container is three rows");
+        equal(27 + 36, chest.slotCount(), "and Java draws the player's pack and hotbar under it");
+
+        BedrockContainerWindow doubleChest = BedrockContainerWindow
+                .open(3, 3, ContainerType.CONTAINER, 54, facts, player).orElseThrow();
+        equal(facts.menuId("minecraft:generic_9x6").getAsInt(), doubleChest.menuId(),
+                "a 54-slot container is six");
+
+        BedrockContainerWindow hopper = BedrockContainerWindow
+                .open(3, 3, ContainerType.HOPPER, 5, facts, player).orElseThrow();
+        equal(facts.menuId("minecraft:hopper").getAsInt(), hopper.menuId(), "a hopper is a hopper");
+
+        check(BedrockContainerWindow.open(3, 3, ContainerType.FURNACE, 3, facts, player).isEmpty(),
+                "and a furnace is refused rather than drawn as a chest, because each of its slots"
+                        + " means something and a player could put fuel where an ingot goes");
+
+        // The window's own slots come first and the player's own follow, which is Java's layout and
+        // not a choice - so the same physical slot has a different number in every window.
+        equal(BedrockInventory.JAVA_PACK_START, chest.playerSlot(27),
+                "the first slot after a 27-slot chest is the first of the player's pack");
+        equal(BedrockInventory.JAVA_HOTBAR_START, chest.playerSlot(27 + 27),
+                "and the hotbar comes after the pack");
+        equal(BedrockContainerWindow.NOT_THE_PLAYERS, chest.playerSlot(26),
+                "while the chest's own last slot is the chest's");
+    }
+
+    /**
+     * A chest opens, draws, and its slots are named to the backend the way the backend names them.
+     *
+     * <p>Three things have to be right at once and none of them is visible from either side alone:
+     * the Java menu has to match the size the backend sent, the window's lower half has to be the
+     * player's own inventory renumbered, and a click on one of the chest's own slots has to name the
+     * container kind Bedrock validates it against rather than the player's hotbar.
+     */
+    private void chestOpensAndItsSlotsAreNamed() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            for (int slot = 0; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(carried);
+            acceptor.transport.get().sendToFrontend(inventory);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the player's own window arrives first");
+
+            ContainerOpenPacket open = new ContainerOpenPacket();
+            open.setId((byte) 3);
+            open.setType(ContainerType.CONTAINER);
+            open.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.from(1, 2, 3));
+            acceptor.transport.get().sendToFrontend(open);
+
+            List<ItemData> chest = new java.util.ArrayList<>();
+            chest.add(itemWithNetId("minecraft:compass", 1, 4242));
+            for (int slot = 1; slot < 27; slot++) {
+                chest.add(ItemData.AIR);
+            }
+            InventoryContentPacket contents = new InventoryContentPacket();
+            contents.setContainerId(3);
+            contents.setContents(chest);
+            acceptor.transport.get().sendToFrontend(contents);
+
+            JavaPacketReader screen = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x3b, screen.readVarInt(), "the window is opened only once its size is known");
+            equal(3, screen.readVarInt(), "under the backend's own container id");
+            equal(Java776Facts.load().menuId("minecraft:generic_9x3").getAsInt(), screen.readVarInt(),
+                    "as the three-row menu the 27 slots the backend sent call for");
+
+            JavaPacketReader window = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x12, window.readVarInt(), "and its contents follow");
+            equal(3, window.readVarInt(), "for the same window");
+            window.readVarInt();
+            equal(27 + 36, window.readVarInt(),
+                    "with the player's pack and hotbar drawn under the chest's own slots");
+            equal(1, window.readVarInt(), "the compass is in the chest's first slot");
+            equal(1063, window.readVarInt(), "and is a compass");
+            window.readVarInt();
+            window.readVarInt();
+            for (int slot = 1; slot < 27 + 36; slot++) {
+                equal(0, window.readVarInt(), "and every other slot is empty");
+            }
+            equal(0, window.readVarInt(), "with nothing on the cursor");
+            window.requireFullyRead();
+
+            // The player picks the compass up out of the chest, which is window slot 0.
+            client.send(containerClick(3, 0, 0, Java776Packets.ContainerClickKind.PICKUP,
+                    new int[][] {{0, 1063, 0}}, new int[] {1063, 1}), FRAME_BYTES);
+            ItemStackRequestPacket request = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the click reaches the backend");
+            TakeAction take = (TakeAction) request.getRequests().get(0).getActions()[0];
+            equal(ContainerSlotType.LEVEL_ENTITY,
+                    take.getSource().getContainerName().getContainer(),
+                    "and names the chest as a block entity's container rather than as the hotbar,"
+                            + " which is the field the backend validates the slot against");
+            equal(0, take.getSource().getSlot(), "at the chest's own slot 0");
+            equal(4242, take.getSource().getStackNetworkId(),
+                    "carrying the stack network id the backend itself gave that stack");
+        }
+    }
+
+    /**
+     * A shift click is several moves, and they go out one at a time for a reason.
+     *
+     * <p>Bedrock gives a stack a new network id every time its count changes, and a request naming
+     * the id a stack had before the last move is refused on exactly the field that refused the very
+     * first click this project ever sent. So the second move of a shift click cannot be planned from
+     * ids read before the first: it has to be planned from what the backend said in answer to it.
+     */
+    private void shiftClickIsOneMoveAtATime() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // A full stack in the first hotbar slot and a partial one in the pack, which is the
+            // arrangement that makes a shift click two moves rather than one.
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:arrow", 64, 100));
+            for (int slot = 1; slot < 9; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            carried.add(itemWithNetId("minecraft:arrow", 60, 101));
+            for (int slot = 10; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the window arrives once the backend has said what is in it");
+
+            // Java slot 36 is Bedrock hotbar slot 0; Java slot 9 is the pack slot with sixty in it.
+            // The client says: the hotbar slot empties, the partial stack tops up to sixty-four,
+            // and the next pack slot takes the sixty that are left.
+            client.send(containerClick(0, 36, 0, Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{36, 923, 0}, {9, 923, 64},
+                            {10, 923, 60}}, null), FRAME_BYTES);
+
+            ItemStackRequestPacket first = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the first move reaches the backend");
+            PlaceAction merge = (PlaceAction) first.getRequests().get(0).getActions()[0];
+            equal(4, merge.getCount(),
+                    "the first move tops the partial stack up, which is four of them");
+            equal(100, merge.getSource().getStackNetworkId(), "out of the stack the backend named");
+            equal(101, merge.getDestination().getStackNetworkId(),
+                    "and into the one it is merging with");
+
+            // The backend accepts it and renumbers both stacks, which is what the next move needs:
+            // a request naming an id from before the last move is refused on that field.
+            acceptor.transport.get().sendToFrontend(accepted(
+                    first.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                            List.of(new ItemStackResponseSlot(0, 0, 60, 900, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                    new ItemStackResponseContainer(ContainerSlotType.INVENTORY,
+                            List.of(new ItemStackResponseSlot(9, 9, 64, 901, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.INVENTORY, null))));
+
+            ItemStackRequestPacket second = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the second move follows the answer");
+            PlaceAction rest = (PlaceAction) second.getRequests().get(0).getActions()[0];
+            equal(60, rest.getCount(), "and carries what is left of the stack");
+            equal(900, rest.getSource().getStackNetworkId(),
+                    "naming the id the backend gave the stack in its answer, not the one it had"
+                            + " before the first move - which is the whole reason the moves are"
+                            + " sent one at a time");
+            equal(0, rest.getDestination().getStackNetworkId(), "into a slot that holds nothing");
+
+            acceptor.transport.get().sendToFrontend(accepted(
+                    second.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                            List.of(new ItemStackResponseSlot(0, 0, 0, 0, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                    new ItemStackResponseContainer(ContainerSlotType.INVENTORY,
+                            List.of(new ItemStackResponseSlot(10, 10, 60, 902, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.INVENTORY, null))));
+
+            JavaPacketReader window = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x12, window.readVarInt(),
+                    "and the client is told once, at the end of the whole click rather than in the"
+                            + " middle of it");
+            equal(0, window.readVarInt(), "the player's own window");
+            window.readVarInt();
+            equal(46, window.readVarInt(), "all 46 slots");
+            for (int slot = 0; slot < 46; slot++) {
+                int count = window.readVarInt();
+                if (slot == 9 || slot == 10) {
+                    equal(slot == 9 ? 64 : 60, count, "with the arrows where the client put them");
+                    equal(923, window.readVarInt(), "and they are still arrows");
+                    window.readVarInt();
+                    window.readVarInt();
+                } else {
+                    equal(0, count, "and the hotbar slot emptied");
+                }
+            }
+            equal(0, window.readVarInt(), "with nothing on the cursor");
+            window.requireFullyRead();
+        }
+    }
+
+    /** One accepted item-stack response, which is how a backend hands back its new ids. */
+    private static ItemStackResponsePacket accepted(
+            int requestId, ItemStackResponseContainer... containers) {
+        ItemStackResponsePacket packet = new ItemStackResponsePacket();
+        packet.getEntries().add(new ItemStackResponse(
+                ItemStackResponseStatus.OK, requestId, List.of(containers)));
+        return packet;
+    }
+
+    /** One Bedrock item with the stack network id a backend would have given it. */
+    private static ItemData itemWithNetId(String identifier, int count, int netId) {
+        return ItemData.builder()
+                .definition(new SimpleItemDefinition(identifier, 1, false))
+                .count(count)
+                .netId(netId)
+                .usingNetId(true)
+                .build();
+    }
     /**
      * A Bedrock form, read the way the hub really writes one.
      *
@@ -3231,18 +3581,54 @@ public final class PluginTestMain {
         return "\"" + name + "\"";
     }
 
-    /** A plain left click on one slot, with no changed slots and an empty cursor. */
-    private static byte[] containerClick(int slot) throws Exception {
-        JavaPacketWriter packet = new JavaPacketWriter(32);
+    /**
+     * One {@code container_click}, written the way a real client writes it.
+     *
+     * <p>The changed slots and the carried stack are not decoration: a Java client runs the menu's
+     * own rules locally and puts the <em>result</em> in the packet, and that result is the whole
+     * input to the translation. A click with no changed slots is a click that moved nothing.
+     *
+     * @param changed each entry {@code {slot, itemId, count}}; a count of zero is an emptied slot
+     * @param carried {@code {itemId, count}} for what ends up on the cursor, or null for nothing
+     */
+    private static byte[] containerClick(
+            int containerId,
+            int slot,
+            int button,
+            Java776Packets.ContainerClickKind kind,
+            int[][] changed,
+            int[] carried
+    ) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(64);
         packet.writeVarInt(0x12)
-                .writeVarInt(0)
+                .writeVarInt(containerId)
                 .writeVarInt(1)
                 .writeShort(slot)
-                .writeByte(0)
-                .writeVarInt(Java776Packets.ContainerClickKind.PICKUP.ordinal())
-                .writeVarInt(0)
-                .writeBoolean(false);
+                .writeByte(button)
+                .writeVarInt(kind.ordinal())
+                .writeVarInt(changed.length);
+        for (int[] entry : changed) {
+            packet.writeShort(entry[0]);
+            writeHashedStack(packet, entry[1], entry[2]);
+        }
+        writeHashedStack(packet, carried == null ? 0 : carried[0], carried == null ? 0 : carried[1]);
         return packet.toByteArray();
+    }
+
+    /** A hashed stack with no components on it, which is every stack these vectors use. */
+    private static void writeHashedStack(JavaPacketWriter packet, int itemId, int count)
+            throws Exception {
+        if (count <= 0) {
+            packet.writeBoolean(false);
+            return;
+        }
+        packet.writeBoolean(true).writeVarInt(itemId).writeVarInt(count).writeVarInt(0).writeVarInt(0);
+    }
+
+    /** A plain left click that picks one stack up onto the cursor. */
+    private static byte[] pickUp(int slot, int itemId, int count) throws Exception {
+        return containerClick(0, slot, 0, Java776Packets.ContainerClickKind.PICKUP,
+                new int[][] {{slot, itemId, 0}}, new int[] {itemId, count});
     }
 
     /** Java's {@code player_action}: the action first, then the block it is not about, then a face. */

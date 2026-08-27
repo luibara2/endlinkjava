@@ -40,7 +40,7 @@ import java.util.OptionalInt;
  * <p>Bedrock numbers its 36 carried slots the other way up - the hotbar is 0-8 and the pack is 9-35
  * - so the two halves are swapped rather than copied.
  */
-final class BedrockInventory {
+final class BedrockInventory implements JavaWindow {
     /** Every slot of the Java player window, the crafting grid and result included. */
     static final int JAVA_SLOTS = 46;
     /** Where the armour begins in the Java window: head, chest, legs, feet. */
@@ -123,8 +123,14 @@ final class BedrockInventory {
     }
 
     /** The whole Java window as it stands, ready for {@code container_set_content}. */
-    List<ItemStack> contents() {
+    @Override
+    public List<ItemStack> contents() {
         return Arrays.asList(slots.clone());
+    }
+
+    /** What is on the cursor as a Java client draws it, or null for an empty cursor. */
+    ItemStack cursorStack() {
+        return translate(cursor).orElse(null);
     }
 
     /**
@@ -176,8 +182,63 @@ final class BedrockInventory {
     }
 
     /** What the backend sent for one Java slot, in its own terms, or null for nothing. */
-    ItemData rawItem(int javaSlot) {
+    @Override
+    public ItemData rawItem(int javaSlot) {
         return javaSlot < 0 || javaSlot >= JAVA_SLOTS ? null : raw[javaSlot];
+    }
+
+    /** The player's own window is container zero, and it is open from the moment they join. */
+    @Override
+    public int javaWindowId() {
+        return PLAYER_WINDOW;
+    }
+
+    @Override
+    public int slotCount() {
+        return JAVA_SLOTS;
+    }
+
+    @Override
+    public Optional<BedrockSlot> slotAddress(int javaSlot) {
+        return bedrockSlot(javaSlot);
+    }
+
+    /** Container zero: the player's own window, which every Java client has open always. */
+    static final int PLAYER_WINDOW = 0;
+
+    /**
+     * What one slot holds after the backend has accepted a move, which is a count and a new id.
+     *
+     * <p>A response says what changed and by how much, and never what the item is - so the item is
+     * the one this side already had and only its count and its stack network id move. <b>The id is
+     * the point.</b> Bedrock gives a stack a new network id every time its count changes, and a
+     * request naming the id a stack had before the last move is refused on exactly the field the
+     * first click was refused on. Without this, one click works and the next one on the same stack
+     * does not.
+     */
+    OptionalInt applyResponse(int javaSlot, int count, int netId) {
+        if (javaSlot < 0 || javaSlot >= JAVA_SLOTS) {
+            return OptionalInt.empty();
+        }
+        return set(javaSlot, restack(raw[javaSlot], count, netId));
+    }
+
+    /** The same for the cursor, which a response names as a container of its own. */
+    void applyCursorResponse(int count, int netId) {
+        holdOnCursor(restack(cursor, count, netId));
+    }
+
+    /**
+     * The same stack with a new count and a new network id, or null when nothing is left of it.
+     *
+     * <p>A count of zero is the slot being emptied; anything else keeps the item, its damage and its
+     * tag, because a response carries none of the three and the backend has not changed them.
+     */
+    static ItemData restack(ItemData item, int count, int netId) {
+        if (item == null || item.isNull() || count <= 0) {
+            return null;
+        }
+        return item.toBuilder().count(count).netId(netId).usingNetId(netId != 0).build();
     }
 
     /**
@@ -235,7 +296,8 @@ final class BedrockInventory {
      *
      * @return the slot, if it changed and the Java client needs telling
      */
-    OptionalInt set(int javaSlot, ItemData item) {
+    @Override
+    public OptionalInt set(int javaSlot, ItemData item) {
         if (javaSlot < 0 || javaSlot >= JAVA_SLOTS) {
             return OptionalInt.empty();
         }

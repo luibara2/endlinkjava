@@ -78,13 +78,13 @@
     "reproducible": false
   },
   "output": {
-    "sha256": "caf0d9629cb25000d2e02cd47d876e02fb6af99f1c45f7384268dbe34f096612",
-    "size_bytes": 222532
+    "sha256": "e692468772650dc045928b0701ad378aa088b17c329cbc5aa75939a2b49c0e76",
+    "size_bytes": 245822
   },
   "review": {
     "status": "approved",
     "reviewer": "Automated Endlink integration review",
-    "reviewed_on": "2026-08-25",
+    "reviewed_on": "2026-08-27",
     "redistribution_approved": true,
     "notes": "The harness is original project test code. Endlink is loaded only as the separately pinned Apache-2.0 host/test API and is never copied into the artifact."
   }
