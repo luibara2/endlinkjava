@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "endlink-plugin-integration-vectors",
   "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
-  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, the backend's own corrections and launches coming back the other way, the packets a use, a release, a drop and a slot click become, and chunk decoding down to the block entities that follow a sub-chunk section.",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, the backend's own corrections and launches coming back the other way, the packets a use, a release, a drop and a slot click become, the scoreboard an objective is declared by being shown, and chunk decoding down to the block entities that follow a sub-chunk section.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -69,13 +69,14 @@
       "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither.",
       "Drop an item over the loopback socket and have the backend answer by resending byte for byte the inventory it had already sent, and prove the Java client is told the window again anyway: a Java client empties the slot itself and never waits to be told, so an answer that changes nothing on this side still changes everything on the client's.",
       "Click a slot, have the backend refuse the request the way this hub refuses every one of them, and prove the window comes back holding exactly what it held before: a refusal names only which request failed, so what the click moved has to be remembered or the refused move is sent all over again.",
-      "Read the hub's own server-selector form off the wire and prove it parses as a menu: labels written as rawtext arrays rather than strings, buttons named elements rather than buttons and each marking its own kind, and every shape that must be refused rather than drawn - a custom_form dialogue, a form with no choices, text that is not JSON, JSON that stops in the middle, and nesting past its bound."
+      "Read the hub's own server-selector form off the wire and prove it parses as a menu: labels written as rawtext arrays rather than strings, buttons named elements rather than buttons and each marking its own kind, and every shape that must be refused rather than drawn - a custom_form dialogue, a form with no choices, text that is not JSON, JSON that stops in the middle, and nesting past its bound.",
+      "Translate a hub scoreboard: hold a line whose objective has not been declared, declare it and release the held lines in one batch, keep two lines reading the same thing apart, address a player's own line to the player, negate an ascending sidebar, and read the objective, the display slot and one line back off the Java socket."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "fd7c8dd25fa1b5ae102871d35a07bcdf0c5c2cae3cb8655f9a1b782ceab4e0db",
-    "size_bytes": 198274
+    "sha256": "ab5f70cdc5b0089b058c9cde3f24d78c74c6b7b812974b7789e087f33cee4d13",
+    "size_bytes": 209988
   },
   "review": {
     "status": "approved",

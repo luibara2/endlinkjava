@@ -36,6 +36,10 @@ import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RemoveObjectivePacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetDisplayObjectivePacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetScorePacket;
+import org.cloudburstmc.protocol.bedrock.data.ScoreInfo;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
@@ -182,6 +186,9 @@ public final class PluginTestMain {
         test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
         test("a whole view of columns is not asked for in one burst", this::subChunkRequestBurst);
         test("tab list changes relay to the Java client", this::tabListRelay);
+        test("a Bedrock scoreboard becomes a Java one, in the order Java needs it",
+                this::bedrockScoreboard);
+        test("the scoreboard relays to the Java client", this::scoreboardRelay);
         test("a Java client's movement becomes the input a Bedrock client would send",
                 this::bedrockMovementInput);
         test("the keys a Java client is holding become the input the backend simulates from",
@@ -1740,6 +1747,218 @@ public final class PluginTestMain {
         }
         roster.apply(playerList(PlayerListPacket.Action.ADD, crowd));
         equal(BedrockTabList.MAX_ENTRIES, roster.snapshot().size(), "the roster is bounded");
+    }
+
+    /**
+     * The scoreboard, translated as the hub's own board arrives.
+     *
+     * <p>The three things this pins are the three the editions disagree on: an objective is declared
+     * by being shown, so a line that arrives before its objective has to wait rather than be lost; a
+     * line is identified by a number rather than by its text, so two lines reading the same thing
+     * stay two lines; and a sidebar Bedrock sorts ascending has to be sent negated, because Java's
+     * own order is fixed.
+     */
+    private void bedrockScoreboard() throws Exception {
+        BedrockScoreboard board = new BedrockScoreboard(
+                entityId -> entityId == 77L ? "Steve" : null);
+
+        // The hub sends its lines before it has said what objective they belong to.
+        check(board.apply(scores(
+                        fakeScore(1, "hub", 6, ""),
+                        fakeScore(2, "hub", 5, "§fKills: §c0")))
+                .isEmpty(), "a line for an objective Java has never heard of waits");
+
+        List<BedrockScoreboard.Change> shown = board.apply(
+                displayObjective("sidebar", "hub", "§sluibara2 §dNetwork", 1));
+        check(shown.get(0) instanceof BedrockScoreboard.ObjectiveShown objective
+                        && objective.objectiveId().equals("hub")
+                        && !objective.alreadyDeclared(),
+                "the objective is declared first");
+        List<BedrockScoreboard.LineSet> lines = linesOf(shown);
+        equal(2, lines.size(), "both held lines follow it");
+        equal(6, lines.get(0).sortValue(), "a descending objective keeps its own scores");
+        check(lines.get(0).drawnValue() == null, "and needs nothing drawn over them");
+        check(!lines.get(0).owner().startsWith("#"),
+                "an owner never begins with the character that hides a line");
+        check(!lines.get(0).owner().equals(lines.get(1).owner()),
+                "and two lines are two owners, whatever they read");
+        BedrockScoreboard.Change last = shown.get(shown.size() - 1);
+        check(last instanceof BedrockScoreboard.ObjectiveDisplayed displayed
+                        && displayed.slot() == BedrockScoreboard.SLOT_SIDEBAR
+                        && displayed.objectiveId().equals("hub"),
+                "and the sidebar is what it is put in");
+
+        // A hub restates its objective to change the title; re-declaring it would empty the board.
+        List<BedrockScoreboard.Change> again = board.apply(
+                displayObjective("sidebar", "hub", "§sluibara2 §dNetwork", 1));
+        check(again.get(0) instanceof BedrockScoreboard.ObjectiveShown restated
+                        && restated.alreadyDeclared(),
+                "an objective already declared is changed rather than added");
+        check(linesOf(again).isEmpty(), "and its lines are not sent a second time");
+
+        // The player's own line is addressed to the player, because that is what Java matches the
+        // tab list and the below-name slot against.
+        List<BedrockScoreboard.Change> mine = board.apply(scores(
+                new ScoreInfo(9, "hub", 12, ScoreInfo.ScorerType.PLAYER, 77L)));
+        equal("Steve", linesOf(mine).get(0).owner(), "a line owned by a player carries their name");
+
+        // A removal names a scoreboard id rather than an owner, so the owner it means is only
+        // known from a line already held.
+        List<BedrockScoreboard.Change> gone = board.apply(scores(new ScoreInfo(2, "hub", 0)));
+        check(gone.get(0) instanceof BedrockScoreboard.LineReset reset
+                        && reset.owner().equals(lines.get(1).owner())
+                        && "hub".equals(reset.objectiveId()),
+                "a removal that names its objective resets that line in it");
+        check(board.apply(scores(new ScoreInfo(2, "hub", 0))).isEmpty(),
+                "and removing a line already gone says nothing");
+        check(board.apply(scores(new ScoreInfo(1, "", 0))).get(0)
+                        instanceof BedrockScoreboard.LineReset everywhere
+                        && everywhere.objectiveId() == null,
+                "a removal with no objective at all resets that line in every objective");
+
+        RemoveObjectivePacket removal = new RemoveObjectivePacket();
+        removal.setObjectiveId("hub");
+        check(board.apply(removal).get(0) instanceof BedrockScoreboard.ObjectiveRemoved,
+                "and the objective itself can be taken away");
+        check(board.isEmpty(), "which takes its lines with it");
+        check(board.apply(removal).isEmpty(), "removing it again says nothing");
+
+        // An ascending sidebar is the one Java cannot draw as it is told it.
+        BedrockScoreboard ascending = new BedrockScoreboard(entityId -> null);
+        ascending.apply(displayObjective("sidebar", "up", "Up", BedrockScoreboard.SORT_ASCENDING));
+        BedrockScoreboard.LineSet line = linesOf(
+                ascending.apply(scores(fakeScore(1, "up", 3, "third")))).get(0);
+        equal(-3, line.sortValue(), "an ascending objective is sorted by the negated score");
+        check(line.drawnValue() != null, "and draws the real number over it");
+    }
+
+    /** The scoreboard as the Java client is told it, read off the socket. */
+    private void scoreboardRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            acceptor.transport.get().sendToFrontend(
+                    displayObjective("sidebar", "hub", "§sluibara2 §dNetwork", 1));
+
+            JavaPacketReader objective = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x6a, objective.readVarInt(), "set_objective reaches the client");
+            equal("hub", objective.readString(64), "under the backend's own objective name");
+            equal(Java776ClientboundEncoder.OBJECTIVE_ADD, objective.readUnsignedByte(),
+                    "as a declaration");
+            equal("luibara2 Network", readComponentText(objective), "with the title as a component");
+            equal(0, objective.readVarInt(), "drawn as an integer");
+            check(!objective.readBoolean(), "with no number format of its own");
+            objective.requireFullyRead();
+
+            JavaPacketReader displayed = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x62, displayed.readVarInt(), "set_display_objective follows it");
+            equal(BedrockScoreboard.SLOT_SIDEBAR, displayed.readVarInt(), "in the sidebar");
+            equal("hub", displayed.readString(64), "naming the same objective");
+            displayed.requireFullyRead();
+
+            acceptor.transport.get().sendToFrontend(
+                    scores(fakeScore(4, "hub", 5, "§fKills: §c0")));
+
+            JavaPacketReader score = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x6e, score.readVarInt(), "set_score carries the line");
+            check(!score.readString(64).startsWith("#"),
+                    "owned by something a Java client will draw");
+            equal("hub", score.readString(64), "in that objective");
+            equal(5, score.readVarInt(), "at the score the backend gave it");
+            check(score.readBoolean(), "with its text as a display component");
+            equal("Kills: 0", readComponentText(score), "which is what the line reads");
+            check(!score.readBoolean(), "and the real number needs nothing drawn over it");
+            score.requireFullyRead();
+        }
+    }
+
+    /** Only the lines out of a batch of changes, in the order they were produced. */
+    private static List<BedrockScoreboard.LineSet> linesOf(List<BedrockScoreboard.Change> changes) {
+        List<BedrockScoreboard.LineSet> lines = new java.util.ArrayList<>();
+        for (BedrockScoreboard.Change change : changes) {
+            if (change instanceof BedrockScoreboard.LineSet line) {
+                lines.add(line);
+            }
+        }
+        return lines;
+    }
+
+    private static SetDisplayObjectivePacket displayObjective(
+            String slot,
+            String objectiveId,
+            String title,
+            int sortOrder
+    ) {
+        SetDisplayObjectivePacket packet = new SetDisplayObjectivePacket();
+        packet.setDisplaySlot(slot);
+        packet.setObjectiveId(objectiveId);
+        packet.setDisplayName(title);
+        packet.setCriteria("dummy");
+        packet.setSortOrder(sortOrder);
+        return packet;
+    }
+
+    private static ScoreInfo fakeScore(long scoreboardId, String objectiveId, int score, String name) {
+        return new ScoreInfo(scoreboardId, objectiveId, score, name);
+    }
+
+    private static SetScorePacket scores(ScoreInfo... infos) {
+        SetScorePacket packet = new SetScorePacket();
+        packet.getInfos().addAll(List.of(infos));
+        return packet;
+    }
+
+    /**
+     * The visible text of one NBT component read out of the middle of a packet.
+     *
+     * <p>{@link #readNbtText} takes a whole payload; a scoreboard packet carries its component
+     * between other fields, so this consumes exactly the component and leaves the reader on what
+     * follows it.
+     */
+    private static String readComponentText(JavaPacketReader reader) throws Exception {
+        equal(10, reader.readUnsignedByte(), "NBT root compound");
+        StringBuilder text = new StringBuilder();
+        readComponentBody(reader, text);
+        return text.toString();
+    }
+
+    private static void readComponentBody(JavaPacketReader reader, StringBuilder text)
+            throws Exception {
+        while (true) {
+            int tag = reader.readUnsignedByte();
+            if (tag == 0) {
+                return;
+            }
+            String name = readNbtString(reader);
+            switch (tag) {
+                case 1 -> reader.readUnsignedByte();
+                case 8 -> {
+                    String value = readNbtString(reader);
+                    if ("text".equals(name) || "translate".equals(name)) {
+                        text.append(value);
+                    }
+                }
+                case 9 -> {
+                    equal(10, reader.readUnsignedByte(), "NBT list of compounds");
+                    int count = reader.readInt();
+                    for (int index = 0; index < count; index++) {
+                        readComponentBody(reader, text);
+                    }
+                }
+                default -> throw new AssertionError("unexpected NBT tag " + tag + " for " + name);
+            }
+        }
+    }
+
+    /** An NBT string: a two-byte length and that many bytes, which is not a Java protocol string. */
+    private static String readNbtString(JavaPacketReader reader) throws Exception {
+        int length = reader.readUnsignedShort();
+        return new String(reader.readBytes(length), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private void tabListRelay() throws Exception {

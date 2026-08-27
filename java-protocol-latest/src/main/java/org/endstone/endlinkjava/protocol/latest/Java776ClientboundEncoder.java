@@ -389,6 +389,127 @@ public final class Java776ClientboundEncoder {
                 .writeBytes(component));
     }
 
+    /** How long an objective's or an entry's name may be, which is a Java string bound, not a rule. */
+    public static final int MAX_SCOREBOARD_NAME_CHARACTERS = 32_767;
+
+    /** Set Objective {@code 0x6a}, method 0: declares an objective and what it is called. */
+    public static final int OBJECTIVE_ADD = 0;
+    /** Set Objective {@code 0x6a}, method 1: takes the objective away, and carries nothing else. */
+    public static final int OBJECTIVE_REMOVE = 1;
+    /** Set Objective {@code 0x6a}, method 2: the same fields as an add, for one already declared. */
+    public static final int OBJECTIVE_CHANGE = 2;
+
+    /** {@code ObjectiveCriteria.RenderType.INTEGER}, the only one a Bedrock objective can mean. */
+    private static final int RENDER_TYPE_INTEGER = 0;
+
+    /**
+     * {@code minecraft:fixed} in the number-format registry, whose id the wire carries.
+     *
+     * <p>A fixed format is a component written where the number would go, which is what lets the
+     * score a Java client is <em>told</em> - the one it sorts the sidebar by - differ from the one
+     * it draws. The other edition sorts by its own rule and Java always sorts descending, so the
+     * two only agree when this side is free to choose the sort key.
+     */
+    private static final int NUMBER_FORMAT_FIXED = 2;
+
+    /**
+     * Set Objective {@code 0x6a}: declares, renames or removes one objective.
+     *
+     * <p>The name is the objective's identity and never drawn; {@code displayName} is what the
+     * sidebar puts at its top. A removal carries neither the name nor the render type, which is why
+     * the component is only read for the two methods that have one.
+     */
+    public byte[] setObjective(String objectiveName, int method, Java776Text displayName)
+            throws JavaProtocolException {
+        Objects.requireNonNull(objectiveName, "objectiveName");
+        if (method != OBJECTIVE_ADD && method != OBJECTIVE_REMOVE && method != OBJECTIVE_CHANGE) {
+            throw new IllegalArgumentException("method is not one of add, remove or change");
+        }
+        if (method != OBJECTIVE_REMOVE) {
+            Objects.requireNonNull(displayName, "displayName");
+        }
+        byte[] component = method == OBJECTIVE_REMOVE ? null : displayName.toNbt();
+        return packet(0x6a, output -> {
+            output.writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS).writeByte(method);
+            if (component != null) {
+                output.writeBytes(component)
+                        .writeVarInt(RENDER_TYPE_INTEGER)
+                        .writeBoolean(false);   // no number format for the objective as a whole
+            }
+        });
+    }
+
+    /**
+     * Set Display Objective {@code 0x62}: puts an objective in one of the three places it can show.
+     *
+     * @param slot {@code DisplaySlot}: 0 is the tab list, 1 the sidebar, 2 under the name
+     */
+    public byte[] setDisplayObjective(int slot, String objectiveName) throws JavaProtocolException {
+        Objects.requireNonNull(objectiveName, "objectiveName");
+        if (slot < 0 || slot > MAX_DISPLAY_SLOT) {
+            throw new IllegalArgumentException("slot is not a display slot");
+        }
+        return packet(0x62, output -> output
+                .writeVarInt(slot)
+                .writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS));
+    }
+
+    /** The last {@code DisplaySlot}, {@code TEAM_WHITE}; the first three are the ones that matter. */
+    private static final int MAX_DISPLAY_SLOT = 18;
+
+    /**
+     * Set Score {@code 0x6e}: one line of an objective.
+     *
+     * <p>Three separable things ride here. {@code owner} is the line's identity - a player's name
+     * where the score belongs to a player, and otherwise any string, because it is never drawn when
+     * a display component is given. {@code value} is what the client sorts by. {@code display} and
+     * {@code drawnValue} are what it draws in the two halves of the line.
+     *
+     * @param drawnValue the number to draw where {@code value} would otherwise appear, or null to
+     *                   draw {@code value} itself
+     */
+    public byte[] setScore(
+            String owner,
+            String objectiveName,
+            int value,
+            Java776Text display,
+            Java776Text drawnValue
+    ) throws JavaProtocolException {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(objectiveName, "objectiveName");
+        byte[] displayComponent = display == null ? null : display.toNbt();
+        byte[] valueComponent = drawnValue == null ? null : drawnValue.toNbt();
+        return packet(0x6e, output -> {
+            output.writeString(owner, MAX_SCOREBOARD_NAME_CHARACTERS)
+                    .writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS)
+                    .writeVarInt(value)
+                    .writeBoolean(displayComponent != null);
+            if (displayComponent != null) {
+                output.writeBytes(displayComponent);
+            }
+            output.writeBoolean(valueComponent != null);
+            if (valueComponent != null) {
+                output.writeVarInt(NUMBER_FORMAT_FIXED).writeBytes(valueComponent);
+            }
+        });
+    }
+
+    /**
+     * Reset Score {@code 0x4f}: takes one line away, from one objective or from all of them.
+     *
+     * @param objectiveName the objective to take it from, or null for every objective at once
+     */
+    public byte[] resetScore(String owner, String objectiveName) throws JavaProtocolException {
+        Objects.requireNonNull(owner, "owner");
+        return packet(0x4f, output -> {
+            output.writeString(owner, MAX_SCOREBOARD_NAME_CHARACTERS)
+                    .writeBoolean(objectiveName != null);
+            if (objectiveName != null) {
+                output.writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS);
+            }
+        });
+    }
+
     /** Container Close {@code 0x11}: takes the window away again. */
     public byte[] containerClose(int containerId) throws JavaProtocolException {
         if (containerId < 0) {

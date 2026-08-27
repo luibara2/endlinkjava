@@ -51,6 +51,10 @@ import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.NetworkChunkPublisherUpdatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RemoveObjectivePacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetDisplayObjectivePacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetScorePacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetScoreboardIdentityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
@@ -308,6 +312,18 @@ final class JavaPlaySession {
     private final BedrockTabList tabList = new BedrockTabList();
     private final BedrockEntityTracker entities = new BedrockEntityTracker(JAVA_ENTITY_ID);
     /**
+     * The scoreboard, guarded by {@link #bedrockLock} like the tab list it borrows names from.
+     *
+     * <p>A line whose scorer is a real player is owned by that player's Java profile name, so the
+     * board is given the same lookup the tab list was built from rather than one of its own.
+     */
+    private final BedrockScoreboard scoreboard = new BedrockScoreboard(this::profileNameOf);
+    /**
+     * The Java profile name of every player drawn, by the unique entity id the other edition names
+     * them by. Bounded by the entity tracker's own cap, because it is filled from the same packet.
+     */
+    private final Map<Long, String> profileNames = new LinkedHashMap<>();
+    /**
      * The player's own inventory, guarded by {@link #bedrockLock}: it is filled from the backend
      * thread and read when the Java client is told about it, which can be either thread.
      */
@@ -538,6 +554,7 @@ final class JavaPlaySession {
         List<TabListEntry> roster;
         List<BedrockEntityTracker.Tracked> tracked;
         List<WorldClock> worldClocks;
+        List<BedrockScoreboard.Change> board;
         long gameTime;
         int heldHotbarSlot;
         boolean inventoryKnown;
@@ -551,6 +568,7 @@ final class JavaPlaySession {
             gameTime = clocks.gameTime();
             heldHotbarSlot = inventory.heldHotbarSlot();
             inventoryKnown = inventory.isKnown();
+            board = scoreboard.snapshot();
         }
         flushQueuedMessages();
         sendTabListAdditions(roster);
@@ -566,6 +584,7 @@ final class JavaPlaySession {
         if (!worldClocks.isEmpty()) {
             sendWorldClocks(gameTime, worldClocks);
         }
+        writeScoreboard(board);
     }
 
     /**
@@ -1242,6 +1261,11 @@ final class JavaPlaySession {
         }
         if (packet instanceof StartGamePacket start) {
             bedrockRuntimeEntityId = handshake.runtimeEntityId();
+            synchronized (bedrockLock) {
+                // The player's own scoreboard lines - a hub's coin count under the name tag - are
+                // owned by their own unique id, which nothing else on the wire ever names.
+                profileNames.put(start.getUniqueEntityId(), profile.username());
+            }
             // Start Game is the earliest statement of the time, and on a hub whose sun never
             // moves it is often the only one: the clock packets that follow report a clock that
             // claims to be running.
@@ -1347,6 +1371,28 @@ final class JavaPlaySession {
             checkBackendAgreesWhereThePlayerIs(publisher);
             return;
         }
+        if (packet instanceof SetDisplayObjectivePacket objective) {
+            // Said once: which slot, which sort order and what the title really is decide how the
+            // board has to be rewritten, and none of it is visible from the Java side afterwards.
+            logOnce("scoreboard objective", "was shown a scoreboard: " + objective);
+            onScoreboardChange(board -> board.apply(objective));
+            return;
+        }
+        if (packet instanceof RemoveObjectivePacket objective) {
+            onScoreboardChange(board -> board.apply(objective));
+            return;
+        }
+        if (packet instanceof SetScorePacket score) {
+            logOnce("scoreboard scores", "was told scoreboard lines: " + score);
+            onScoreboardChange(board -> board.apply(score));
+            return;
+        }
+        if (packet instanceof SetScoreboardIdentityPacket identity) {
+            synchronized (bedrockLock) {
+                scoreboard.apply(identity);
+            }
+            return;
+        }
         if (packet instanceof PlayerListPacket list) {
             onPlayerList(list);
             return;
@@ -1443,6 +1489,81 @@ final class JavaPlaySession {
     }
 
     /**
+     * Applies one backend scoreboard packet and tells the Java client what it changed.
+     *
+     * <p>The board itself is kept whatever the Java client's state, because a hub sends the whole
+     * thing within a tick of the player joining the backend and that is before Join Game. What was
+     * learned in the meantime is delivered by {@link #join()} instead of being lost.
+     */
+    private void onScoreboardChange(
+            java.util.function.Function<BedrockScoreboard, List<BedrockScoreboard.Change>> change) {
+        List<BedrockScoreboard.Change> changes;
+        synchronized (bedrockLock) {
+            changes = change.apply(scoreboard);
+            if (!joined) {
+                return;
+            }
+        }
+        writeScoreboard(changes);
+    }
+
+    /**
+     * Writes one batch of scoreboard changes in the order they were produced.
+     *
+     * <p>Order is the whole of it: Java refuses a score for an objective it has not been told about,
+     * and drops every score of an objective that is declared a second time. Both are why the board
+     * decides the sequence and this only writes it.
+     */
+    private void writeScoreboard(List<BedrockScoreboard.Change> changes) {
+        if (changes.isEmpty()) {
+            return;
+        }
+        try {
+            for (BedrockScoreboard.Change change : changes) {
+                if (change instanceof BedrockScoreboard.ObjectiveShown shown) {
+                    channel.write(encoder.setObjective(
+                            shown.objectiveId(),
+                            shown.alreadyDeclared()
+                                    ? Java776ClientboundEncoder.OBJECTIVE_CHANGE
+                                    : Java776ClientboundEncoder.OBJECTIVE_ADD,
+                            shown.title()));
+                } else if (change instanceof BedrockScoreboard.ObjectiveRemoved removed) {
+                    channel.write(encoder.setObjective(
+                            removed.objectiveId(),
+                            Java776ClientboundEncoder.OBJECTIVE_REMOVE,
+                            null));
+                } else if (change instanceof BedrockScoreboard.ObjectiveDisplayed displayed) {
+                    channel.write(encoder.setDisplayObjective(
+                            displayed.slot(), displayed.objectiveId()));
+                } else if (change instanceof BedrockScoreboard.LineSet line) {
+                    channel.write(encoder.setScore(
+                            line.owner(),
+                            line.objectiveId(),
+                            line.sortValue(),
+                            line.display(),
+                            line.drawnValue()));
+                } else if (change instanceof BedrockScoreboard.LineReset reset) {
+                    channel.write(encoder.resetScore(reset.owner(), reset.objectiveId()));
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not forward a scoreboard change: " + exception);
+        }
+    }
+
+    /**
+     * The Java profile name of the player the other edition names by this unique entity id, or null.
+     *
+     * <p>Called from the scoreboard, which needs it for a line owned by a real player: Java matches
+     * such a line against the tab list by name, so anything else would list a score against nobody.
+     */
+    private String profileNameOf(long uniqueEntityId) {
+        synchronized (bedrockLock) {
+            return profileNames.get(uniqueEntityId);
+        }
+    }
+
+    /**
      * Draws another player's body.
      *
      * <p>Their uuid has to be in the tab list before the body arrives or the client refuses to draw
@@ -1484,6 +1605,12 @@ final class JavaPlaySession {
                 return;
             }
             listing = tabList.ensureListed(packet.getUuid(), packet.getUsername());
+            if (profileNames.size() < BedrockEntityTracker.MAX_ENTITIES) {
+                // What a scoreboard line owned by this player has to be addressed to.
+                profileNames.put(
+                        packet.getUniqueEntityId(),
+                        BedrockTabList.profileName(packet.getUuid(), packet.getUsername()));
+            }
             if (!joined) {
                 // Nothing can be sent before Join Game; join() draws everything tracked by then.
                 return;
@@ -1608,6 +1735,7 @@ final class JavaPlaySession {
         int entityId;
         synchronized (bedrockLock) {
             entityId = entities.remove(packet.getUniqueEntityId());
+            profileNames.remove(packet.getUniqueEntityId());
             if (entityId < 0 || !joined) {
                 return;
             }
