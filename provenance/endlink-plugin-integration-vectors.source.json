@@ -70,13 +70,14 @@
       "Drop an item over the loopback socket and have the backend answer by resending byte for byte the inventory it had already sent, and prove the Java client is told the window again anyway: a Java client empties the slot itself and never waits to be told, so an answer that changes nothing on this side still changes everything on the client's.",
       "Click a slot, have the backend refuse the request the way this hub refuses every one of them, and prove the window comes back holding exactly what it held before: a refusal names only which request failed, so what the click moved has to be remembered or the refused move is sent all over again.",
       "Read the hub's own server-selector form off the wire and prove it parses as a menu: labels written as rawtext arrays rather than strings, buttons named elements rather than buttons and each marking its own kind, and every shape that must be refused rather than drawn - a custom_form dialogue, a form with no choices, text that is not JSON, JSON that stops in the middle, and nesting past its bound.",
-      "Translate a hub scoreboard: hold a line whose objective has not been declared, declare it and release the held lines in one batch, keep two lines reading the same thing apart, address a player's own line to the player, negate an ascending sidebar, and read the objective, the display slot and one line back off the Java socket."
+      "Translate a hub scoreboard: hold a line whose objective has not been declared, declare it and release the held lines in one batch, keep two lines reading the same thing apart, address a player's own line to the player, negate an ascending sidebar, and read the objective, the display slot and one line back off the Java socket.",
+      "Relay a backend switch: a Bedrock dimension change becomes a Java respawn into the world it names, a recentred chunk cache, a teleport onto the feet position it carries, and the removal of the objective the server being left had put on the screen - with the acknowledgment Endlink advances the handover on going back the other way."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "ab5f70cdc5b0089b058c9cde3f24d78c74c6b7b812974b7789e087f33cee4d13",
-    "size_bytes": 209988
+    "sha256": "95e2060c491f7cbfb03b3912f417b77ddafa147a209466549db016cc71c79d5e",
+    "size_bytes": 215164
   },
   "review": {
     "status": "approved",

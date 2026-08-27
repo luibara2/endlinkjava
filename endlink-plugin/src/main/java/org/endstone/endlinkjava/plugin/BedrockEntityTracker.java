@@ -217,6 +217,23 @@ final class BedrockEntityTracker {
         return List.copyOf(byRuntimeId.values());
     }
 
+    /**
+     * Forgets every entity, for a player who has just been moved to another world.
+     *
+     * <p>A Java client destroys its whole level on a respawn, so everything drawn in the world being
+     * left is gone from its side whether it is forgotten here or not. What makes this necessary
+     * rather than tidy is a player who is on both servers: their body would still be known here, the
+     * new backend's spawn for them would be taken for a repeat, and they would be the one player in
+     * the new world with no body.
+     *
+     * <p>Java ids are not reused - {@code nextEntityId} keeps counting - so a stale id in a packet
+     * still in flight names nothing rather than someone else.
+     */
+    void clear() {
+        byRuntimeId.clear();
+        byUniqueId.clear();
+    }
+
     int size() {
         return byRuntimeId.size();
     }

@@ -285,6 +285,49 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Respawn {@code 0x52}: puts the player in another world, or in this one again.
+     *
+     * <p>It carries exactly the spawn block Join Game carries and a byte saying what survives. The
+     * client tears its whole level down and builds a new one from it, which is what makes this the
+     * packet a backend switch needs: the terrain, the entities and the block entities of the world
+     * being left all go with it, and nothing has to be unsent one packet at a time.
+     *
+     * <p>The client then waits on a loading screen for the chunk it is standing in, exactly as it
+     * does after Join Game, so the same {@code LEVEL_CHUNKS_LOADED} event has to follow.
+     *
+     * @param dataToKeep {@link #KEEP_ALL_DATA} for a world change, zero for a death
+     */
+    public byte[] respawn(SpawnInfo spawn, int dataToKeep) throws JavaProtocolException {
+        Objects.requireNonNull(spawn, "spawn");
+        if ((dataToKeep & ~KEEP_ALL_DATA) != 0) {
+            throw new IllegalArgumentException("dataToKeep contains unknown bits");
+        }
+        return packet(0x52, output -> output
+                .writeVarInt(spawn.dimensionTypeId())
+                .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
+                .writeLong(spawn.hashedSeed())
+                .writeByte(spawn.gameMode())
+                .writeByte(spawn.previousGameMode())
+                .writeBoolean(spawn.debug())
+                .writeBoolean(spawn.flat())
+                .writeBoolean(false)            // No death location.
+                .writeVarInt(spawn.portalCooldown())
+                .writeVarInt(spawn.seaLevel())
+                .writeByte(dataToKeep));
+    }
+
+    /** {@code ClientboundRespawnPacket.KEEP_ATTRIBUTE_MODIFIERS}. */
+    public static final int KEEP_ATTRIBUTE_MODIFIERS = 0x01;
+    /** {@code ClientboundRespawnPacket.KEEP_ENTITY_DATA}. */
+    public static final int KEEP_ENTITY_DATA = 0x02;
+    /**
+     * Everything a world change keeps, which is what a Bedrock backend switch means.
+     *
+     * <p>A death respawn is the other caller and keeps nothing; this is not that.
+     */
+    public static final int KEEP_ALL_DATA = KEEP_ATTRIBUTE_MODIFIERS | KEEP_ENTITY_DATA;
+
     /** Difficulty {@code 0x0A} ({@code PLAY-006}). */
     public byte[] changeDifficulty(int difficulty, boolean locked) throws JavaProtocolException {
         if (difficulty < 0 || difficulty > 3) {

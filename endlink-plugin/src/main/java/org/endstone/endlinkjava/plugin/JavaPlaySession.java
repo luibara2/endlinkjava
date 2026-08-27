@@ -20,7 +20,10 @@ import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.SubChunkData;
 import org.cloudburstmc.protocol.bedrock.data.SubChunkRequestResult;
+import org.cloudburstmc.protocol.bedrock.packet.ChangeDimensionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
+import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.packet.GameRulesChangedPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
 import org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket;
@@ -197,6 +200,18 @@ final class JavaPlaySession {
      */
     private static final int MAX_REQUESTS_IN_FLIGHT = 64;
     private static final long BACKEND_START_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(20);
+    /**
+     * Every world Join Game declares.
+     *
+     * <p>A Java client refuses to respawn into a world it was never told exists, and a hub sends
+     * its players between backends by changing dimension - through a dimension picked for not being
+     * the one they are in. Naming only the world the player joins in would make the first such
+     * switch fatal, so all three are declared, exactly as a vanilla server does.
+     */
+    private static final List<String> EVERY_WORLD = List.of(
+            BedrockDimension.OVERWORLD.javaDimensionType(),
+            BedrockDimension.NETHER.javaDimensionType(),
+            BedrockDimension.END.javaDimensionType());
     private static final String DIMENSION_TYPE_REGISTRY = "minecraft:dimension_type";
     private static final String BIOME_REGISTRY = "minecraft:worldgen/biome";
     private static final String OVERWORLD = "minecraft:overworld";
@@ -340,6 +355,8 @@ final class JavaPlaySession {
 
     private volatile boolean joined;
     private volatile boolean terrainReady;
+    /** Whether the player has been told what they are known as, which is worth saying once. */
+    private volatile boolean announced;
     private volatile long bedrockRuntimeEntityId;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
@@ -523,7 +540,7 @@ final class JavaPlaySession {
         channel.write(encoder.joinGame(new JoinGame(
                 JAVA_ENTITY_ID,
                 false,
-                List.of(bedrockDimension.javaDimensionType()),
+                EVERY_WORLD,
                 maximumPlayers,
                 VIEW_DISTANCE,
                 SIMULATION_DISTANCE,
@@ -1013,7 +1030,11 @@ final class JavaPlaySession {
         }
         terrainReady = true;
         channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
-        sendSystemMessage("EndlinkJava: connected as " + prefixedName() + ".");
+        if (!announced) {
+            // Said on arrival, not on every world the player is sent to afterwards.
+            announced = true;
+            sendSystemMessage("EndlinkJava: connected as " + prefixedName() + ".");
+        }
     }
 
     private BedrockChunkReader chunkReader() {
@@ -1067,12 +1088,20 @@ final class JavaPlaySession {
                 if (confirm.teleportId() == pendingTeleportId) {
                     pendingTeleportId = NO_TELEPORT;
                     teleportAcknowledged = true;
-                } else if (!teleportAcknowledged) {
+                } else if (confirm.teleportId() < SPAWN_TELEPORT_ID
+                        || confirm.teleportId() > lastTeleportId) {
                     throw new JavaProtocolException("Java client confirmed an unknown teleport");
                 }
                 // Anything else is a confirm for a teleport already superseded by a later one, or
                 // for a reposition that only set the player's velocity. Both are answered by the
                 // client and neither needs anything done with the answer.
+                //
+                // "Already superseded" is not rare and is not only a race: a backend switch sends
+                // the player somewhere and then, within a tick or two, changes the world they are
+                // in and sends them somewhere else. The first answer arrives after the second
+                // teleport is already outstanding. Refusing it - which is what testing the
+                // acknowledged flag instead of the id did - closed the connection on the player
+                // mid-switch with "Java client confirmed an unknown teleport".
             }
         } else if (packet instanceof KeepAlive alive) {
             // One outstanding id, exact echo required (LEAVE-003).
@@ -1290,6 +1319,10 @@ final class JavaPlaySession {
                 onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
                         move.isOnGround());
             }
+            return;
+        }
+        if (packet instanceof ChangeDimensionPacket change) {
+            onBackendDimensionChange(change);
             return;
         }
         if (packet instanceof CorrectPlayerMovePredictionPacket correction) {
@@ -1756,6 +1789,132 @@ final class JavaPlaySession {
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver the tab list: " + exception);
         }
+    }
+
+    /**
+     * The backend moving the player to another world.
+     *
+     * <p>This is how a hub network sends a player to a game. Endlink hands the player from one
+     * backend to the next inside one connection, and what a Bedrock client is told about it is a
+     * dimension change: the world it is standing in is over, here is where the next one starts. A
+     * Bedrock client tears its level down and rebuilds it, and so does a Java one - the packet is
+     * called {@code respawn} there and carries the same block of fields Join Game does.
+     *
+     * <p>Two things about the sequence are Endlink's rather than the game's, and both matter here.
+     *
+     * <p><b>The player is bounced through a world they never see.</b> A client that is told to
+     * change to the dimension it is already in does nothing, so a hub-to-game switch inside one
+     * dimension is sent as two changes: one to a dimension picked for being the wrong one, then one
+     * to the real target. Both arrive here and both are obeyed, which is what a real Bedrock client
+     * does with them.
+     *
+     * <p><b>Each one has to be acknowledged or the switch waits out its own timeout.</b> Endlink
+     * advances the handover when the client says the dimension change landed, and falls back to a
+     * timer after eight seconds when it does not - so a switch that is never acknowledged still
+     * works and takes sixteen seconds instead of one, with the player sitting in an empty world for
+     * both of them. Measured: {@code Backend switch reset ack fallback for tntrun:
+     * phase=AWAITING_SECOND_ACK}, twice, before any of this existed.
+     */
+    private void onBackendDimensionChange(ChangeDimensionPacket change) {
+        BedrockDimension target = BedrockDimension.of(change.getDimension());
+        Vector3f position = change.getPosition();
+        try {
+            enterWorld(target, position);
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not move the Java client to another world: " + exception);
+        }
+        // Last, so nothing of the old world is still on its way out when Endlink acts on this and
+        // begins the next phase - or, on the second one, replays the new backend's whole join burst.
+        PlayerActionPacket landed = new PlayerActionPacket();
+        landed.setRuntimeEntityId(bedrockRuntimeEntityId);
+        landed.setAction(PlayerActionType.DIMENSION_CHANGE_SUCCESS);
+        landed.setBlockPosition(Vector3i.ZERO);
+        landed.setResultPosition(Vector3i.ZERO);
+        landed.setFace(0);
+        frontend.sendToProxy(landed);
+    }
+
+    /**
+     * Puts the Java client in a world, whichever world it was in before.
+     *
+     * <p>Everything held about the old world goes at once, because the client is about to drop all
+     * of it: the columns already sent and the seams still waiting to be settled against them, the
+     * columns asked for and not yet delivered, the bodies being drawn, and the board the old server
+     * put on the screen. What is <em>not</em> dropped is the tab list - Java keeps it across a
+     * respawn and Endlink sends its own removals for the players being left behind - and the
+     * player's own inventory, which is resent because a Java client builds a new player here and
+     * that player's window starts empty.
+     */
+    private void enterWorld(BedrockDimension target, Vector3f position) throws IOException {
+        int dimensionTypeId = facts.catalog()
+                .entryIndex(DIMENSION_TYPE_REGISTRY, target.javaDimensionType())
+                .orElseThrow(() -> new JavaProtocolException(
+                        "generated catalog has no " + target.javaDimensionType()));
+        List<BedrockScoreboard.Change> board;
+        boolean inventoryKnown;
+        int heldHotbarSlot;
+        synchronized (bedrockLock) {
+            dimension = target;
+            // The next backend may not encode its blocks the way the last one did, and the reader
+            // is built around that answer, so it is built again rather than reused.
+            chunkReader = null;
+            entities.clear();
+            profileNames.clear();
+            board = scoreboard.clear();
+            inventoryKnown = inventory.isKnown();
+            heldHotbarSlot = inventory.heldHotbarSlot();
+        }
+        synchronized (pendingColumns) {
+            pendingColumns.clear();
+            deferredColumns.clear();
+        }
+        synchronized (sentColumns) {
+            sentColumns.clear();
+        }
+
+        double feetY = position == null ? y : position.getY() - BEDROCK_EYE_HEIGHT;
+        double newX = position == null ? x : position.getX();
+        double newZ = position == null ? z : position.getZ();
+
+        channel.write(encoder.respawn(
+                new SpawnInfo(
+                        dimensionTypeId,
+                        target.javaDimensionType(),
+                        0L,
+                        Java776Packets.GAME_MODE_SURVIVAL,
+                        Java776Packets.GAME_MODE_ABSENT,
+                        false,
+                        false,
+                        0,
+                        target.seaLevel()),
+                Java776ClientboundEncoder.KEEP_ALL_DATA));
+
+        synchronized (positionLock) {
+            x = newX;
+            y = feetY;
+            z = newZ;
+            // The client is on a loading screen and has no world to be in yet, so nothing it says
+            // about where it is may be believed until it has answered this.
+            teleportAcknowledged = false;
+            terrainReady = false;
+            int teleportId = nextTeleportId();
+            pendingTeleportId = teleportId;
+            channel.write(encoder.setChunkCacheCenter(chunkOf(x), chunkOf(z)));
+            channel.write(encoder.positionAndLook(teleportId, x, y, z, 0, 0, 0, yaw, pitch, 0));
+            traceTeleport("sent " + teleportId + " (entering " + target.javaDimensionType() + ")");
+            handshake.resettle(x, y + BEDROCK_EYE_HEIGHT, z);
+        }
+
+        // The old server's board belongs to the old server. Sent after the respawn because Java
+        // keeps its scoreboard across one, so an objective not taken away here stays on the screen
+        // over the new world.
+        writeScoreboard(board);
+        if (inventoryKnown) {
+            sendWholeInventory();
+            channel.write(encoder.setHeldSlot(heldHotbarSlot));
+        }
+        safeLog("moved the Java client into " + target.javaDimensionType()
+                + " at (" + String.format("%.1f, %.1f, %.1f", x, y, z) + ")");
     }
 
     /**

@@ -36,6 +36,8 @@ import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ChangeDimensionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveObjectivePacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetDisplayObjectivePacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetScorePacket;
@@ -189,6 +191,7 @@ public final class PluginTestMain {
         test("a Bedrock scoreboard becomes a Java one, in the order Java needs it",
                 this::bedrockScoreboard);
         test("the scoreboard relays to the Java client", this::scoreboardRelay);
+        test("a backend switch reaches the Java client as a world change", this::worldSwitch);
         test("a Java client's movement becomes the input a Bedrock client would send",
                 this::bedrockMovementInput);
         test("the keys a Java client is holding become the input the backend simulates from",
@@ -1961,6 +1964,81 @@ public final class PluginTestMain {
         return new String(reader.readBytes(length), java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /**
+     * A backend switch, which reaches a Java client as a world change.
+     *
+     * <p>Endlink hands a player from one backend to the next inside one connection and tells the
+     * client about it with a dimension change. This is the whole of what that has to become: the
+     * client is respawned into the named world, put where the packet says, told its board is gone
+     * and given its inventory back - and the backend is told the change landed, because Endlink
+     * waits eight seconds for that before falling back to a timer.
+     */
+    private void worldSwitch() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            // A board from the server being left, so the removal that follows has something to take.
+            acceptor.transport.get().sendToFrontend(
+                    displayObjective("sidebar", "hub", "Hub", 1));
+            expectPacketId(client, 0x6a, "the old server's objective");
+            expectPacketId(client, 0x62, "shown in the sidebar");
+
+            ChangeDimensionPacket change = new ChangeDimensionPacket();
+            change.setDimension(1);
+            change.setPosition(Vector3f.from(120.5F, 70.62F, -40.5F));
+            change.setRespawn(true);
+            acceptor.transport.get().sendToFrontend(change);
+
+            JavaPacketReader respawn = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x52, respawn.readVarInt(), "respawn reaches the client");
+            respawn.readVarInt();                                 // dimension type id
+            equal("minecraft:the_nether", respawn.readString(256), "into the world named");
+            respawn.readLong();                                   // hashed seed
+            equal(0, (int) respawn.readByte(), "survival game mode");
+            equal(-1, (int) respawn.readByte(), "and no previous one");
+            check(!respawn.readBoolean(), "not a debug world");
+            check(!respawn.readBoolean(), "not a flat one");
+            check(!respawn.readBoolean(), "with no death location");
+            equal(0, respawn.readVarInt(), "no portal cooldown");
+            equal(32, respawn.readVarInt(), "the nether's own sea level");
+            equal(Java776ClientboundEncoder.KEEP_ALL_DATA, (int) respawn.readByte(),
+                    "keeping what a world change keeps rather than what a death does");
+            respawn.requireFullyRead();
+
+            JavaPacketReader centre = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x5e, centre.readVarInt(), "the chunk cache is recentred");
+            equal(7, centre.readVarInt(), "on the column the player lands in");
+            equal(-3, centre.readVarInt(), "on both axes");
+            centre.requireFullyRead();
+
+            JavaPacketReader teleport = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x48, teleport.readVarInt(), "and the player is put there");
+            teleport.readVarInt();                                // teleport id
+            equal(120.5, teleport.readDouble(), "the x the backend named");
+            // Bedrock anchors a player at the eyes and Java at the feet (MOVE-011).
+            // The Bedrock position is a float, so the eye height comes off it to within a float.
+            check(Math.abs(teleport.readDouble() - 69.0) < 1e-4, "their feet, not their eyes");
+            equal(-40.5, teleport.readDouble(), "and the z the backend named");
+
+            JavaPacketReader gone = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x6a, gone.readVarInt(), "the old server's objective is taken away");
+            equal("hub", gone.readString(64), "by name");
+            equal(Java776ClientboundEncoder.OBJECTIVE_REMOVE, gone.readUnsignedByte(),
+                    "as a removal, which carries nothing else");
+            gone.requireFullyRead();
+
+            PlayerActionPacket landed = awaitPacket(
+                    acceptor, PlayerActionPacket.class, "the dimension change acknowledgment");
+            equal(PlayerActionType.DIMENSION_CHANGE_SUCCESS, landed.getAction(),
+                    "which is what Endlink advances the handover on");
+        }
+    }
+
     private void tabListRelay() throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
@@ -3511,8 +3589,12 @@ public final class PluginTestMain {
         equal(0x31, join.readVarInt(), "join game id");
         sequence.entityId = join.readInt();
         check(!join.readBoolean(), "not hardcore");
-        equal(1, join.readVarInt(), "one world");
-        equal("minecraft:overworld", join.readString(256), "overworld world name");
+        // Every world, not only the one being joined: a hub sends a player to a game by changing
+        // dimension, and a Java client refuses to respawn into a world Join Game never declared.
+        equal(3, join.readVarInt(), "every world is declared");
+        equal("minecraft:overworld", join.readString(256), "the overworld first");
+        equal("minecraft:the_nether", join.readString(256), "then the nether");
+        equal("minecraft:the_end", join.readString(256), "then the end");
         join.readVarInt();                                    // max players
         join.readVarInt();                                    // view distance
         join.readVarInt();                                    // simulation distance
