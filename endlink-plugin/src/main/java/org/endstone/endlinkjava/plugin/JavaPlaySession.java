@@ -25,7 +25,10 @@ import org.cloudburstmc.protocol.bedrock.packet.GameRulesChangedPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
 import org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InteractPacket;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryActionData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
@@ -131,6 +134,8 @@ final class JavaPlaySession {
     private static final int PLAYER_WINDOW = 0;
     /** The slot a Java client names when the click was outside the window entirely. */
     private static final int OUTSIDE_THE_WINDOW = -999;
+    /** A click that moved no slot, only the cursor. */
+    private static final int NO_SLOT = -1;
     /**
      * How long a Java client's own guess about its inventory is left standing unanswered.
      *
@@ -373,8 +378,24 @@ final class JavaPlaySession {
      * reappeared, which is what made it look intermittent.
      */
     private long clientPredictedInventoryAt;
-    /** Requests sent and not yet answered, so a refusal of ours is told from an unrelated answer. */
-    private final Set<Integer> outstandingItemRequests = new HashSet<>();
+    /**
+     * Clicks sent and not yet answered, each with what it moved so a refusal can put it back.
+     *
+     * <p>A click is applied to this side's view as it is sent, because both ends predict. When the
+     * backend refuses it, the client undoes its own prediction and this side has to undo its own -
+     * and the refusal says only which request failed, never what was in the slot before it. So what
+     * was there is kept here until the answer comes.
+     */
+    private final Map<Integer, ClickUndo> outstandingItemRequests = new LinkedHashMap<>();
+
+    /**
+     * What one click moved, in the backend's own terms, as it was before the click.
+     *
+     * <p>{@code javaSlot} is {@link #NO_SLOT} for a click that touched only the cursor, which is
+     * what throwing the held stack out of the window is.
+     */
+    private record ClickUndo(int javaSlot, ItemData slotBefore, ItemData cursorBefore) {
+    }
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
     private int pendingTeleportId = SPAWN_TELEPORT_ID;
     private int lastTeleportId = SPAWN_TELEPORT_ID;
@@ -1207,6 +1228,10 @@ final class JavaPlaySession {
             onItemStackResponse(response);
             return;
         }
+        if (packet instanceof InventoryTransactionPacket transaction) {
+            onBackendTransaction(transaction);
+            return;
+        }
         if (packet instanceof MobEquipmentPacket equipment) {
             if (equipment.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 // The backend telling this player what they are holding. Another entity's equipment
@@ -1820,8 +1845,6 @@ final class JavaPlaySession {
             logUnhandled("backend container " + packet.getContainerId());
             return;
         }
-        boolean changed = false;
-        boolean predicted;
         synchronized (bedrockLock) {
             for (int index = 0; index < contents.size(); index++) {
                 OptionalInt javaSlot = BedrockInventory.javaSlot(packet.getContainerId(), index);
@@ -1830,16 +1853,16 @@ final class JavaPlaySession {
                 }
                 ItemData item = contents.get(index);
                 noteUntranslatedItem(item);
-                changed |= inventory.set(javaSlot.getAsInt(), item).isPresent();
+                inventory.set(javaSlot.getAsInt(), item);
             }
-            predicted = takePredictedInventoryChange();
+            takePredictedInventoryChange();
         }
-        // Changed, or the client has a guess of its own outstanding: the backend saying the same
-        // thing it said before is exactly how a refused drop comes back, and it is the case the
-        // client most needs to hear about.
-        if (changed || predicted) {
-            sendWholeInventory();
-        }
+        // Sent whether or not anything changed on this side. Suppressing it when the backend says
+        // what it said before is only sound if the client believes what this side believes, and a
+        // Java client predicts its own inventory continuously - so the two can differ at any moment,
+        // with nothing in this packet to say so. The hub restoring a fired arrow a second later is
+        // exactly that case: identical to what it sent before, and the one thing the client needs.
+        sendWholeInventory();
     }
 
     /** One changed slot, which is one packet rather than a rebuild of the whole window. */
@@ -1852,25 +1875,23 @@ final class JavaPlaySession {
             return;
         }
         ItemStack item;
-        int slot;
+        int slot = javaSlot.getAsInt();
         synchronized (bedrockLock) {
             noteUntranslatedItem(packet.getItem());
-            OptionalInt moved = inventory.set(javaSlot.getAsInt(), packet.getItem());
+            inventory.set(slot, packet.getItem());
             boolean predicted = takePredictedInventoryChange();
             if (!joined) {
                 return;
             }
-            if (moved.isEmpty()) {
-                // Nothing moved, but the client may still be holding a guess of its own about this
-                // window, and one slot cannot say which. The whole window can.
-                if (predicted) {
-                    sendWholeInventoryLocked();
-                }
+            if (predicted) {
+                // One slot cannot repair a guess the client made about a different one, and there is
+                // nothing here that says which slot that was. The whole window says all of them.
+                sendWholeInventoryLocked();
                 return;
             }
-            slot = moved.getAsInt();
             item = inventory.contents().get(slot);
         }
+        // As above: sent whether or not it differs from what this side already held.
         try {
             channel.write(encoder.containerSetSlot(PLAYER_WINDOW, inventoryStateId(), slot, item));
         } catch (IOException | RuntimeException exception) {
@@ -1914,6 +1935,54 @@ final class JavaPlaySession {
             }
             clientPredictedInventoryAt = 0;
             sendWholeInventoryLocked();
+        }
+    }
+
+    /**
+     * The backend changing a slot by transaction rather than by container packet.
+     *
+     * <p>This is a third way a backend can change the player's inventory, and the one that had been
+     * missed. The hub hands out its kit this way and puts a spent arrow back this way:
+     *
+     * <pre>
+     * InventoryTransaction(clientbound) type=NORMAL actions=2
+     *   source=CONTAINER container=0 slot=8 from=empty to=minecraft:arrow x1 netId=1156
+     *   source=CREATIVE  container=-1 slot=1 from=minecraft:arrow x1 to=empty
+     * </pre>
+     *
+     * <p>A Java player who fired the hub's bow therefore never got their arrow back and could not
+     * fire again, because a Java client will not draw a bow it believes it has no arrow for - while
+     * the Bedrock client beside them was handed one straight away.
+     *
+     * <p>Only the actions naming one of the player's own containers are read. The other side of the
+     * pair - {@code CREATIVE} here, {@code WORLD_INTERACTION} for a drop - is where the item came
+     * from or went to, which is not a slot of any window this draws.
+     */
+    private void onBackendTransaction(InventoryTransactionPacket transaction) {
+        boolean touched = false;
+        synchronized (bedrockLock) {
+            for (InventoryActionData action : transaction.getActions()) {
+                InventorySource source = action.getSource();
+                if (source == null || source.getType() != InventorySource.Type.CONTAINER) {
+                    continue;
+                }
+                OptionalInt javaSlot =
+                        BedrockInventory.javaSlot(source.getContainerId(), action.getSlot());
+                if (javaSlot.isEmpty()) {
+                    continue;
+                }
+                noteUntranslatedItem(action.getToItem());
+                inventory.set(javaSlot.getAsInt(), action.getToItem());
+                touched = true;
+            }
+            if (touched) {
+                takePredictedInventoryChange();
+            }
+        }
+        if (touched) {
+            // Sent whether or not it differs from what this side held, for the same reason every
+            // other inventory answer is: it is the client's belief that has moved, not ours.
+            sendWholeInventory();
         }
     }
 
@@ -2211,7 +2280,9 @@ final class JavaPlaySession {
             if (item == null || item.isNull() || item.getCount() <= 0) {
                 return;
             }
-            requestId = takeItemRequestId();
+            // Nothing is applied for a throw, so the undo is what is already there: a refusal has
+            // only to say so again.
+            requestId = takeItemRequestId(click.slot(), item, inventory.cursor());
         }
         int count = click.button() == 0 ? 1 : item.getCount();
         frontend.sendToProxy(BedrockItemActions.request(requestId, BedrockItemActions.drop(
@@ -2238,6 +2309,8 @@ final class JavaPlaySession {
             return null;
         }
         int cursorNetId = inventory.cursorNetId();
+        // Read before anything moves: this is what a refusal has to put back.
+        ClickUndo undo = new ClickUndo(click.slot(), slotItem, cursorItem);
         if (cursorItem == null) {
             // Left takes the whole stack, right takes half of it rounded up - the game's own rule.
             int count = click.button() == 0 ? slotItem.getCount() : (slotItem.getCount() + 1) / 2;
@@ -2246,7 +2319,7 @@ final class JavaPlaySession {
                     BedrockItemActions.slot(target.container(), target.slot(), slotItem.getNetId()),
                     cursorNetId);
             applyTake(click.slot(), slotItem, count);
-            return BedrockItemActions.request(takeItemRequestId(), action);
+            return BedrockItemActions.request(rememberClick(undo), action);
         }
         if (slotEmpty || sameStack(slotItem, cursorItem)) {
             int count = click.button() == 0 ? cursorItem.getCount() : 1;
@@ -2258,7 +2331,7 @@ final class JavaPlaySession {
                             target.slot(),
                             slotEmpty ? 0 : slotItem.getNetId()));
             applyPlace(click.slot(), slotItem, cursorItem, count);
-            return BedrockItemActions.request(takeItemRequestId(), action);
+            return BedrockItemActions.request(rememberClick(undo), action);
         }
         if (click.button() != 0) {
             // Right-clicking one item while holding a different one is not a swap on either side.
@@ -2269,7 +2342,7 @@ final class JavaPlaySession {
                 BedrockItemActions.slot(target.container(), target.slot(), slotItem.getNetId()));
         inventory.set(click.slot(), cursorItem);
         inventory.holdOnCursor(slotItem);
-        return BedrockItemActions.request(takeItemRequestId(), action);
+        return BedrockItemActions.request(rememberClick(undo), action);
     }
 
     /** Clicking outside the window with a full cursor, which throws what is on it. */
@@ -2279,12 +2352,18 @@ final class JavaPlaySession {
             return null;
         }
         int count = wholeStack ? cursorItem.getCount() : 1;
+        ClickUndo undo = new ClickUndo(NO_SLOT, null, cursorItem);
         ItemStackRequestAction action = BedrockItemActions.drop(
                 count, BedrockItemActions.cursor(inventory.cursorNetId()));
         int remaining = cursorItem.getCount() - count;
         inventory.holdOnCursor(
                 remaining <= 0 ? null : cursorItem.toBuilder().count(remaining).build());
-        return BedrockItemActions.request(takeItemRequestId(), action);
+        return BedrockItemActions.request(rememberClick(undo), action);
+    }
+
+    /** Takes the next request id and remembers what to put back. */
+    private int rememberClick(ClickUndo undo) {
+        return takeItemRequestId(undo.javaSlot(), undo.slotBefore(), undo.cursorBefore());
     }
 
     private void applyTake(int javaSlot, ItemData slotItem, int count) {
@@ -2320,17 +2399,20 @@ final class JavaPlaySession {
     }
 
     /**
-     * The next request id, and a note that it is outstanding.
+     * The next request id, and what to put back if the backend refuses it.
      *
      * <p>Called with {@link #bedrockLock} held, and only where a request is really being built: an
-     * id taken for a click that turns out to mean nothing would sit in the outstanding set for ever,
+     * id taken for a click that turns out to mean nothing would sit in the outstanding map for ever,
      * and enough of them would fill it and stop a real refusal being recognised.
+     *
+     * <p>The undo is taken <em>before</em> the click is applied, which is why every caller reads the
+     * slot and the cursor first and passes what it read.
      */
-    private int takeItemRequestId() {
+    private int takeItemRequestId(int javaSlot, ItemData slotBefore, ItemData cursorBefore) {
         int requestId = nextItemRequestId;
         nextItemRequestId -= 2;
         if (outstandingItemRequests.size() < MAX_OUTSTANDING_ITEM_REQUESTS) {
-            outstandingItemRequests.add(requestId);
+            outstandingItemRequests.put(requestId, new ClickUndo(javaSlot, slotBefore, cursorBefore));
         }
         return requestId;
     }
@@ -2347,15 +2429,19 @@ final class JavaPlaySession {
         boolean refused = false;
         synchronized (bedrockLock) {
             for (ItemStackResponse response : packet.getEntries()) {
-                if (!outstandingItemRequests.remove(response.getRequestId())) {
+                ClickUndo undo = outstandingItemRequests.remove(response.getRequestId());
+                if (undo == null || response.getResult() == ItemStackResponseStatus.OK) {
                     continue;
                 }
-                if (response.getResult() != ItemStackResponseStatus.OK) {
-                    refused = true;
+                // Put back exactly what the click moved. Resending the window without this sends
+                // the refused move all over again - the slot the client had already emptied stays
+                // empty on both sides, and the item only reappears when the backend next happens to
+                // say something different. That is the item vanishing until an unrelated click.
+                if (undo.javaSlot() != NO_SLOT) {
+                    inventory.set(undo.javaSlot(), undo.slotBefore());
                 }
-            }
-            if (refused) {
-                inventory.holdOnCursor(null);
+                inventory.holdOnCursor(undo.cursorBefore());
+                refused = true;
             }
         }
         if (refused) {

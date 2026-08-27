@@ -49,6 +49,10 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.ItemUseTrans
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
 import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ItemStackResponsePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseStatus;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponse;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
@@ -198,6 +202,7 @@ public final class PluginTestMain {
         test("a block action rides the next input tick", this::bedrockBlockActionsRideTheInput);
         test("an item the backend gives straight back reaches the client anyway",
                 this::refusedDropReachesTheClient);
+        test("a refused click puts back exactly what it moved", this::refusedClickIsUndone);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -2649,6 +2654,94 @@ public final class PluginTestMain {
             equal(0, window.readVarInt(), "with nothing on the cursor");
             window.requireFullyRead();
         }
+    }
+
+    /**
+     * A click the backend refuses has to leave the window exactly as it found it.
+     *
+     * <p>A click is applied to this side's view as it is sent, because both ends predict it. The
+     * refusal names only which request failed - never what the slot held before it - so without
+     * keeping that, resending the window sends the refused move all over again: the slot the client
+     * had already emptied stays empty on both sides, and the item comes back only when the backend
+     * next happens to say something different. That is an item disappearing out of the inventory
+     * screen until an unrelated click brings it back.
+     */
+    private void refusedClickIsUndone() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(bedrockItem("minecraft:compass", 1));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the window arrives once the backend has said what is in it");
+
+            // The player picks the compass up off its hotbar slot, which is Java's slot 36.
+            client.send(containerClick(36), FRAME_BYTES);
+            ItemStackRequestPacket request = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the click reaches the backend");
+            int requestId = request.getRequests().get(0).getRequestId();
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "and this side tells the client what it now believes");
+
+            // The backend refuses it, the way this hub refuses every one of them today.
+            ItemStackResponsePacket refusal = new ItemStackResponsePacket();
+            refusal.getEntries().add(new ItemStackResponse(
+                    ItemStackResponseStatus.FAILED_TO_VALIDATE_SRC_SLOT, requestId, List.of()));
+            acceptor.transport.get().sendToFrontend(refusal);
+
+            JavaPacketReader window = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x12, window.readVarInt(), "the window is sent again");
+            equal(0, window.readVarInt(), "the player's own window");
+            window.readVarInt();
+            equal(46, window.readVarInt(), "all 46 slots");
+            for (int slot = 0; slot < 46; slot++) {
+                int count = window.readVarInt();
+                if (slot == 36) {
+                    equal(1, count,
+                            "with the compass back where it was, because a refused click moved"
+                                    + " nothing and this side has to say so");
+                    equal(1063, window.readVarInt(), "and it is still the compass");
+                    window.readVarInt();
+                    window.readVarInt();
+                } else {
+                    equal(0, count, "and every other slot still empty");
+                }
+            }
+            equal(0, window.readVarInt(), "and nothing left on the cursor");
+            window.requireFullyRead();
+        }
+    }
+
+    /** A plain left click on one slot, with no changed slots and an empty cursor. */
+    private static byte[] containerClick(int slot) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(32);
+        packet.writeVarInt(0x12)
+                .writeVarInt(0)
+                .writeVarInt(1)
+                .writeShort(slot)
+                .writeByte(0)
+                .writeVarInt(Java776Packets.ContainerClickKind.PICKUP.ordinal())
+                .writeVarInt(0)
+                .writeBoolean(false);
+        return packet.toByteArray();
     }
 
     /** Java's {@code player_action}: the action first, then the block it is not about, then a face. */
