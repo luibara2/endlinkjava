@@ -94,6 +94,14 @@ final class BedrockClientHandshake {
     private volatile long runtimeEntityId;
     private volatile boolean started;
     private volatile boolean spawned;
+    /**
+     * Whether a loading screen has been declared to the backend and not yet withdrawn.
+     *
+     * <p>The pair is what a backend waits on before it will simulate the player, and it is a pair:
+     * declaring one and never ending it leaves the player standing where the backend put them, with
+     * their input arriving and being acted on by nothing.
+     */
+    private volatile boolean loadingScreenOutstanding;
     private volatile boolean blockNetworkIdsHashed;
     private volatile Vector3f spawnPosition = Vector3f.ZERO;
     private volatile Vector2f spawnRotation = Vector2f.ZERO;
@@ -231,6 +239,7 @@ final class BedrockClientHandshake {
             radius.setMaxRadius(MAX_CHUNK_RADIUS);
             toBackend.test(radius);
             sendLoadingScreen(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN);
+            loadingScreenOutstanding = true;
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
                     + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed
                     + " movement=" + start.getAuthoritativeMovementMode()
@@ -261,7 +270,7 @@ final class BedrockClientHandshake {
                 // this project that a backend cares which of two things arrives first, and being
                 // told a player is ready while it still believes them to be loading is exactly that
                 // shape of mistake.
-                sendLoadingScreen(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN);
+                endLoadingScreen();
                 SetLocalPlayerAsInitializedPacket initialized = new SetLocalPlayerAsInitializedPacket();
                 initialized.setRuntimeEntityId(runtimeEntityId);
                 toBackend.test(initialized);
@@ -418,6 +427,31 @@ final class BedrockClientHandshake {
         ClientCacheStatusPacket status = new ClientCacheStatusPacket();
         status.setSupported(false);
         toBackend.test(status);
+    }
+
+    /**
+     * The player's own world has arrived, so the loading screen this declared is over.
+     *
+     * <p>On the first join the spawn status says this and this says nothing. It exists for every
+     * join after it - a backend switch - where the spawn status is consumed by the host's own
+     * handover and never reaches this. Read off a real Bedrock client on this wire: it sends
+     * {@code START_LOADING_SCREEN} while the handover is running and {@code END_LOADING_SCREEN}
+     * once it is over and its world has drawn, and the second of those is the one the new backend
+     * is waiting on. Without it the backend holds the player at the spawn it put them at: their
+     * input arrives, their own client walks away, their body does not, and nothing they stand on
+     * fires.
+     */
+    void reportTerrainLoaded() {
+        endLoadingScreen();
+    }
+
+    /** Withdraws the loading screen once, if one was declared and has not been withdrawn. */
+    private void endLoadingScreen() {
+        if (!loadingScreenOutstanding) {
+            return;
+        }
+        loadingScreenOutstanding = false;
+        sendLoadingScreen(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN);
     }
 
     private void sendLoadingScreen(ServerboundLoadingScreenPacketType type) {

@@ -37,6 +37,9 @@ import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ChangeDimensionPacket;
+import org.cloudburstmc.protocol.bedrock.data.SubChunkData;
+import org.cloudburstmc.protocol.bedrock.data.SubChunkRequestResult;
+import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RemoveObjectivePacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetDisplayObjectivePacket;
@@ -192,6 +195,8 @@ public final class PluginTestMain {
                 this::bedrockScoreboard);
         test("the scoreboard relays to the Java client", this::scoreboardRelay);
         test("a backend switch reaches the Java client as a world change", this::worldSwitch);
+        test("the new backend is told the switch's loading screen ended",
+                this::worldSwitchLoadingScreen);
         test("a Java client's movement becomes the input a Bedrock client would send",
                 this::bedrockMovementInput);
         test("the keys a Java client is holding become the input the backend simulates from",
@@ -2036,6 +2041,127 @@ public final class PluginTestMain {
                     acceptor, PlayerActionPacket.class, "the dimension change acknowledgment");
             equal(PlayerActionType.DIMENSION_CHANGE_SUCCESS, landed.getAction(),
                     "which is what Endlink advances the handover on");
+        }
+    }
+
+    /**
+     * The loading screen a backend switch opens, and the packet that closes it.
+     *
+     * <p>A handover reaches its new backend as an ordinary join, and this side declares a loading
+     * screen for it exactly as a real client does. What a real client then does - and what this did
+     * not - is end it once the new world has drawn. A backend never told the loading screen ended
+     * holds the player at the spawn it chose: their input arrives and is acted on by nothing, their
+     * own client walks away and their body does not, and nothing they stand on fires. Measured
+     * before the fix: the backend's chunk publisher sat at {@code (0, 101, 0)} through an
+     * eight-second sprint; after it, {@code (-16, 101, 0)} then {@code (-32, 98, 0)}.
+     *
+     * <p>The other half is <em>which</em> arrival ends it. A handover inside one dimension is sent
+     * as two changes, through a dimension picked for being the wrong one, and ending the screen on
+     * the first is not merely early - the host reads it as the acknowledgment for the whole handover
+     * and finishes it before the real world has been named.
+     */
+    private void worldSwitchLoadingScreen() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            // The join's own pair: the screen is declared by Start Game and ended here. Awaiting the
+            // initialization drains it, so what follows is only what the switch produces.
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+
+            // The handover: the new backend's own Start Game, which is what declares the loading
+            // screen this is about, and then the two changes the host bounces the player through.
+            sendBackendStartGame(acceptor, 55L);
+            ServerboundLoadingScreenPacket declared = awaitPacket(
+                    acceptor, ServerboundLoadingScreenPacket.class, "the new loading screen");
+            equal(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN, declared.getType(),
+                    "a new backend is joined with a loading screen, as a real client joins one");
+
+            // The world the player only passes through. The backend declared the overworld.
+            changeDimension(acceptor, 2, 2008.5F, 65.62F, 2008.5F);
+            awaitPacket(acceptor, PlayerActionPacket.class, "the acknowledgment for that change");
+            deliverAirColumn(acceptor, client, 125, 125);
+            expectNoPacket(acceptor, ServerboundLoadingScreenPacket.class,
+                    "a world passed through does not end the loading screen");
+
+            // The world the backend itself declared, which is arriving.
+            changeDimension(acceptor, 0, 8.5F, 65.62F, 8.5F);
+            awaitPacket(acceptor, PlayerActionPacket.class, "the acknowledgment for that change");
+            deliverAirColumn(acceptor, client, 0, 0);
+            ServerboundLoadingScreenPacket ended = awaitPacket(
+                    acceptor, ServerboundLoadingScreenPacket.class, "the loading screen ending");
+            equal(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN, ended.getType(),
+                    "which is what a backend waits on before it will simulate the player");
+        }
+    }
+
+    private static void changeDimension(
+            RecordingAcceptor acceptor,
+            int dimension,
+            float x,
+            float y,
+            float z
+    ) {
+        ChangeDimensionPacket change = new ChangeDimensionPacket();
+        change.setDimension(dimension);
+        change.setPosition(Vector3f.from(x, y, z));
+        change.setRespawn(true);
+        acceptor.transport.get().sendToFrontend(change);
+    }
+
+    /**
+     * Delivers one column of nothing but air, the way a backend does: the column packet carries no
+     * blocks and asks to be asked, and every section it is asked for is answered "all air".
+     */
+    private static void deliverAirColumn(
+            RecordingAcceptor acceptor,
+            Client client,
+            int chunkX,
+            int chunkZ
+    ) throws Exception {
+        LevelChunkPacket column = new LevelChunkPacket();
+        column.setChunkX(chunkX);
+        column.setChunkZ(chunkZ);
+        column.setRequestSubChunks(true);
+        column.setData(Unpooled.buffer(0));
+        acceptor.transport.get().sendToFrontend(column);
+
+        SubChunkRequestPacket request = awaitPacket(
+                acceptor, SubChunkRequestPacket.class, "the column's own sub-chunk request");
+        SubChunkPacket reply = new SubChunkPacket();
+        reply.setCenterPosition(request.getSubChunkPosition());
+        reply.setDimension(request.getDimension());
+        reply.setCacheEnabled(false);
+        for (Vector3i offset : request.getPositionOffsets()) {
+            SubChunkData section = new SubChunkData();
+            section.setPosition(offset);
+            section.setResult(SubChunkRequestResult.SUCCESS_ALL_AIR);
+            reply.getSubChunks().add(section);
+        }
+        acceptor.transport.get().sendToFrontend(reply);
+        // The column reaching the client is what says it was assembled rather than dropped.
+        client.read(FRAME_BYTES);
+    }
+
+    /** Fails if a packet of this kind arrives at all within a bounded wait. */
+    private static void expectNoPacket(
+            RecordingAcceptor acceptor,
+            Class<? extends BedrockPacket> type,
+            String detail
+    ) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750);
+        while (System.nanoTime() < deadline) {
+            BedrockPacket packet = acceptor.connection.sent.poll(150, TimeUnit.MILLISECONDS);
+            if (type.isInstance(packet)) {
+                throw new AssertionError(detail);
+            }
         }
     }
 

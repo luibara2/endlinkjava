@@ -357,6 +357,19 @@ final class JavaPlaySession {
     private volatile boolean terrainReady;
     /** Whether the player has been told what they are known as, which is worth saying once. */
     private volatile boolean announced;
+    /**
+     * Whether the world being loaded is the one the backend itself declared, rather than a world
+     * the player is only passing through.
+     *
+     * <p>A handover inside one dimension is sent as two changes - one to a dimension picked for
+     * being the wrong one, then one to the real target - and only arriving in the second of those
+     * is arriving. Ending the loading screen on the first is not merely early: the host reads that
+     * as the acknowledgment for the whole handover and finishes it before the real world has been
+     * named. Measured, once this was sent on every arrival: {@code Completed backend switch reset
+     * for tntrun} thirty milliseconds <em>before</em> {@code moved the Java client into
+     * minecraft:overworld}.
+     */
+    private volatile boolean arrivingInBackendWorld;
     private volatile long bedrockRuntimeEntityId;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
@@ -1030,6 +1043,13 @@ final class JavaPlaySession {
         }
         terrainReady = true;
         channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
+        if (arrivingInBackendWorld) {
+            // The backend is told the same thing at the same moment: the loading screen it was told
+            // about is over. A backend switch reaches its new backend as an ordinary join, and a
+            // join it never sees the end of is a player it holds at the spawn it chose.
+            arrivingInBackendWorld = false;
+            handshake.reportTerrainLoaded();
+        }
         if (!announced) {
             // Said on arrival, not on every world the player is sent to afterwards.
             announced = true;
@@ -1818,6 +1838,7 @@ final class JavaPlaySession {
     private void onBackendDimensionChange(ChangeDimensionPacket change) {
         BedrockDimension target = BedrockDimension.of(change.getDimension());
         Vector3f position = change.getPosition();
+        arrivingInBackendWorld = change.getDimension() == handshake.dimension();
         try {
             enterWorld(target, position);
         } catch (IOException | RuntimeException exception) {
