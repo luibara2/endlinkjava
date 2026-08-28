@@ -293,6 +293,20 @@ public final class Java776Packets {
     }
 
     /**
+     * The player asking for something the client has no packet of its own for.
+     *
+     * <p>Only one of its three actions matters here: {@code PERFORM_RESPAWN}, which is the button on
+     * the death screen. Nothing brings a dead Java player back without it, and nothing brings a dead
+     * Bedrock player back without the request it becomes.
+     */
+    public record ClientCommand(int action) implements Serverbound {
+        /** Pressing respawn on the death screen. */
+        public static final int PERFORM_RESPAWN = 0;
+        /** Opening the statistics screen, which nothing here answers. */
+        public static final int REQUEST_STATS = 1;
+    }
+
+    /**
      * The player pressing a button on a dialog.
      *
      * <p>{@code id} is whatever the dialog's button named, so it is the answer itself rather than a

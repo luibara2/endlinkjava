@@ -11,7 +11,15 @@ import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
+import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
+import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
+import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerSlotType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
@@ -540,6 +548,32 @@ final class JavaPlaySession {
      * never showed it because nobody walks five chunks from its spawn.
      */
     private long centreChunk = Long.MIN_VALUE;
+    /**
+     * The player's condition as the backend last stated it.
+     *
+     * <p>Bedrock keeps all three as named attributes rather than in a packet of their own, so this
+     * is where they are gathered before Java's single {@code set_health} can be built from them.
+     */
+    private float health = FULL_HEALTH;
+    private int food = FULL_FOOD;
+    private float saturation = FULL_FOOD;
+    /** Whether the player is dead, which is the difference between a respawn and a world change. */
+    private boolean dead;
+    /** When the health reached zero, while the message that names the death is still awaited. */
+    private long diedAt;
+    /** No interaction is waiting to be acknowledged. A real sequence is not negative. */
+    private static final int NO_SEQUENCE = -1;
+    /**
+     * How long an acknowledgement waits for the block it is about to change.
+     *
+     * <p>Long enough for a backend a tick or two away, short enough that an interaction which
+     * changes nothing does not hold the client's next prediction.
+     */
+    private static final long BLOCK_ACK_DEADLINE_MILLIS = 300L;
+    /** The interaction whose acknowledgement is waiting on a block, guarded by positionLock. */
+    private int heldAckSequence = NO_SEQUENCE;
+    private long heldAckBlock;
+    private long heldAckAt;
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
     private int pendingTeleportId = SPAWN_TELEPORT_ID;
     private int lastTeleportId = SPAWN_TELEPORT_ID;
@@ -1161,6 +1195,8 @@ final class JavaPlaySession {
         while (true) {
             maintainKeepAlive();
             settlePredictedInventory();
+            settleDeath();
+            settleHeldAck();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
         }
@@ -1247,6 +1283,8 @@ final class JavaPlaySession {
             onJavaPlayerAction(action);
         } else if (packet instanceof ContainerClick click) {
             onJavaContainerClick(click);
+        } else if (packet instanceof Java776Packets.ClientCommand command) {
+            onJavaClientCommand(command);
         } else if (packet instanceof ContainerClose close) {
             onJavaContainerClose(close);
         } else if (packet instanceof CustomClickAction click) {
@@ -1424,6 +1462,11 @@ final class JavaPlaySession {
 
     /** Consumes one canonical Bedrock packet handed over by Endlink. */
     void onBedrockPacket(BedrockPacket packet) {
+        if (packet instanceof RespawnPacket respawn) {
+            // Read before the handshake, which answers this one and swallows it. Both are wanted:
+            // the backend needs its acknowledgment and a dead player needs their world back.
+            onBackendRespawn(respawn);
+        }
         if (handshake.handle(packet)) {
             return;
         }
@@ -1470,6 +1513,22 @@ final class JavaPlaySession {
         }
         if (packet instanceof SetEntityMotionPacket motion) {
             onBackendVelocity(motion);
+            return;
+        }
+        if (packet instanceof UpdateBlockPacket blockUpdate) {
+            onBackendBlockUpdate(blockUpdate);
+            return;
+        }
+        if (packet instanceof UpdateSubChunkBlocksPacket blocks) {
+            onBackendSubChunkBlocks(blocks);
+            return;
+        }
+        if (packet instanceof UpdateAttributesPacket attributes) {
+            onBackendAttributes(attributes);
+            return;
+        }
+        if (packet instanceof DeathInfoPacket death) {
+            onBackendDeathInfo(death);
             return;
         }
         if (packet instanceof ContainerOpenPacket open) {
@@ -3007,7 +3066,10 @@ final class JavaPlaySession {
 
     /** Using the held item on a block: a right click on a door, a button, a chest. */
     private void onJavaUseItemOn(UseItemOn use) {
-        acknowledge(use.sequence());
+        // Held rather than sent: a placed block is a prediction too, and releasing it before the
+        // backend has said what the block became puts the old one back for a frame.
+        acknowledgeAfterTheBlockChanges(
+                use.sequence(), use.blockX(), use.blockY(), use.blockZ());
         if (!frontend.isOpen() || use.hand() != Java776Packets.MAIN_HAND) {
             return;
         }
@@ -3034,7 +3096,13 @@ final class JavaPlaySession {
      * transaction of its own, and dropping is a legacy transaction with two actions in it.
      */
     private void onJavaPlayerAction(Java776Packets.PlayerAction action) {
-        acknowledge(action.sequence());
+        if (action.action() == Java776Packets.PlayerActionType.START_DESTROY_BLOCK
+                || action.action() == Java776Packets.PlayerActionType.STOP_DESTROY_BLOCK) {
+            acknowledgeAfterTheBlockChanges(
+                    action.sequence(), action.blockX(), action.blockY(), action.blockZ());
+        } else {
+            acknowledge(action.sequence());
+        }
         if (!frontend.isOpen()) {
             return;
         }
@@ -3463,6 +3531,315 @@ final class JavaPlaySession {
     }
 
     /**
+     * One block the backend changed, which is what makes a broken block stay broken.
+     *
+     * <p>A Java client predicts its own block breaking: it puts air there itself and holds that
+     * prediction until the server answers the sequence it sent with it. **The answer is not the
+     * end of it.** {@code BlockStatePredictionHandler.endPredictionsUpTo} then <em>reverts</em>
+     * every predicted position to whatever state the server has actually sent for it - so a
+     * sequence acknowledged with no block update behind it puts the block straight back, which is a
+     * block that breaks on the server, drops its item, and reappears in front of the player who
+     * broke it.
+     *
+     * <p>Bedrock keeps liquids in a second layer, and a change to that layer alone cannot be drawn
+     * without the first: Java has one state per position and its water lives inside it. Layer one is
+     * therefore named once and dropped, which costs the water that is left behind when a
+     * waterlogged block is broken and nothing else.
+     */
+    private void onBackendBlockUpdate(UpdateBlockPacket packet) {
+        if (packet.getDataLayer() != BLOCK_LAYER) {
+            logUnhandled("a backend block update on layer " + packet.getDataLayer());
+            return;
+        }
+        Vector3i at = packet.getBlockPosition();
+        BlockDefinition definition = packet.getDefinition();
+        if (at == null || definition == null) {
+            return;
+        }
+        writeBlockUpdate(at.getX(), at.getY(), at.getZ(), definition.getRuntimeId());
+    }
+
+    /** A run of blocks in one section, which is how a backend sends an explosion or a piston. */
+    private void onBackendSubChunkBlocks(UpdateSubChunkBlocksPacket packet) {
+        for (BlockChangeEntry entry : packet.getStandardBlocks()) {
+            Vector3i at = entry.getPosition();
+            if (at == null || entry.getDefinition() == null) {
+                continue;
+            }
+            writeBlockUpdate(at.getX(), at.getY(), at.getZ(), entry.getDefinition().getRuntimeId());
+        }
+        if (!packet.getExtraBlocks().isEmpty()) {
+            logUnhandled("a backend block update on layer " + LIQUID_LAYER);
+        }
+    }
+
+    /**
+     * Tells the Java client one block changed, translating the backend's own id for it.
+     *
+     * <p>An id with no Java counterpart is <em>not</em> sent as air. A block that cannot be drawn is
+     * already drawn as air by the chunk that carried it, and sending air again would additionally
+     * undo the client's own prediction with a lie - the hub's addon blocks would start deleting
+     * themselves wherever a neighbour changed.
+     */
+    private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
+        int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        if (state == BedrockBlockMapping.UNMAPPED) {
+            logOnce("unmapped block update",
+                    "has no Java block for a changed block, backend id " + runtimeId);
+            return;
+        }
+        try {
+            channel.write(encoder.blockUpdate(x, y, z, state));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a block update: " + exception);
+        }
+        // Now that the client knows what is really there, the prediction it is holding can go.
+        releaseHeldAck(x, y, z);
+    }
+
+    /**
+     * The player's own attributes, which is where Bedrock keeps the hearts.
+     *
+     * <p>There is no {@code SetHealthPacket} on this wire - the whole of a player's condition
+     * arrives as named entries of {@code UpdateAttributesPacket}, and a translation that reads none
+     * of them shows twenty full hearts to a player being eaten by a spider.
+     *
+     * <p>Only the three Java draws are read. Health decides the hearts and, at zero, the death;
+     * hunger and saturation are the bar beside it, and both are sent in the same packet as the
+     * health because Java carries all three in one.
+     */
+    private void onBackendAttributes(UpdateAttributesPacket packet) {
+        if (packet.getRuntimeEntityId() != bedrockRuntimeEntityId) {
+            // Another entity's health, which is what a mob's own bar is drawn from. Not translated.
+            return;
+        }
+        boolean changed = false;
+        boolean died = false;
+        synchronized (bedrockLock) {
+            for (AttributeData attribute : packet.getAttributes()) {
+                String name = attribute.getName();
+                if (name == null) {
+                    continue;
+                }
+                switch (name) {
+                    case HEALTH_ATTRIBUTE -> {
+                        float was = health;
+                        health = attribute.getValue();
+                        changed |= was != health;
+                        died = health <= 0 && was > 0;
+                    }
+                    case HUNGER_ATTRIBUTE -> {
+                        int was = food;
+                        food = clampFood(attribute.getValue());
+                        changed |= was != food;
+                    }
+                    case SATURATION_ATTRIBUTE -> {
+                        float was = saturation;
+                        saturation = Math.max(0F, attribute.getValue());
+                        changed |= was != saturation;
+                    }
+                    default -> {
+                    }
+                }
+            }
+            if (died) {
+                // The message is in a packet of its own that arrives a moment later. Waiting for it
+                // is what puts "was slain by Spider" on the screen instead of a bare "You died";
+                // the deadline below is what stops a backend that never sends one from leaving a
+                // dead player standing.
+                diedAt = System.nanoTime();
+            }
+        }
+        if (changed) {
+            writeHealth();
+        }
+    }
+
+    /** Bedrock's name for the hearts. */
+    private static final String HEALTH_ATTRIBUTE = "minecraft:health";
+    /** Bedrock's name for the hunger bar. */
+    private static final String HUNGER_ATTRIBUTE = "minecraft:player.hunger";
+    /** Bedrock's name for the saturation behind it. */
+    private static final String SATURATION_ATTRIBUTE = "minecraft:player.saturation";
+    /** How long a death waits for the message that names it before going out without one. */
+    private static final long DEATH_MESSAGE_DEADLINE_MILLIS = 500L;
+
+    private static int clampFood(float value) {
+        return Math.max(0, Math.min(20, Math.round(value)));
+    }
+
+    /** Sends the hearts and the hunger bar as they now stand. */
+    private void writeHealth() {
+        float currentHealth;
+        int currentFood;
+        float currentSaturation;
+        synchronized (bedrockLock) {
+            currentHealth = health;
+            currentFood = food;
+            currentSaturation = saturation;
+        }
+        try {
+            channel.write(encoder.setHealth(currentHealth, currentFood, currentSaturation));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player's health: " + exception);
+        }
+    }
+
+    /**
+     * The backend saying what killed the player, which is the message on the death screen.
+     *
+     * <p>It arrives after the health that caused it, so this is also the moment the screen is
+     * opened: a screen opened on the health alone would carry no message, and the message cannot be
+     * added to a screen already on the player's monitor.
+     */
+    private void onBackendDeathInfo(DeathInfoPacket packet) {
+        List<String> lines = packet.getMessageList() == null ? List.of() : packet.getMessageList();
+        String cause = packet.getCauseAttackName();
+        // Printed once because the shape of this packet is read rather than captured: BDS is
+        // understood to put the translation key in the cause and its substitutions in the list,
+        // and one line of a real death says whether that is so.
+        logOnce("death info", "was told a death: cause=" + cause + " parameters=" + lines);
+        openDeathScreen(deathMessage(cause, lines));
+    }
+
+    /**
+     * The death message as a Java component.
+     *
+     * <p>Both editions name a death the same way - {@code death.attack.mob} and the rest are keys
+     * Mojang writes once and ships to both - so the honest translation is the key itself with its
+     * substitutions, rather than a sentence assembled here in one language.
+     */
+    private Java776Text deathMessage(String cause, List<String> parameters) {
+        if (cause == null || cause.isBlank()) {
+            return parameters.isEmpty() ? null : Java776Text.literal(String.join(" ", parameters));
+        }
+        List<Java776Text> arguments = new ArrayList<>(parameters.size());
+        for (String parameter : parameters) {
+            arguments.add(Java776Text.literal(parameter));
+        }
+        return Java776Text.translatable(cause, arguments);
+    }
+
+    /**
+     * Puts the death screen in front of the player and stops pretending they are alive.
+     *
+     * <p>Both halves are needed and neither is enough: zero health draws an empty heart bar on a
+     * player who goes on walking, and the combat packet alone draws a screen over a full one.
+     */
+    private void openDeathScreen(Java776Text message) {
+        synchronized (bedrockLock) {
+            if (dead) {
+                return;
+            }
+            dead = true;
+            diedAt = 0;
+            health = 0;
+        }
+        writeHealth();
+        Java776Text drawn = message == null
+                ? Java776Text.translatable("death.attack.generic",
+                        List.of(Java776Text.literal(prefixedName())))
+                : message;
+        try {
+            channel.write(encoder.playerCombatKill(JAVA_ENTITY_ID, drawn));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the death screen: " + exception);
+        }
+    }
+
+    /**
+     * Opens the death screen for a backend that never says what killed the player.
+     *
+     * <p>Called on the same pass as the other deadlines. A death with no message is a worse screen
+     * than one with; a death with no screen at all is a player who cannot move and does not know
+     * why, which is what this is here to make impossible.
+     */
+    private void settleDeath() {
+        synchronized (bedrockLock) {
+            if (dead || diedAt == 0
+                    || TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - diedAt)
+                            < DEATH_MESSAGE_DEADLINE_MILLIS) {
+                return;
+            }
+        }
+        openDeathScreen(null);
+    }
+
+    /**
+     * The player pressing respawn, which is the only thing that brings either edition back.
+     *
+     * <p>A Bedrock backend answers a death with {@code RespawnPacket SERVER_SEARCHING} and then
+     * <b>waits</b>: it will not put the player anywhere until the client asks. Nothing here asked,
+     * so a Java player who died stayed dead - alive on their own screen, frozen, with the backend
+     * holding them at the moment they were killed. This is the request that ends that.
+     */
+    private void onJavaClientCommand(Java776Packets.ClientCommand command) {
+        if (command.action() != Java776Packets.ClientCommand.PERFORM_RESPAWN) {
+            return;
+        }
+        synchronized (bedrockLock) {
+            if (!dead) {
+                return;
+            }
+        }
+        if (!frontend.isOpen()) {
+            return;
+        }
+        PlayerActionPacket respawn = new PlayerActionPacket();
+        respawn.setAction(PlayerActionType.RESPAWN);
+        respawn.setRuntimeEntityId(bedrockRuntimeEntityId);
+        respawn.setBlockPosition(Vector3i.ZERO);
+        respawn.setResultPosition(Vector3i.ZERO);
+        respawn.setFace(0);
+        frontend.sendToProxy(respawn);
+        safeLog("EndlinkJava asked the backend to respawn the player");
+    }
+
+    /**
+     * The backend putting a dead player back into the world.
+     *
+     * <p>Only a death is answered here. The same packet arrives at every join and at every backend
+     * switch, where the handshake's own answer is the whole of what is wanted and a Java respawn
+     * would tear down a world the client is still building.
+     */
+    private void onBackendRespawn(RespawnPacket packet) {
+        if (packet.getState() != RespawnPacket.State.SERVER_READY) {
+            return;
+        }
+        BedrockDimension target;
+        synchronized (bedrockLock) {
+            if (!dead) {
+                return;
+            }
+            dead = false;
+            health = FULL_HEALTH;
+            food = FULL_FOOD;
+            saturation = FULL_FOOD;
+            target = dimension;
+        }
+        if (target == null) {
+            return;
+        }
+        try {
+            // The same path a backend switch takes: the client tears its level down and builds the
+            // one it is respawning into, which is right whether that is a bed a step away or a world
+            // spawn a thousand blocks off.
+            enterWorld(target, packet.getPosition());
+            writeHealth();
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not respawn the Java client: " + exception);
+        }
+    }
+
+    /** Full hearts and a full hunger bar, which is what a player comes back with. */
+    private static final float FULL_HEALTH = 20F;
+    private static final int FULL_FOOD = 20;
+    /** Bedrock's first block layer, the one Java keeps a whole block state in. */
+    private static final int BLOCK_LAYER = 0;
+    /** Bedrock's second layer, which holds the water a Java block state carries inside itself. */
+    private static final int LIQUID_LAYER = 1;
+
+    /**
      * A sound the backend played somewhere in the world.
      *
      * <p>Bedrock sends most sounds as a number out of an enum of six hundred and Java names every one
@@ -3761,6 +4138,75 @@ final class JavaPlaySession {
      * its very first click, which looks exactly like the click having been ignored - so every
      * sequence is answered, whatever became of the action itself.
      */
+    /**
+     * Holds one acknowledgement until the backend has said what the block became.
+     *
+     * <p>The order is the whole point. A Java client predicts a block it breaks or places and holds
+     * that prediction until the sequence is answered - and the answer does not confirm the
+     * prediction, it <em>replaces</em> it with whatever state the server has actually sent for that
+     * position. Acknowledging first and sending the block update a tick later therefore puts the old
+     * block back for that tick, which is a broken block flashing back into existence in front of the
+     * player who broke it.
+     *
+     * <p>A Java server has no such problem because it applies the change and answers in the same
+     * tick. This backend answers a tick later, so the answer waits for it - and waits at most
+     * {@link #BLOCK_ACK_DEADLINE_MILLIS}, because plenty of interactions change no block at all and
+     * a client that is never answered stops predicting anything.
+     */
+    private void acknowledgeAfterTheBlockChanges(int sequence, int x, int y, int z) {
+        int previous;
+        synchronized (positionLock) {
+            previous = heldAckSequence;
+            heldAckSequence = sequence;
+            heldAckBlock = blockKey(x, y, z);
+            heldAckAt = System.nanoTime();
+        }
+        if (previous != NO_SEQUENCE) {
+            // One at a time: a later sequence releases every earlier one anyway, so the one being
+            // replaced is answered now rather than dropped.
+            acknowledge(previous);
+        }
+    }
+
+    /** Sends a held acknowledgement, if the position it was waiting on is the one that changed. */
+    private void releaseHeldAck(int x, int y, int z) {
+        int sequence;
+        synchronized (positionLock) {
+            if (heldAckSequence == NO_SEQUENCE || heldAckBlock != blockKey(x, y, z)) {
+                return;
+            }
+            sequence = heldAckSequence;
+            heldAckSequence = NO_SEQUENCE;
+        }
+        acknowledge(sequence);
+    }
+
+    /**
+     * Answers an interaction the backend never changed a block for.
+     *
+     * <p>Opening a chest, hitting a button that does nothing, breaking a block the server refuses:
+     * all of them are a held acknowledgement with nothing coming to release it, and a client whose
+     * prediction is never answered stops predicting the next one.
+     */
+    private void settleHeldAck() {
+        int sequence;
+        synchronized (positionLock) {
+            if (heldAckSequence == NO_SEQUENCE
+                    || TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - heldAckAt)
+                            < BLOCK_ACK_DEADLINE_MILLIS) {
+                return;
+            }
+            sequence = heldAckSequence;
+            heldAckSequence = NO_SEQUENCE;
+        }
+        acknowledge(sequence);
+    }
+
+    /** One block position as a single value, for comparing the one being waited on. */
+    private static long blockKey(int x, int y, int z) {
+        return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
+    }
+
     private void acknowledge(int sequence) {
         try {
             channel.write(encoder.blockChangedAck(sequence));

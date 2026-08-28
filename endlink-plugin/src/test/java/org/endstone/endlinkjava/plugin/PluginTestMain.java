@@ -16,7 +16,15 @@ import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
+import org.cloudburstmc.protocol.bedrock.data.AttributeData;
+import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
+import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
 import org.cloudburstmc.protocol.bedrock.data.clock.InitializeRegistryData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncStateData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncWorldClockStateData;
@@ -234,6 +242,10 @@ public final class PluginTestMain {
         test("an item Bedrock never flattened is drawn rather than dropped",
                 this::bedrockItemsWithAVariantInTheirDamage);
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
+        test("a block the backend changed reaches the client",
+                this::backendBlockUpdatesReachTheClient);
+        test("the hearts, the hunger and dying reach the client",
+                this::healthAndDeathReachTheClient);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -3612,6 +3624,194 @@ public final class PluginTestMain {
                 .count(count)
                 .damage(damage)
                 .build();
+    }
+    /**
+     * A block the backend changed reaches the client, or the client puts it back.
+     *
+     * <p>This is the whole of "I break a block, it drops its item, and then it reappears". A Java
+     * client predicts its own breaking and holds that prediction until the sequence is answered -
+     * and answering it is not the end: {@code endPredictionsUpTo} then reverts every predicted
+     * position to whatever the server has actually sent for it. An acknowledged sequence with no
+     * block update behind it therefore puts the block straight back.
+     */
+    private void backendBlockUpdatesReachTheClient() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // The player finishes breaking a block. The client has already put air there itself and
+            // is holding that prediction until this sequence is answered.
+            client.send(stopDestroyBlock(12, 70, -3, 7), FRAME_BYTES);
+
+            UpdateBlockPacket broken = new UpdateBlockPacket();
+            broken.setBlockPosition(Vector3i.from(12, 70, -3));
+            broken.setDataLayer(0);
+            broken.setDefinition(bedrockBlock(0));
+            acceptor.transport.get().sendToFrontend(broken);
+
+            JavaPacketReader update = new JavaPacketReader(readUntil(client, 0x08));
+            long packed = update.readLong();
+            equal(12, (int) (packed >> 38), "the block update names the x the backend named");
+            equal(70, (int) (packed << 52 >> 52), "and the y");
+            equal(-3, (int) (packed << 26 >> 38), "and the z");
+            equal(BedrockBlockMapping.load().javaState(0, false), update.readVarInt(),
+                    "and the Java state the pinned mapping gives the backend's own block id, which"
+                            + " is a translation rather than the id passed through");
+            update.requireFullyRead();
+
+            // And only now the acknowledgement. The order is the whole point: answering a sequence
+            // does not confirm the client's prediction, it replaces it with whatever state the
+            // server has sent for that position - so an answer sent before the block update puts
+            // the broken block back for as long as the backend takes to speak.
+            JavaPacketReader acked = new JavaPacketReader(readUntil(client, 0x04));
+            equal(7, acked.readVarInt(), "the sequence the client attached to its break");
+            acked.requireFullyRead();
+
+            // The second layer is the water a Java block state carries inside itself, and cannot be
+            // drawn without the first. It is dropped rather than sent as a block of its own.
+            UpdateBlockPacket liquid = new UpdateBlockPacket();
+            liquid.setBlockPosition(Vector3i.from(12, 71, -3));
+            liquid.setDataLayer(1);
+            liquid.setDefinition(bedrockBlock(0));
+            acceptor.transport.get().sendToFrontend(liquid);
+
+            UpdateSubChunkBlocksPacket several = new UpdateSubChunkBlocksPacket();
+            several.setPosition(Vector3i.ZERO);
+            several.getStandardBlocks().add(
+                    new BlockChangeEntry(Vector3i.from(1, 2, 3), bedrockBlock(0), 0, 0,
+                            BlockChangeEntry.MessageType.NONE));
+            acceptor.transport.get().sendToFrontend(several);
+
+            JavaPacketReader batched = new JavaPacketReader(readUntil(client, 0x08));
+            long batchedPosition = batched.readLong();
+            equal(1, (int) (batchedPosition >> 38),
+                    "a run of changed blocks arrives too, and the liquid layer between them was"
+                            + " dropped rather than drawn over the block it belongs to");
+            equal(2, (int) (batchedPosition << 52 >> 52), "at the y it named");
+            equal(3, (int) (batchedPosition << 26 >> 38), "and the z");
+        }
+    }
+
+    /**
+     * The hearts, the hunger, and dying - none of which Bedrock sends as anything Java recognises.
+     *
+     * <p>There is no {@code SetHealthPacket} on this wire: a player's condition is named entries of
+     * {@code UpdateAttributesPacket}. And a backend answers a death by waiting - it sends
+     * {@code RespawnPacket SERVER_SEARCHING} and holds the player there until the client asks to
+     * come back, which is why a Java player who died stayed frozen and alive on their own screen.
+     */
+    private void healthAndDeathReachTheClient() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            acceptor.transport.get().sendToFrontend(playerAttributes(42L,
+                    new AttributeData("minecraft:health", 0F, 20F, 7F),
+                    new AttributeData("minecraft:player.hunger", 0F, 20F, 13F),
+                    new AttributeData("minecraft:player.saturation", 0F, 20F, 2.5F)));
+
+            JavaPacketReader hurt = new JavaPacketReader(readUntil(client, 0x68));
+            equal(7F, hurt.readFloat(), "the hearts follow the backend's own health attribute");
+            equal(13, hurt.readVarInt(), "and the hunger bar its hunger");
+            equal(2.5F, hurt.readFloat(), "and the saturation behind it");
+            hurt.requireFullyRead();
+
+            // The killing blow. The message that names it arrives in its own packet afterwards, so
+            // the screen waits for it rather than opening with nothing to say.
+            acceptor.transport.get().sendToFrontend(playerAttributes(42L,
+                    new AttributeData("minecraft:health", 0F, 20F, 0F)));
+            DeathInfoPacket died = new DeathInfoPacket();
+            died.setCauseAttackName("death.attack.mob");
+            died.getMessageList().add("_Canonical_1");
+            died.getMessageList().add("Spider");
+            acceptor.transport.get().sendToFrontend(died);
+
+            JavaPacketReader empty = new JavaPacketReader(readUntil(client, 0x68));
+            equal(0F, empty.readFloat(), "the hearts empty");
+            JavaPacketReader killed = new JavaPacketReader(readUntil(client, 0x44));
+            equal(1, killed.readVarInt(),
+                    "and the death screen names the client's own player, which is the only id it"
+                            + " will draw a screen for");
+            byte[] component = killed.readRemaining();
+            check(new String(component, java.nio.charset.StandardCharsets.ISO_8859_1)
+                            .contains("death.attack.mob"),
+                    "carrying the key both editions name that death by, rather than a sentence"
+                            + " assembled here in one language");
+
+            // Pressing respawn. Nothing brings either edition back without it.
+            client.send(clientCommand(0), FRAME_BYTES);
+            PlayerActionPacket asked = awaitPacket(
+                    acceptor, PlayerActionPacket.class, "the respawn request reaches the backend");
+            equal(PlayerActionType.RESPAWN, asked.getAction(),
+                    "as the action a Bedrock backend is waiting for");
+
+            RespawnPacket ready = new RespawnPacket();
+            ready.setState(RespawnPacket.State.SERVER_READY);
+            ready.setPosition(Vector3f.from(8.5F, 70F, 8.5F));
+            ready.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(ready);
+
+            JavaPacketReader respawned = new JavaPacketReader(readUntil(client, 0x52));
+            check(respawned.readRemaining().length > 0, "the client is respawned into its world");
+            JavaPacketReader restored = new JavaPacketReader(readUntil(client, 0x68));
+            equal(20F, restored.readFloat(), "with its hearts back");
+            equal(20, restored.readVarInt(), "and its hunger");
+        }
+    }
+
+    /** One {@code UpdateAttributesPacket} for the player the tests spawn. */
+    private static UpdateAttributesPacket playerAttributes(
+            long runtimeEntityId, AttributeData... attributes) {
+        UpdateAttributesPacket packet = new UpdateAttributesPacket();
+        packet.setRuntimeEntityId(runtimeEntityId);
+        packet.getAttributes().addAll(List.of(attributes));
+        return packet;
+    }
+
+    /** One Bedrock block, addressed the way an unhashed backend addresses its palette. */
+    private static BlockDefinition bedrockBlock(int runtimeId) {
+        return () -> runtimeId;
+    }
+
+    /** Java's {@code player_action}: the action first, then the block, the face and the sequence. */
+    private static byte[] stopDestroyBlock(int x, int y, int z, int sequence) throws Exception {
+        long packed = ((long) x & 0x3FFFFFFL) << 38
+                | ((long) z & 0x3FFFFFFL) << 12
+                | ((long) y & 0xFFFL);
+        JavaPacketWriter packet = new JavaPacketWriter(32);
+        packet.writeVarInt(0x29)
+                .writeVarInt(Java776Packets.PlayerActionType.STOP_DESTROY_BLOCK.ordinal())
+                .writeLong(packed)
+                .writeByte(1)
+                .writeVarInt(sequence);
+        return packet.toByteArray();
+    }
+
+    /** Java's {@code client_command}: one action, and zero is the respawn button. */
+    private static byte[] clientCommand(int action) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(8);
+        packet.writeVarInt(0x0c).writeVarInt(action);
+        return packet.toByteArray();
     }
     /**
      * A Bedrock form, read the way the hub really writes one.

@@ -130,6 +130,8 @@ public final class Java776ServerboundDecoder {
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x12 -> decodeContainerClick(input);
             case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
+            case 0x0c -> new Java776Packets.ClientCommand(
+                    range(input.readVarInt(), 0, 2, "client command action"));
             case 0x0d -> new TickEnd();
             case 0x0e -> decodeSettings(input);
             case 0x10 -> new ConfigurationAcknowledged();

@@ -987,6 +987,49 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Set Health {@code 0x68}: the hearts, the hunger bar and the saturation behind it.
+     *
+     * <p>Bedrock does not send this. Health is an <em>attribute</em> there - one entry of
+     * {@code UpdateAttributesPacket}, beside hunger and saturation and thirty others - so a
+     * translation that reads no attributes shows a Java player twenty hearts however much damage
+     * they take, right up to the moment the server kills them.
+     *
+     * <p>Zero health is also what puts a Java client in the state where the death screen belongs,
+     * so this is half of dying; {@link #playerCombatKill} is the other half.
+     */
+    public byte[] setHealth(float health, int food, float saturation) throws JavaProtocolException {
+        if (!Float.isFinite(health) || !Float.isFinite(saturation)) {
+            throw new IllegalArgumentException("health and saturation must be finite");
+        }
+        if (food < 0 || food > 20) {
+            throw new IllegalArgumentException("food is 0..20");
+        }
+        return packet(0x68, output -> output
+                .writeFloat(Math.max(0F, health))
+                .writeVarInt(food)
+                .writeFloat(Math.max(0F, saturation)));
+    }
+
+    /**
+     * Player Combat Kill {@code 0x44}: what actually opens the death screen.
+     *
+     * <p>Health reaching zero is not enough on its own - a Java client draws an empty heart bar and
+     * goes on playing. This is the packet {@code ClientPacketListener.handlePlayerCombatKill} turns
+     * into the screen, and it draws it only when the id is the client's own player, which is why
+     * that id is not decoration.
+     *
+     * <p>Nothing happens after it until the client answers with {@code client_command
+     * PERFORM_RESPAWN}, which is exactly the shape the other edition wants too: a Bedrock backend
+     * sends {@code RespawnPacket SERVER_SEARCHING} and then waits, holding the player dead, until
+     * the client asks to come back.
+     */
+    public byte[] playerCombatKill(int playerId, Java776Text message) throws JavaProtocolException {
+        Objects.requireNonNull(message, "message");
+        byte[] component = message.toNbt();
+        return packet(0x44, output -> output.writeVarInt(playerId).writeBytes(component));
+    }
+
     /** Set Held Slot {@code 0x69}: which of the nine hotbar slots the player is holding. */
     public byte[] setHeldSlot(int slot) throws JavaProtocolException {
         if (slot < 0 || slot > 8) {
