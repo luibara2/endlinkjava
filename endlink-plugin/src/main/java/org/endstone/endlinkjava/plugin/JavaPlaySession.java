@@ -3835,6 +3835,13 @@ final class JavaPlaySession {
                 if (name == null) {
                     continue;
                 }
+                if (dead && HEALTH_ATTRIBUTE.equals(name)) {
+                    // Only while dead, where it is rare and worth reading: a backend hands the
+                    // hearts back on the tick it kills the player, and that one value is the whole
+                    // of what this side calls a death.
+                    safeLog("EndlinkJava health while dead: value=" + attribute.getValue()
+                            + " min=" + attribute.getMinimum() + " max=" + attribute.getMaximum());
+                }
                 switch (name) {
                     case HEALTH_ATTRIBUTE -> {
                         float was = health;
@@ -3888,7 +3895,11 @@ final class JavaPlaySession {
         int currentFood;
         float currentSaturation;
         synchronized (bedrockLock) {
-            currentHealth = health;
+            // A backend hands the hearts straight back on the tick it kills the player - its own
+            // client is on a death screen and never draws them - and a Java client draws them
+            // behind its screen, so a death drawn over ten full hearts is what that looks like
+            // here. While this side has the player dead, the player is dead.
+            currentHealth = dead ? 0F : health;
             currentFood = food;
             currentSaturation = saturation;
         }
@@ -4018,27 +4029,26 @@ final class JavaPlaySession {
      * their own screen, frozen, with the backend holding them at the moment they were killed. This
      * is the request that ends that, and pressing the button is the whole of what belongs here.
      *
-     * <p><strong>The three-way handshake that follows is not this method's</strong>, and sending its
-     * middle packet from here was what left a respawned player unable to move. Respawning is
-     * {@code SERVER_SEARCHING}, then {@code SERVER_READY} carrying the place the backend has chosen,
-     * then {@code CLIENT_READY} answering <em>that</em> place - and
-     * {@link BedrockClientHandshake} already answers it, for a death and a backend switch alike. A
-     * second one sent from here went out before the backend had searched at all and named the
-     * position the player <em>died</em> at, and the backend then never finished the respawn: it sent
-     * no attributes, no spawn status, and went on simulating the player falling where they were
-     * killed. A few seconds later its first correction dragged the client fifty-seven blocks back to
-     * the corpse and pinned it there, because a correction is obeyed and the backend was, by its own
-     * account, right.
+     * <p><strong>The handshake that follows is not this method's</strong>, and its shape is not the
+     * one the packet names suggest: the request is a {@code RespawnPacket CLIENT_READY} at the
+     * origin, and {@code PlayerAction RESPAWN} is the <em>last</em> word rather than the first. It
+     * was read off a real Bedrock client dying on this backend after two attempts at reasoning it
+     * out got it wrong in both directions. {@link BedrockClientHandshake#requestRespawn} carries it.
      *
-     * <p>Worth carrying forward: <strong>a handshake has one answer.</strong> The join proves the
-     * shape - one {@code CLIENT_READY}, after {@code SERVER_READY}, at the position it named - and a
-     * respawn is the same handshake, so anything that answers it twice is answering it wrongly once.
+     * <p>Worth carrying forward: <strong>this is a handshake between two things this side is
+     * pretending to be, and neither of them is a Java client.</strong> A Java client's respawn is one
+     * packet, so there is nothing in what it sends that says what order the other edition wants; the
+     * only thing that could say was a capture, and one death took it.
      */
     private void onJavaClientCommand(Java776Packets.ClientCommand command) {
         if (command.action() != Java776Packets.ClientCommand.PERFORM_RESPAWN) {
             return;
         }
         synchronized (bedrockLock) {
+            safeLog("EndlinkJava saw the respawn button: dead=" + dead + " health=" + health
+                    + " sinceDeath="
+                    + (diedAt == 0 ? "n/a" : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - diedAt)
+                            + "ms"));
             if (!dead) {
                 return;
             }
@@ -4046,14 +4056,7 @@ final class JavaPlaySession {
         if (!frontend.isOpen()) {
             return;
         }
-        PlayerActionPacket pressed = new PlayerActionPacket();
-        pressed.setAction(PlayerActionType.RESPAWN);
-        pressed.setRuntimeEntityId(bedrockRuntimeEntityId);
-        pressed.setBlockPosition(Vector3i.ZERO);
-        pressed.setResultPosition(Vector3i.ZERO);
-        pressed.setFace(0);
-        frontend.sendToProxy(pressed);
-        safeLog("EndlinkJava pressed respawn for the player; the backend chooses where");
+        handshake.requestRespawn();
     }
 
     /**
@@ -4064,6 +4067,8 @@ final class JavaPlaySession {
      * would tear down a world the client is still building.
      */
     private void onBackendRespawn(RespawnPacket packet) {
+        safeLog("EndlinkJava saw a backend respawn packet: state=" + packet.getState()
+                + " position=" + packet.getPosition() + " dead=" + dead);
         if (packet.getState() != RespawnPacket.State.SERVER_READY) {
             // SERVER_SEARCHING is the backend saying it has not chosen yet, and it means it: the one
             // seen on a real death carried (0, 32767, 0). Nothing here may be built on it, and its

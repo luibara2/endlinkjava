@@ -3778,6 +3778,15 @@ public final class PluginTestMain {
 
             JavaPacketReader empty = new JavaPacketReader(readUntil(client, 0x68));
             equal(0F, empty.readFloat(), "the hearts empty");
+
+            // And they stay empty. A backend hands the hearts straight back on the tick it kills the
+            // player - its own client is on a death screen and never draws them - and a Java client
+            // draws them behind its screen, so "You Died!" was written over ten full hearts.
+            acceptor.transport.get().sendToFrontend(playerAttributes(42L,
+                    new AttributeData("minecraft:health", 0F, 20F, 20F)));
+            JavaPacketReader stillDead = new JavaPacketReader(readUntil(client, 0x68));
+            equal(0F, stillDead.readFloat(),
+                    "a dead player is drawn dead, whatever the backend says their health is");
             JavaPacketReader killed = new JavaPacketReader(readUntil(client, 0x44));
             equal(1, killed.readVarInt(),
                     "and the death screen names the client's own player, which is the only id it"
@@ -3792,20 +3801,27 @@ public final class PluginTestMain {
             check(!drawn.contains("%entity"),
                     "with the other edition's marker gone, rather than shown to the player");
 
-            // Pressing respawn. Nothing brings either edition back without it, and pressing it is
-            // the whole of what belongs here: the handshake that follows has one answer, and it is
-            // an answer to SERVER_READY.
+            // Pressing respawn, in the order a real Bedrock client dying on a real backend was
+            // captured using - which is not the order the packet names suggest. The button is a
+            // RespawnPacket, and its position is the origin: it is a request rather than a report,
+            // and there is nothing yet to report.
             client.send(clientCommand(0), FRAME_BYTES);
             List<BedrockPacket> pressed = drain(acceptor, 400);
-            check(pressed.stream().anyMatch(sent -> sent instanceof PlayerActionPacket action
+            List<RespawnPacket> asked = pressed.stream()
+                    .filter(RespawnPacket.class::isInstance)
+                    .map(RespawnPacket.class::cast)
+                    .toList();
+            equal(1, asked.size(), "the button asks the backend once");
+            equal(RespawnPacket.State.CLIENT_READY, asked.get(0).getState(),
+                    "as CLIENT_READY, which is the request and not the acknowledgment it reads like");
+            equal(Vector3f.ZERO, asked.get(0).getPosition(),
+                    "at the origin, which is what a real client sends: naming the place they died"
+                            + " instead left the backend answering a question it had not been asked,"
+                            + " never finishing the respawn, and pinning the client to its corpse");
+            check(pressed.stream().noneMatch(sent -> sent instanceof PlayerActionPacket action
                             && action.getAction() == PlayerActionType.RESPAWN),
-                    "the respawn request reaches the backend as the button that was pressed");
-            check(pressed.stream().noneMatch(sent -> sent instanceof RespawnPacket),
-                    "and nothing answers the handshake before the backend has asked. A second"
-                            + " CLIENT_READY sent from here went out before the backend had searched"
-                            + " at all and named the place the player died; the backend then never"
-                            + " finished the respawn, and its first correction dragged the client"
-                            + " fifty-seven blocks back to the corpse and pinned it there");
+                    "and the action comes last rather than first - sending it alone left the backend"
+                            + " saying nothing at all");
 
             RespawnPacket ready = new RespawnPacket();
             ready.setState(RespawnPacket.State.SERVER_READY);
@@ -3823,15 +3839,18 @@ public final class PluginTestMain {
             // acknowledgment and the world request are both answers to the same packet, and reading
             // for one of them throws the other away.
             List<BedrockPacket> after = drain(acceptor, 800);
-            List<RespawnPacket> answers = after.stream()
-                    .filter(RespawnPacket.class::isInstance)
-                    .map(RespawnPacket.class::cast)
+            List<PlayerActionPacket> took = after.stream()
+                    .filter(PlayerActionPacket.class::isInstance)
+                    .map(PlayerActionPacket.class::cast)
+                    .filter(action -> action.getAction() == PlayerActionType.RESPAWN)
                     .toList();
-            equal(1, answers.size(), "a handshake has one answer, and this is it");
-            equal(RespawnPacket.State.CLIENT_READY, answers.get(0).getState(),
-                    "the third leg of it, which comes only now");
-            equal(Vector3f.from(8.5F, 70F, 8.5F), answers.get(0).getPosition(),
-                    "carrying the place the backend chose rather than the place they died");
+            equal(1, took.size(), "and the backend's answer is taken once");
+            equal(-1, took.get(0).getFace(),
+                    "with the face a real client sends, because there is no face and zero is one");
+            check(after.stream().noneMatch(sent -> sent instanceof RespawnPacket),
+                    "and nothing answers SERVER_READY with a second CLIENT_READY: that is what"
+                            + " arriving somewhere is answered with, and coming back from a death is"
+                            + " not arriving somewhere");
 
             // And the world is asked for again. A Java respawn makes the client throw its whole
             // level away, and the backend will not send it again - it believes this client already

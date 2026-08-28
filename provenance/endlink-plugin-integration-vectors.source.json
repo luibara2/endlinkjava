@@ -75,13 +75,13 @@
       "Pin both halves of the loading screen a backend switch opens: a dimension change into a world the backend never declared is passed through and ends nothing, and a change into the backend's own dimension ends it once that world's first column has been assembled and sent.",
       "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer.",
       "Hear a mob: prove a hurt mob is sent its own voice at its own position and through its own volume slider, that a death is too, that the player themself is sent none because their own client makes it from the damage event, and that picking a stack up is announced as the one packet a Java client answers with both the animation and the pop - including that a pickup by or of something this side never drew is dropped rather than aimed at whatever holds that id.",
-      "Press respawn and prove the handshake is answered once and only after the backend has asked: the button sends the action alone, nothing answers SERVER_SEARCHING, and the single CLIENT_READY that follows SERVER_READY carries the place the backend chose rather than the place the player died."
+      "Press respawn in the order a real Bedrock client dying on a real backend was captured using: the button asks with one RespawnPacket CLIENT_READY at the origin rather than at the place they died, PlayerAction RESPAWN answers SERVER_READY rather than preceding it and carries the face a real client sends, nothing answers SERVER_READY with a second CLIENT_READY, and a dead player is drawn dead however much health the backend hands back on the tick it killed them."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "77c0f694da4357833d1ca26e810c4d551ee428e6305bf57bdfee935ec27bdfdf",
-    "size_bytes": 292375
+    "sha256": "84fd220fdfd612ae6702a313f3e771b11d4aacc1639e467ffb6b4305e611b92c",
+    "size_bytes": 293717
   },
   "review": {
     "status": "approved",

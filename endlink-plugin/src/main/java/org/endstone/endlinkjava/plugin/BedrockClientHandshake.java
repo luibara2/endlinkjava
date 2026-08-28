@@ -18,6 +18,7 @@ import org.cloudburstmc.protocol.bedrock.packet.ServerboundLoadingScreenPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerBlockActionData;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
@@ -251,7 +252,27 @@ final class BedrockClientHandshake {
             // and waits for the client to say the same before it will let the player act. A client
             // that never answers is a player the backend holds where it put them - which is what a
             // player frozen at spawn while their own client walks away looks like from this side.
+            //
+            // It has two shapes and they end differently, which a capture beside a real client on
+            // this backend settled. Arriving somewhere - a join, a backend switch - is answered with
+            // CLIENT_READY. Coming back from a death is not: the button has already sent
+            // CLIENT_READY to ask for it (see requestRespawn), and what answers SERVER_READY there
+            // is PlayerAction RESPAWN.
             if (respawn.getState() == RespawnPacket.State.SERVER_READY) {
+                if (respawnRequested) {
+                    respawnRequested = false;
+                    PlayerActionPacket done = new PlayerActionPacket();
+                    done.setAction(PlayerActionType.RESPAWN);
+                    done.setRuntimeEntityId(runtimeEntityId);
+                    done.setBlockPosition(Vector3i.ZERO);
+                    done.setResultPosition(Vector3i.ZERO);
+                    // Minus one, which is what a real client sends: there is no face, and zero is a
+                    // face.
+                    done.setFace(-1);
+                    toBackend.test(done);
+                    log("Took the backend's respawn at " + respawn.getPosition());
+                    return true;
+                }
                 RespawnPacket ready = new RespawnPacket();
                 ready.setState(RespawnPacket.State.CLIENT_READY);
                 ready.setPosition(respawn.getPosition() == null ? Vector3f.ZERO : respawn.getPosition());
@@ -384,6 +405,38 @@ final class BedrockClientHandshake {
         int slot = Math.floorMod(atTick, REPORTED_HISTORY);
         return reportedTicks[slot] == atTick ? reported[slot] : null;
     }
+
+    /**
+     * Asks the backend to bring a dead player back, which is what the respawn button does.
+     *
+     * <p>Read off a real Bedrock client dying on this backend, because the order is not the one it
+     * looks like from the packet names. The backend announces the death with {@code SERVER_SEARCHING}
+     * carrying the position they died at and then waits. The button sends <b>{@code CLIENT_READY},
+     * and its position is (0, 0, 0)</b> - it is a request, not a report, and there is nothing yet to
+     * report. Only then does the backend search for real, saying so with a second
+     * {@code SERVER_SEARCHING} at the sentinel (0, 32767, 0), and answer {@code SERVER_READY} with
+     * the place it has chosen. The client's last word is {@code PlayerAction RESPAWN}, sent after
+     * that answer rather than before it.
+     *
+     * <p>Sending those two the other way round is what left a respawned player unable to move: the
+     * backend answered a request it had not been asked for, never finished the respawn, and went on
+     * simulating the player lying where they were killed - so its corrections pinned the client to
+     * its own corpse. Sending only the action, which is what a Java client's button most resembles,
+     * left the backend saying nothing at all.
+     */
+    void requestRespawn() {
+        respawnRequested = true;
+        RespawnPacket asking = new RespawnPacket();
+        asking.setState(RespawnPacket.State.CLIENT_READY);
+        // Not where they died and not where they will be: a real client sends the origin here.
+        asking.setPosition(Vector3f.ZERO);
+        asking.setRuntimeEntityId(runtimeEntityId);
+        toBackend.test(asking);
+        log("Asked the backend to bring the player back");
+    }
+
+    /** Whether a death is waiting on the backend, which decides how SERVER_READY is answered. */
+    private boolean respawnRequested;
 
     /**
      * Tells the input relay the player is no longer where it last saw them.
