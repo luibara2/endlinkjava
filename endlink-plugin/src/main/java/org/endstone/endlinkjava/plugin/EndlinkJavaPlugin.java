@@ -34,6 +34,9 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
             throw new IllegalStateException("EndlinkJava is already enabled");
         }
         context = java.util.Objects.requireNonNull(pluginContext, "pluginContext");
+        // First thing this addon says, and before anything that can fail. An enable that dies on a
+        // bad config or a rejected protocol module still names the build it died in.
+        context.info(EndlinkJavaVersion.describe() + " loading.");
 
         boolean enabled = false;
         try {
