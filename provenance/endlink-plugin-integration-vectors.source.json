@@ -74,13 +74,14 @@
       "Relay a backend switch: a Bedrock dimension change becomes a Java respawn into the world it names, a recentred chunk cache, a teleport onto the feet position it carries, and the removal of the objective the server being left had put on the screen - with the acknowledgment Endlink advances the handover on going back the other way.",
       "Pin both halves of the loading screen a backend switch opens: a dimension change into a world the backend never declared is passed through and ends nothing, and a change into the backend's own dimension ends it once that world's first column has been assembled and sent.",
       "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer.",
-      "Hear a mob: prove a hurt mob is sent its own voice at its own position and through its own volume slider, that a death is too, that the player themself is sent none because their own client makes it from the damage event, and that picking a stack up is announced as the one packet a Java client answers with both the animation and the pop - including that a pickup by or of something this side never drew is dropped rather than aimed at whatever holds that id."
+      "Hear a mob: prove a hurt mob is sent its own voice at its own position and through its own volume slider, that a death is too, that the player themself is sent none because their own client makes it from the damage event, and that picking a stack up is announced as the one packet a Java client answers with both the animation and the pop - including that a pickup by or of something this side never drew is dropped rather than aimed at whatever holds that id.",
+      "Press respawn and prove the handshake is answered once and only after the backend has asked: the button sends the action alone, nothing answers SERVER_SEARCHING, and the single CLIENT_READY that follows SERVER_READY carries the place the backend chose rather than the place the player died."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "27fa38b3689b2aa922ac4a09d01a4db7ee481ce875fc9cdb377403ec3b8bd623",
-    "size_bytes": 290039
+    "sha256": "77c0f694da4357833d1ca26e810c4d551ee428e6305bf57bdfee935ec27bdfdf",
+    "size_bytes": 292375
   },
   "review": {
     "status": "approved",

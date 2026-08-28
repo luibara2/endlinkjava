@@ -3762,7 +3762,9 @@ public final class PluginTestMain {
                     new AttributeData("minecraft:health", 0F, 20F, 0F)));
             RespawnPacket searching = new RespawnPacket();
             searching.setState(RespawnPacket.State.SERVER_SEARCHING);
-            searching.setPosition(Vector3f.from(8.5F, 70F, 8.5F));
+            // Where they died, which is not where they will come back. A real backend's first one
+            // said (0, 32767, 0): it has not chosen yet and says so.
+            searching.setPosition(Vector3f.from(47.8F, 72.6F, -12.8F));
             searching.setRuntimeEntityId(42L);
             acceptor.transport.get().sendToFrontend(searching);
             DeathInfoPacket died = new DeathInfoPacket();
@@ -3790,18 +3792,20 @@ public final class PluginTestMain {
             check(!drawn.contains("%entity"),
                     "with the other edition's marker gone, rather than shown to the player");
 
-            // Pressing respawn. Nothing brings either edition back without it.
+            // Pressing respawn. Nothing brings either edition back without it, and pressing it is
+            // the whole of what belongs here: the handshake that follows has one answer, and it is
+            // an answer to SERVER_READY.
             client.send(clientCommand(0), FRAME_BYTES);
-            PlayerActionPacket asked = awaitPacket(
-                    acceptor, PlayerActionPacket.class, "the respawn request reaches the backend");
-            equal(PlayerActionType.RESPAWN, asked.getAction(), "as the button that was pressed");
-            RespawnPacket answered = awaitPacket(
-                    acceptor, RespawnPacket.class, "and the answer to the backend's own question");
-            equal(RespawnPacket.State.CLIENT_READY, answered.getState(),
-                    "a backend says SERVER_SEARCHING on death and then stops: it is waiting to be"
-                            + " told the client is ready, and says SERVER_READY only once it has"
-                            + " been. The action alone left the player dead on the server and alive"
-                            + " on their own screen");
+            List<BedrockPacket> pressed = drain(acceptor, 400);
+            check(pressed.stream().anyMatch(sent -> sent instanceof PlayerActionPacket action
+                            && action.getAction() == PlayerActionType.RESPAWN),
+                    "the respawn request reaches the backend as the button that was pressed");
+            check(pressed.stream().noneMatch(sent -> sent instanceof RespawnPacket),
+                    "and nothing answers the handshake before the backend has asked. A second"
+                            + " CLIENT_READY sent from here went out before the backend had searched"
+                            + " at all and named the place the player died; the backend then never"
+                            + " finished the respawn, and its first correction dragged the client"
+                            + " fifty-seven blocks back to the corpse and pinned it there");
 
             RespawnPacket ready = new RespawnPacket();
             ready.setState(RespawnPacket.State.SERVER_READY);
@@ -3815,12 +3819,29 @@ public final class PluginTestMain {
             equal(20F, restored.readFloat(), "with its hearts back");
             equal(20, restored.readVarInt(), "and its hunger");
 
+            // Everything the backend is told from here, rather than the first of each kind: the
+            // acknowledgment and the world request are both answers to the same packet, and reading
+            // for one of them throws the other away.
+            List<BedrockPacket> after = drain(acceptor, 800);
+            List<RespawnPacket> answers = after.stream()
+                    .filter(RespawnPacket.class::isInstance)
+                    .map(RespawnPacket.class::cast)
+                    .toList();
+            equal(1, answers.size(), "a handshake has one answer, and this is it");
+            equal(RespawnPacket.State.CLIENT_READY, answers.get(0).getState(),
+                    "the third leg of it, which comes only now");
+            equal(Vector3f.from(8.5F, 70F, 8.5F), answers.get(0).getPosition(),
+                    "carrying the place the backend chose rather than the place they died");
+
             // And the world is asked for again. A Java respawn makes the client throw its whole
             // level away, and the backend will not send it again - it believes this client already
             // has those columns, and by its own account it is right. Nobody volunteers them, so the
             // respawn button led to "Loading terrain..." for ever until they were asked for.
-            SubChunkRequestPacket wanted = awaitPacket(
-                    acceptor, SubChunkRequestPacket.class, "the world is asked for again");
+            SubChunkRequestPacket wanted = after.stream()
+                    .filter(SubChunkRequestPacket.class::isInstance)
+                    .map(SubChunkRequestPacket.class::cast)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("the world is never asked for again"));
             equal(0, wanted.getSubChunkPosition().getX(),
                     "starting with the column the player is standing in, which is the one that ends"
                             + " the loading screen");
@@ -4478,6 +4499,25 @@ public final class PluginTestMain {
             }
         }
         throw new AssertionError("timed out waiting for " + detail);
+    }
+
+    /**
+     * Everything the backend was sent for a while, rather than the first of one kind.
+     *
+     * <p>{@link #awaitPacket} answers "did this arrive"; some faults are the opposite question -
+     * this exists for "and nothing else did", which is what a handshake answered twice looks like.
+     */
+    private static List<BedrockPacket> drain(RecordingAcceptor acceptor, long millis)
+            throws Exception {
+        List<BedrockPacket> seen = new java.util.ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        while (System.nanoTime() < deadline) {
+            BedrockPacket packet = acceptor.connection.sent.poll(50, TimeUnit.MILLISECONDS);
+            if (packet != null) {
+                seen.add(packet);
+            }
+        }
+        return seen;
     }
 
     private static byte[] tickEnd() throws Exception {
