@@ -417,11 +417,71 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
     }
 
-    /** The Java socket operations the play state borrows, with this session's write serialization. */
+    /**
+     * How many packets may be waiting for the Java socket before the session is given up on.
+     *
+     * <p>Generous, because the bursts this absorbs are real and short: a world arriving column by
+     * column, or a backend repositioning a falling player. It is a bound on memory rather than a
+     * rate limit, and a client that is this far behind is not going to catch up.
+     */
+    private static final int MAX_QUEUED_OUTBOUND = 8192;
+
+    /**
+     * The Java socket operations the play state borrows, written by a thread of their own.
+     *
+     * <p><b>Nothing that translates a packet may wait on this socket.</b> The host hands backend
+     * packets to this plugin on one executor and closes the session if they pile up - "Direct
+     * frontend outbound queue overflow" - so a write that blocks on a slow client stalls the
+     * translation of everything behind it and gets the player disconnected. That is not
+     * hypothetical: it is what a survival player kept being kicked by, while a hundred entities
+     * moved around them and their own client was busy loading terrain.
+     *
+     * <p>So a write is a hand-off. One queue and one thread draining it keeps the order a protocol
+     * needs while letting every other thread return at once.
+     */
     private final class SessionChannel implements JavaPlaySession.Channel {
+        private final java.util.concurrent.BlockingQueue<byte[]> outbound =
+                new java.util.concurrent.ArrayBlockingQueue<>(MAX_QUEUED_OUTBOUND);
+        private final Thread writer;
+
+        private SessionChannel() {
+            this.writer = new Thread(this::drain, "endlinkjava-java-writer");
+            this.writer.setDaemon(true);
+            this.writer.start();
+        }
+
         @Override
         public void write(byte[] packet) throws IOException {
-            writePacket(packet, FRAME_BYTES);
+            if (closed.get()) {
+                return;
+            }
+            if (!outbound.offer(packet)) {
+                // The client is further behind than anything it can recover from. Said plainly,
+                // because "the connection dropped" is what every other cause looks like too.
+                safeLog("Java client fell " + MAX_QUEUED_OUTBOUND + " packets behind; closing it");
+                close();
+                throw new IOException("Java client outbound queue overflow");
+            }
+        }
+
+        /** Writes what is queued, in the order it was queued, until the session ends. */
+        private void drain() {
+            try {
+                while (!closed.get()) {
+                    byte[] packet = outbound.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (packet != null) {
+                        writePacket(packet, FRAME_BYTES);
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (IOException | RuntimeException exception) {
+                // The socket has gone. The read side will see the same thing; this only has to stop.
+                if (!closed.get()) {
+                    safeLog("Java client write failed: " + concise(exception));
+                    close();
+                }
+            }
         }
 
         @Override

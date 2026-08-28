@@ -4131,6 +4131,11 @@ final class JavaPlaySession {
                 BedrockEntityTracker.Tracked tracked =
                         entities.byRuntimeId(packet.getRuntimeEntityId());
                 if (tracked == null) {
+                    // Something the client was never shown was hurt. Named because a mob that makes
+                    // no noise when it is hit looks the same whether the event never arrived, named
+                    // an entity this side never drew, or was sent and ignored.
+                    logOnce("hurt for an undrawn entity",
+                            "was told an entity it never drew was hurt");
                     return;
                 }
                 entityId = tracked.entityId();
@@ -4145,6 +4150,8 @@ final class JavaPlaySession {
             // The damage type decides the sound the client picks. Bedrock's event does not say what
             // did the damage, so the generic one is named: it is the honest answer and it is the
             // one every entity has a hurt sound for.
+            logOnce("hurt sent", "told the Java client entity " + entityId
+                    + " was hurt, damage type " + genericDamageTypeId);
             channel.write(encoder.damageEvent(entityId, genericDamageTypeId));
             channel.write(encoder.hurtAnimation(entityId, 0F));
         } catch (IOException | RuntimeException exception) {
