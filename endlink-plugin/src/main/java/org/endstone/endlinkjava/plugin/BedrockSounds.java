@@ -29,8 +29,18 @@ import java.util.Optional;
  * them to one Java sound would make every surface in the world sound like stone. A Java client makes
  * those sounds for itself from the block it is standing on, so leaving them out costs nothing.
  *
+ * <p><strong>{@code HURT} and {@code DEATH} are left out for the opposite reason</strong>: they are
+ * a living thing's own voice, and Bedrock names the thing separately too - a pig and a pillager both
+ * send {@code HURT}. They are made from the entity event instead, by {@link JavaEntitySounds}, which
+ * knows which mob it is; taking them from here as well would be a player's grunt for every mob in
+ * the world, and once the entity event makes the right one, twice over.
+ *
  * <p>A resource pack's own sound can never cross either, whatever it is called: the pack that defines
  * it is a Bedrock pack and no Java client has it. Those arrive as strings.
+ *
+ * <p>The first table is keyed by the name of a Bedrock enum constant, so a key that names no constant
+ * is not an error anywhere - it is simply an entry that never matches. Two of them were exactly that,
+ * for the two sounds Bedrock has no event for at all and sends by name instead.
  */
 final class BedrockSounds {
     /** {@code SoundSource} ordinals, which is how Java says which volume slider governs a sound. */
@@ -76,10 +86,10 @@ final class BedrockSounds {
             Map.entry("ITEM_TRIDENT_HIT_GROUND", new Sound("minecraft:item.trident.hit_ground", PLAYERS)),
             Map.entry("ITEM_TRIDENT_THUNDER", new Sound("minecraft:item.trident.thunder", PLAYERS)),
 
-            // Picking things up, spending them, and being rewarded.
+            // Picking things up, spending them, and being rewarded. The experience orb is not here:
+            // Bedrock has no such event and sends it by name, as random.orb.
             Map.entry("POP", new Sound("minecraft:entity.item.pickup", PLAYERS)),
             Map.entry("DROP_SLOT", new Sound("minecraft:entity.item.pickup", PLAYERS)),
-            Map.entry("ORB", new Sound("minecraft:entity.experience_orb.pickup", PLAYERS)),
             Map.entry("LEVELUP", new Sound("minecraft:entity.player.levelup", PLAYERS)),
             Map.entry("EAT", new Sound("minecraft:entity.generic.eat", PLAYERS)),
             Map.entry("DRINK", new Sound("minecraft:entity.generic.drink", PLAYERS)),
@@ -102,13 +112,10 @@ final class BedrockSounds {
             Map.entry("ARMOR_EQUIP_LEATHER", new Sound("minecraft:item.armor.equip_leather", PLAYERS)),
             Map.entry("ARMOR_EQUIP_ELYTRA", new Sound("minecraft:item.armor.equip_elytra", PLAYERS)),
 
-            // Hitting, being hit, and dying.
+            // Hitting, being hit, and dying. HURT and DEATH are deliberately absent: see below.
             Map.entry("ATTACK", new Sound("minecraft:entity.player.attack.strong", PLAYERS)),
             Map.entry("ATTACK_STRONG", new Sound("minecraft:entity.player.attack.strong", PLAYERS)),
             Map.entry("ATTACK_NODAMAGE", new Sound("minecraft:entity.player.attack.nodamage", PLAYERS)),
-            Map.entry("HURT", new Sound("minecraft:entity.player.hurt", PLAYERS)),
-            Map.entry("HURT_IN_WATER", new Sound("minecraft:entity.player.hurt_drown", PLAYERS)),
-            Map.entry("DEATH", new Sound("minecraft:entity.player.death", PLAYERS)),
             Map.entry("THORNS", new Sound("minecraft:enchant.thorns.hit", PLAYERS)),
             Map.entry("FALL_BIG", new Sound("minecraft:entity.player.big_fall", PLAYERS)),
             Map.entry("FALL_SMALL", new Sound("minecraft:entity.player.small_fall", PLAYERS)),
@@ -154,11 +161,15 @@ final class BedrockSounds {
             Map.entry("FENCE_GATE_CLOSE", new Sound("minecraft:block.fence_gate.close", BLOCKS)),
             Map.entry("BUTTON_CLICK_ON", new Sound("minecraft:block.stone_button.click_on", BLOCKS)),
             Map.entry("BUTTON_CLICK_OFF", new Sound("minecraft:block.stone_button.click_off", BLOCKS)),
+            Map.entry("PRESSURE_PLATE_CLICK_ON",
+                    new Sound("minecraft:block.stone_pressure_plate.click_on", BLOCKS)),
+            Map.entry("PRESSURE_PLATE_CLICK_OFF",
+                    new Sound("minecraft:block.stone_pressure_plate.click_off", BLOCKS)),
             Map.entry("POWER_ON", new Sound("minecraft:block.lever.click", BLOCKS)),
             Map.entry("POWER_OFF", new Sound("minecraft:block.lever.click", BLOCKS)),
 
-            // The interface, and the two a server uses to say yes and no.
-            Map.entry("CLICK", new Sound("minecraft:ui.button.click", UI)),
+            // The interface, and the two a server uses to say yes and no. The click a menu makes is
+            // not here either: Bedrock has no event for it and sends it by name, as random.click.
             Map.entry("DENY", new Sound("minecraft:block.note_block.bass", UI)),
             Map.entry("NOTE", new Sound("minecraft:block.note_block.harp", RECORDS)),
             Map.entry("STOP_RECORD", new Sound("minecraft:block.note_block.snare", RECORDS)),

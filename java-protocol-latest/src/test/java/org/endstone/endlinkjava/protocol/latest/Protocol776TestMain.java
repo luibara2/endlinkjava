@@ -72,6 +72,8 @@ public final class Protocol776TestMain {
         test("container click decodes its hashed stacks", this::containerClickVector);
         test("block interaction acknowledgment", this::blockChangedAckVector);
         test("a sound names itself rather than being indexed", this::soundVector);
+        test("picking a stack up names the stack, the taker and how many",
+                this::takeItemEntityVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
         test("a dialog is written inline and answers by name", this::dialogVector);
         System.out.println("Java protocol 776 tests passed: " + passed);
@@ -1190,6 +1192,26 @@ public final class Protocol776TestMain {
                 "a sound category outside the eleven is refused");
         expectIllegal(() -> encoder.sound("minecraft:x", 0, 0, 0, 0, Float.NaN, 1F, 0L),
                 "and so is a volume that is not a number");
+    }
+
+    /**
+     * Take Item Entity, which is the whole of a pickup: the animation and the sound both.
+     *
+     * <p>Worth stating in a test because it is not obvious from the packet: a Java client plays the
+     * pickup sound out of its own handler for this, so a server that sends it needs no sound packet
+     * and one that does not send it is silent whatever else it sends.
+     */
+    private void takeItemEntityVector() throws Exception {
+        JavaPacketReader taken = new JavaPacketReader(encoder.takeItemEntity(64, 1, 12));
+        equal(0x7c, taken.readVarInt(), "take_item_entity is packet 124");
+        equal(64, taken.readVarInt(), "the stack that was taken");
+        equal(1, taken.readVarInt(), "who took it");
+        equal(12, taken.readVarInt(), "and how many, which is what the client shrinks the stack by");
+        taken.requireFullyRead();
+
+        expectIllegal(() -> encoder.takeItemEntity(64, 1, -1), "a negative count is refused");
+        expectIllegal(() -> encoder.takeItemEntity(-1, 1, 1), "and so is an impossible stack");
+        expectIllegal(() -> encoder.takeItemEntity(64, -1, 1), "and an impossible taker");
     }
 
     private static void expectIllegal(ThrowingRunnable action, String description) throws Exception {

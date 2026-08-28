@@ -49,6 +49,8 @@ final class BedrockEntityTracker {
         private final long runtimeEntityId;
         private final UUID entityUuid;
         private final int entityType;
+        private final String javaIdentifier;
+        private int itemCount;
         private double x;
         private double y;
         private double z;
@@ -57,11 +59,13 @@ final class BedrockEntityTracker {
         private float headYaw;
         private boolean onGround;
 
-        private Tracked(int entityId, long runtimeEntityId, UUID entityUuid, int entityType) {
+        private Tracked(int entityId, long runtimeEntityId, UUID entityUuid, int entityType,
+                String javaIdentifier) {
             this.entityId = entityId;
             this.runtimeEntityId = runtimeEntityId;
             this.entityUuid = entityUuid;
             this.entityType = entityType;
+            this.javaIdentifier = javaIdentifier;
         }
 
         int entityId() {
@@ -80,6 +84,32 @@ final class BedrockEntityTracker {
         /** The Java entity type this is drawn as. */
         int entityType() {
             return entityType;
+        }
+
+        /**
+         * The Java identifier this is drawn as, which is what names its voice.
+         *
+         * <p>The numeric type is what the spawn packet carries and the identifier is what
+         * {@link JavaEntitySounds} is keyed by, and there is no way back from one to the other: the
+         * generated catalog resolves a name to a number and never the other way. So the name is kept
+         * beside the number rather than recovered from it.
+         */
+        String javaIdentifier() {
+            return javaIdentifier;
+        }
+
+        /**
+         * How many are in the stack, for an item entity, and zero for anything that is not one.
+         *
+         * <p>Picking a stack up tells the client how many were taken so that it can shrink what is
+         * left, and the count is only ever known here at the moment the stack was drawn.
+         */
+        int itemCount() {
+            return itemCount;
+        }
+
+        void setItemCount(int itemCount) {
+            this.itemCount = Math.max(0, itemCount);
         }
 
         double x() {
@@ -126,7 +156,8 @@ final class BedrockEntityTracker {
             float yaw,
             float pitch,
             float headYaw,
-            int entityType
+            int entityType,
+            String javaIdentifier
     ) {
         if (byRuntimeId.containsKey(runtimeEntityId) || byUniqueId.containsKey(uniqueEntityId)) {
             return null;
@@ -134,7 +165,8 @@ final class BedrockEntityTracker {
         if (byRuntimeId.size() >= MAX_ENTITIES || nextEntityId == Integer.MAX_VALUE) {
             return null;
         }
-        Tracked tracked = new Tracked(nextEntityId++, runtimeEntityId, entityUuid, entityType);
+        Tracked tracked =
+                new Tracked(nextEntityId++, runtimeEntityId, entityUuid, entityType, javaIdentifier);
         tracked.x = x;
         tracked.y = feetY;
         tracked.z = z;

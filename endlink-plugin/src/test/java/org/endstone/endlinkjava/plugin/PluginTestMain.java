@@ -47,6 +47,8 @@ import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
+import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldClock;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
@@ -252,6 +254,11 @@ public final class PluginTestMain {
         test("a dropped stack is drawn and being hurt makes a noise",
                 this::droppedItemsAndHurtEventsReachTheClient);
         test("hitting a mob reaches the backend", this::hittingAMobReachesTheBackend);
+        test("a hurt mob is heard, and the player is not heard twice",
+                this::aHurtMobIsHeard);
+        test("picking a stack up is announced, which is what makes the pop",
+                this::pickingUpAStackIsAnnounced);
+        test("a mob's voice is named by what it is", this::mobVoices);
         test("one input tick per client tick", this::oneInputTickPerClientTick);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
@@ -2365,13 +2372,16 @@ public final class PluginTestMain {
         BedrockEntityTracker tracker = new BedrockEntityTracker(1);
         UUID first = UUID.randomUUID();
         BedrockEntityTracker.Tracked tracked =
-                tracker.spawn(10L, 11L, first, 1.0, 64.0, 2.0, 90F, 0F, 90F, 156);
+                tracker.spawn(10L, 11L, first, 1.0, 64.0, 2.0, 90F, 0F, 90F, 156, "minecraft:pig");
         check(tracked != null, "a new entity is named");
         check(tracked.entityId() != 1, "and never takes the local player's own id");
         equal(156, tracked.entityType(), "it keeps the type it was drawn as");
-        check(tracker.spawn(10L, 11L, first, 0, 0, 0, 0F, 0F, 0F, 156) == null,
+        equal("minecraft:pig", tracked.javaIdentifier(),
+                "and the name that goes with it, which is what names its voice");
+        equal(0, tracked.itemCount(), "nothing that is not a stack carries a count");
+        check(tracker.spawn(10L, 11L, first, 0, 0, 0, 0F, 0F, 0F, 156, "minecraft:pig") == null,
                 "an entity that arrives twice is not drawn twice");
-        check(tracker.spawn(10L, 99L, first, 0, 0, 0, 0F, 0F, 0F, 156) == null,
+        check(tracker.spawn(10L, 99L, first, 0, 0, 0, 0F, 0F, 0F, 156, "minecraft:pig") == null,
                 "nor when only its unique id is new");
 
         check(tracker.byRuntimeId(10L) == tracked, "movement finds it by its runtime id");
@@ -2395,7 +2405,7 @@ public final class PluginTestMain {
 
         for (int index = 0; index < BedrockEntityTracker.MAX_ENTITIES + 4; index++) {
             tracker.spawn(1_000L + index, 2_000_000L + index, UUID.randomUUID(),
-                    0, 0, 0, 0F, 0F, 0F, 156);
+                    0, 0, 0, 0F, 0F, 0F, 156, "minecraft:pig");
         }
         equal(BedrockEntityTracker.MAX_ENTITIES, tracker.size(), "the tracker is bounded");
     }
@@ -3914,6 +3924,197 @@ public final class PluginTestMain {
                     "named as generic damage, which is what the other edition's event says and all"
                             + " it says - and is a damage type every entity has a hurt sound for");
         }
+    }
+
+    /**
+     * A mob that is hit makes its own noise, and the player who is hit does not make theirs twice.
+     *
+     * <p>Neither edition puts this sound on the wire. Bedrock's client invents a mob's voice from
+     * the entity events its server sends; a Java client's handlers for the same two events do ask
+     * the entity for its hurt sound, but play it through a path that is silent for everything but
+     * the client's own player. So a mob is heard only because this side sends the sound, and the
+     * player is heard only because this side does not.
+     */
+    private void aHurtMobIsHeard() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            AddEntityPacket pig = new AddEntityPacket();
+            pig.setRuntimeEntityId(901L);
+            pig.setUniqueEntityId(901L);
+            pig.setIdentifier("minecraft:pig");
+            pig.setPosition(Vector3f.from(3.5F, 65F, 3.5F));
+            pig.setRotation(Vector2f.ZERO);
+            pig.setMotion(Vector3f.ZERO);
+            acceptor.transport.get().sendToFrontend(pig);
+            JavaPacketReader drawn = new JavaPacketReader(readUntil(client, 0x01));
+            int pigEntityId = drawn.readVarInt();
+
+            EntityEventPacket hurt = new EntityEventPacket();
+            hurt.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.HURT);
+            hurt.setRuntimeEntityId(901L);
+            acceptor.transport.get().sendToFrontend(hurt);
+
+            JavaPacketReader sound = new JavaPacketReader(readUntil(client, 0x75));
+            equal(0, sound.readVarInt(), "the sound names itself rather than being indexed");
+            equal("minecraft:entity.pig.hurt", sound.readString(256),
+                    "and it is the pig's own voice, not the player's grunt every mob shared before");
+            check(!sound.readBoolean(), "with no fixed range");
+            equal(BedrockSounds.NEUTRAL, sound.readVarInt(),
+                    "played through the slider a pig belongs to");
+            equal(28, sound.readInt(), "at the pig, in eighths of a block");
+            equal(520, sound.readInt(), "at its feet, which is where Java anchors it");
+            equal(28, sound.readInt(), "and the third axis with them");
+
+            EntityEventPacket died = new EntityEventPacket();
+            died.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.DEATH);
+            died.setRuntimeEntityId(901L);
+            acceptor.transport.get().sendToFrontend(died);
+
+            JavaPacketReader dying = new JavaPacketReader(readUntil(client, 0x22));
+            equal(pigEntityId, dying.readInt(), "the dying animation is the pig's");
+            equal(Java776ClientboundEncoder.ENTITY_EVENT_DEATH, (int) dying.readByte(), "and it is death");
+            JavaPacketReader last = new JavaPacketReader(readUntil(client, 0x75));
+            equal(0, last.readVarInt(), "a death is named the same way");
+            equal("minecraft:entity.pig.death", last.readString(256),
+                    "and Bedrock removing the entity is not what a Java client makes a sound from");
+
+            // The player themself. Their own client plays the grunt from the damage event, so a
+            // sound sent here would be the same noise twice.
+            EntityEventPacket hurtPlayer = new EntityEventPacket();
+            hurtPlayer.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.HURT);
+            hurtPlayer.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(hurtPlayer);
+
+            boolean heardTwice = false;
+            for (int attempt = 0; attempt < 8; attempt++) {
+                byte[] packet = client.read(FRAME_BYTES);
+                int id = new JavaPacketReader(packet).readVarInt();
+                if (id == 0x75) {
+                    heardTwice = true;
+                    break;
+                }
+                if (id == 0x2a) {
+                    // The red flash, which is the last thing the damage event produces.
+                    break;
+                }
+            }
+            check(!heardTwice, "the player's own grunt is left to their own client");
+        }
+    }
+
+    /**
+     * Picking a stack up, which was the whole of the missing pop.
+     *
+     * <p>A Java client answers {@code take_item_entity} by flying the stack into whoever took it and
+     * playing the pickup sound itself, so the packet is the sound. Nothing was sent before it: the
+     * stack simply vanished when the removal behind it arrived.
+     */
+    private void pickingUpAStackIsAnnounced() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            AddItemEntityPacket dropped = new AddItemEntityPacket();
+            dropped.setRuntimeEntityId(902L);
+            dropped.setUniqueEntityId(902L);
+            dropped.setPosition(Vector3f.from(4.5F, 65F, 4.5F));
+            dropped.setItemInHand(bedrockItem("minecraft:compass", 3));
+            acceptor.transport.get().sendToFrontend(dropped);
+            JavaPacketReader added = new JavaPacketReader(readUntil(client, 0x01));
+            int itemEntityId = added.readVarInt();
+
+            TakeItemEntityPacket taken = new TakeItemEntityPacket();
+            taken.setItemRuntimeEntityId(902L);
+            taken.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(taken);
+
+            JavaPacketReader pickup = new JavaPacketReader(readUntil(client, 0x7c));
+            equal(itemEntityId, pickup.readVarInt(), "the stack that was taken");
+            equal(1, pickup.readVarInt(), "flies to the player, who is entity one to their own client");
+            equal(3, pickup.readVarInt(),
+                    "and the whole stack goes, which is what the client shrinks it by");
+            pickup.requireFullyRead();
+
+            // A stack this side never drew names nothing, and drawing it flying to whoever happens
+            // to hold that id would be worse than the silence.
+            TakeItemEntityPacket unknown = new TakeItemEntityPacket();
+            unknown.setItemRuntimeEntityId(4_242L);
+            unknown.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(unknown);
+
+            LevelSoundEventPacket click = new LevelSoundEventPacket();
+            click.setSound(org.cloudburstmc.protocol.bedrock.data.SoundEvent.BUTTON_CLICK_ON);
+            click.setPosition(Vector3f.ZERO);
+            click.setIdentifier("");
+            acceptor.transport.get().sendToFrontend(click);
+            equal(0x75, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the next thing the client is told is the sound behind the unknown pickup, so"
+                            + " nothing was sent for the pickup itself");
+        }
+    }
+
+    /** Which voice an entity has, and the four that borrow somebody else's. */
+    private void mobVoices() throws Exception {
+        equal("minecraft:entity.pig.hurt", JavaEntitySounds.of("minecraft:pig").orElseThrow().hurt(),
+                "a mob is named by the rule rather than one line per mob");
+        equal("minecraft:entity.pig.death",
+                JavaEntitySounds.of("minecraft:pig").orElseThrow().death(), "and so is its last one");
+        equal(BedrockSounds.HOSTILE, JavaEntitySounds.of("minecraft:zombie").orElseThrow().source(),
+                "a monster is played through the hostile slider");
+        equal(BedrockSounds.NEUTRAL, JavaEntitySounds.of("minecraft:cow").orElseThrow().source(),
+                "and everything else through the neutral one");
+        equal(BedrockSounds.PLAYERS, JavaEntitySounds.of("minecraft:player").orElseThrow().source(),
+                "and another player through the player one");
+
+        equal("minecraft:entity.spider.hurt",
+                JavaEntitySounds.of("minecraft:cave_spider").orElseThrow().hurt(),
+                "a cave spider is a Spider in the client, so it has a spider's voice and no file of"
+                        + " its own");
+        equal("minecraft:entity.cow.hurt",
+                JavaEntitySounds.of("minecraft:mooshroom").orElseThrow().hurt(), "a mooshroom a cow's");
+        equal("minecraft:entity.llama.hurt",
+                JavaEntitySounds.of("minecraft:trader_llama").orElseThrow().hurt(),
+                "a trader llama a llama's");
+        equal("minecraft:entity.puffer_fish.hurt",
+                JavaEntitySounds.of("minecraft:pufferfish").orElseThrow().hurt(),
+                "and a pufferfish is merely spelt differently in the sound registry");
+        equal(BedrockSounds.HOSTILE,
+                JavaEntitySounds.of("minecraft:cave_spider").orElseThrow().source(),
+                "a borrowed voice is still played through the borrower's own slider");
+
+        check(JavaEntitySounds.of("minecraft:pig").orElseThrow().hurt() != null, "a pig has a voice");
+        check(JavaEntitySounds.of("minecraft:item").isEmpty(),
+                "a dropped stack has none, and a guessed name is a file the client does not have");
+        check(JavaEntitySounds.of("minecraft:oak_boat").isEmpty(), "nor has a boat");
+        check(JavaEntitySounds.of("minecraft:giant").isEmpty(),
+                "and a giant is silent in a vanilla game too");
+        check(JavaEntitySounds.of("elsewhere:pig").isEmpty(),
+                "nothing outside the vanilla namespace can name a sound the client has");
+        check(JavaEntitySounds.of(null).isEmpty(), "and nothing at all names nothing");
+        check(JavaEntitySounds.of("minecraft:shulker_bullet").orElseThrow().death() == null,
+                "a shulker bullet is destroyed rather than killed, and has no death sound");
     }
 
     /**

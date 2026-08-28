@@ -57,6 +57,7 @@ import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
+import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
@@ -144,6 +145,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -1685,6 +1687,10 @@ final class JavaPlaySession {
             onAddItemEntity(item);
             return;
         }
+        if (packet instanceof TakeItemEntityPacket take) {
+            onBackendTakeItem(take);
+            return;
+        }
         if (packet instanceof MoveEntityAbsolutePacket move) {
             onEntityMoved(move.getRuntimeEntityId(), move.getPosition(), move.getRotation(),
                     move.isOnGround());
@@ -1930,7 +1936,8 @@ final class JavaPlaySession {
                     yaw,
                     pitch,
                     headYaw,
-                    playerEntityType);
+                    playerEntityType,
+                    "minecraft:player");
             if (tracked == null) {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
@@ -1999,7 +2006,8 @@ final class JavaPlaySession {
                     yaw,
                     pitch,
                     headYaw,
-                    entityType.getAsInt());
+                    entityType.getAsInt(),
+                    javaIdentifier);
             if (tracked == null) {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
@@ -2057,11 +2065,13 @@ final class JavaPlaySession {
                     0F,
                     0F,
                     0F,
-                    itemEntityType);
+                    itemEntityType,
+                    "minecraft:item");
             if (tracked == null) {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
             }
+            tracked.setItemCount(stack.count());
             if (droppedItems.size() < MAX_DRAWN_ITEM_ENTITIES) {
                 droppedItems.put(packet.getRuntimeEntityId(), stack);
             }
@@ -4124,6 +4134,12 @@ final class JavaPlaySession {
             return;
         }
         int entityId;
+        // Null for the player themself, whose own client makes their grunt out of the damage event
+        // and would play it twice if this side sent one as well.
+        String voiceOf = null;
+        double voiceX = 0;
+        double voiceY = 0;
+        double voiceZ = 0;
         synchronized (bedrockLock) {
             if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 entityId = JAVA_ENTITY_ID;
@@ -4139,23 +4155,108 @@ final class JavaPlaySession {
                     return;
                 }
                 entityId = tracked.entityId();
+                voiceOf = tracked.javaIdentifier();
+                voiceX = tracked.x();
+                voiceY = tracked.y();
+                voiceZ = tracked.z();
             }
         }
         try {
             if (type == EntityEventType.DEATH) {
                 channel.write(encoder.entityEvent(
                         entityId, Java776ClientboundEncoder.ENTITY_EVENT_DEATH));
-                return;
+            } else {
+                // The damage type decides the sound the client picks for the player themself.
+                // Bedrock's event does not say what did the damage, so the generic one is named: it
+                // is the honest answer and it is the one every entity has a hurt sound for.
+                channel.write(encoder.damageEvent(entityId, genericDamageTypeId));
+                channel.write(encoder.hurtAnimation(entityId, 0F));
             }
-            // The damage type decides the sound the client picks. Bedrock's event does not say what
-            // did the damage, so the generic one is named: it is the honest answer and it is the
-            // one every entity has a hurt sound for.
-            logOnce("hurt sent", "told the Java client entity " + entityId
-                    + " was hurt, damage type " + genericDamageTypeId);
-            channel.write(encoder.damageEvent(entityId, genericDamageTypeId));
-            channel.write(encoder.hurtAnimation(entityId, 0F));
+            if (voiceOf != null) {
+                playEntityVoice(voiceOf, type == EntityEventType.DEATH, voiceX, voiceY, voiceZ);
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver an entity event: " + exception);
+        }
+    }
+
+    /**
+     * The cry a mob makes when it is hurt or killed, which nothing else on this wire will make.
+     *
+     * <p>Neither edition sends it. Bedrock's client invents a mob's sounds from the entity events its
+     * server sends, and a Java client's handler for those same events plays the sound through a path
+     * that is silent for every entity but the client's own player - so a mob hit through this proxy
+     * is hit in silence unless the sound is made here. See {@link JavaEntitySounds}.
+     *
+     * <p>The volume and pitch are Java's own for a living thing: full volume, and a pitch that
+     * wanders a little either way so that two hits in a row are not the same noise twice.
+     */
+    private void playEntityVoice(String javaIdentifier, boolean died, double x, double y, double z) {
+        Optional<JavaEntitySounds.Voice> voice = JavaEntitySounds.of(javaIdentifier);
+        if (voice.isEmpty()) {
+            // Named once, which is the list of what a mob that stays quiet would need.
+            logOnce("voice " + javaIdentifier, "has no Java voice for " + javaIdentifier);
+            return;
+        }
+        String sound = died ? voice.get().death() : voice.get().hurt();
+        if (sound == null) {
+            return;
+        }
+        playSoundAt(new BedrockSounds.Sound(sound, voice.get().source()), x, y, z, 1F, voicePitch());
+    }
+
+    /** {@code LivingEntity.getVoicePitch} for a grown thing: one, wandering a little either way. */
+    private static float voicePitch() {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        return (random.nextFloat() - random.nextFloat()) * 0.2F + 1F;
+    }
+
+    /**
+     * A stack on the ground was picked up, which is the whole of a pickup on this side.
+     *
+     * <p>A Java client answers {@code take_item_entity} by flying the stack into whoever took it and
+     * <em>playing the pickup sound itself</em> - the pop for an item, the chime for an experience
+     * orb - so this one packet is both the animation and the noise, and no sound is sent beside it.
+     * Nothing was sent at all before: a stack a Bedrock backend handed the player simply vanished,
+     * in silence, when the removal that follows this arrived.
+     *
+     * <p>A pickup by somebody this side never drew is dropped rather than translated, for the same
+     * reason a hit on an unknown entity is: the alternative is drawing the stack flying to whoever
+     * this side happens to have under that id.
+     */
+    private void onBackendTakeItem(TakeItemEntityPacket packet) {
+        int itemEntityId;
+        int takerEntityId;
+        int amount;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked item =
+                    entities.byRuntimeId(packet.getItemRuntimeEntityId());
+            if (item == null) {
+                logOnce("pickup of an undrawn stack",
+                        "was told a stack it never drew was picked up");
+                return;
+            }
+            itemEntityId = item.entityId();
+            // What the client shrinks the stack by. The removal that follows settles it either way,
+            // so a stack whose count was never known still disappears.
+            amount = Math.max(1, item.itemCount());
+            if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+                takerEntityId = JAVA_ENTITY_ID;
+            } else {
+                BedrockEntityTracker.Tracked taker =
+                        entities.byRuntimeId(packet.getRuntimeEntityId());
+                if (taker == null) {
+                    logOnce("pickup by an undrawn entity",
+                            "was told a stack was picked up by an entity it never drew");
+                    return;
+                }
+                takerEntityId = taker.entityId();
+            }
+        }
+        try {
+            channel.write(encoder.takeItemEntity(itemEntityId, takerEntityId, amount));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a pickup: " + exception);
         }
     }
 
@@ -4175,8 +4276,12 @@ final class JavaPlaySession {
         String event = packet.getSound() == null ? null : packet.getSound().name();
         Optional<BedrockSounds.Sound> sound = BedrockSounds.forEvent(event);
         if (sound.isEmpty()) {
-            // Named rather than counted: this is the list of what would be worth adding next.
-            logOnce("sound " + event, "has no Java sound for " + event);
+            // Named rather than counted: this is the list of what would be worth adding next. The
+            // identifier comes with it because a Bedrock sound that names an entity is a mob's own
+            // voice rather than a sound of the world, and the two want different answers.
+            String of = packet.getIdentifier() == null || packet.getIdentifier().isEmpty()
+                    ? "" : " of " + packet.getIdentifier();
+            logOnce("sound " + event, "has no Java sound for " + event + of);
             return;
         }
         Vector3f at = packet.getPosition();
@@ -4202,15 +4307,20 @@ final class JavaPlaySession {
     }
 
     private void playSound(BedrockSounds.Sound sound, Vector3f at, float volume, float pitch) {
+        // Bedrock anchors a player at their eyes and Java at their feet, but a sound is at a place
+        // in the world rather than on a body: it needs no such correction.
+        playSoundAt(sound, at.getX(), at.getY(), at.getZ(), volume, pitch);
+    }
+
+    private void playSoundAt(BedrockSounds.Sound sound, double x, double y, double z,
+            float volume, float pitch) {
         try {
             channel.write(encoder.sound(
                     sound.id(),
                     sound.source(),
-                    at.getX(),
-                    // Bedrock anchors a player at their eyes and Java at their feet, but a sound is
-                    // at a place in the world rather than on a body: it needs no such correction.
-                    at.getY(),
-                    at.getZ(),
+                    x,
+                    y,
+                    z,
                     volume <= 0 ? 1F : volume,
                     pitch <= 0 ? 1F : pitch,
                     soundSeed()));

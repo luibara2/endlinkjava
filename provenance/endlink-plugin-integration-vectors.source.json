@@ -73,13 +73,14 @@
       "Translate a hub scoreboard: hold a line whose objective has not been declared, declare it and release the held lines in one batch, keep two lines reading the same thing apart, address a player's own line to the player, negate an ascending sidebar, and read the objective, the display slot and one line back off the Java socket.",
       "Relay a backend switch: a Bedrock dimension change becomes a Java respawn into the world it names, a recentred chunk cache, a teleport onto the feet position it carries, and the removal of the objective the server being left had put on the screen - with the acknowledgment Endlink advances the handover on going back the other way.",
       "Pin both halves of the loading screen a backend switch opens: a dimension change into a world the backend never declared is passed through and ends nothing, and a change into the backend's own dimension ends it once that world's first column has been assembled and sent.",
-      "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer."
+      "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer.",
+      "Hear a mob: prove a hurt mob is sent its own voice at its own position and through its own volume slider, that a death is too, that the player themself is sent none because their own client makes it from the damage event, and that picking a stack up is announced as the one packet a Java client answers with both the animation and the pop - including that a pickup by or of something this side never drew is dropped rather than aimed at whatever holds that id."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "636a6c0fdb7ed6246ddc905e9b240a444fdcb179de8a7e84d74dbda0d0b0b5c6",
-    "size_bytes": 277939
+    "sha256": "27fa38b3689b2aa922ac4a09d01a4db7ee481ce875fc9cdb377403ec3b8bd623",
+    "size_bytes": 290039
   },
   "review": {
     "status": "approved",

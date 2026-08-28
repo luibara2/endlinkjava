@@ -1023,17 +1023,53 @@ public final class Java776ClientboundEncoder {
     /**
      * Entity Event {@code 0x22}: one byte that means something different per entity.
      *
-     * <p>Used for one of them here - {@link #ENTITY_EVENT_DEATH} - because a Java client answers it
-     * by playing that entity's own death sound and starting its dying animation, neither of which
-     * arrives from the other edition at all.
+     * <p>Used for one of them here - {@link #ENTITY_EVENT_DEATH} - because it is what starts an
+     * entity's dying animation, which arrives from the other edition as nothing at all.
+     *
+     * <p><strong>It does not carry the sound.</strong> The client's handler asks the entity for its
+     * death sound and then plays it through {@code Entity.playSound}, which on a client hands the
+     * sound to {@code ClientLevel.playSeededSound} with a null player - and that method plays
+     * nothing unless the player it is given is the client's own. So a dying mob is animated by this
+     * packet and heard only because the server sends the sound itself. See {@link #sound}.
      */
     public byte[] entityEvent(int entityId, int event) throws JavaProtocolException {
         requireEntityId(entityId);
         return packet(0x22, output -> output.writeInt(entityId).writeByte(event));
     }
 
-    /** {@code EntityEvent.DEATH}: the dying animation and the sound that goes with it. */
+    /** {@code EntityEvent.DEATH}: the dying animation. The sound is sent separately. */
     public static final int ENTITY_EVENT_DEATH = 3;
+
+    /**
+     * Take Item Entity {@code 0x7c}: a stack on the ground was picked up by somebody.
+     *
+     * <p>This is the whole of picking something up on this side, and it is worth saying why it is
+     * not a sound. A Java client answers this packet itself: it flies the item into the entity that
+     * took it, shrinks the stack by {@code amount}, and <em>plays the pickup sound locally</em> -
+     * {@code entity.experience_orb.pickup} for an orb and {@code entity.item.pickup} for anything
+     * else, at the volume and the randomised pitch its own handler chooses. So a server that sends
+     * this packet needs to send no sound at all, and one that sends no packet is silent however
+     * complete its sound table is.
+     *
+     * <p>The item must still exist on the client when this arrives - the handler does nothing at all
+     * for an id it cannot find - so it belongs before the removal that follows it.
+     *
+     * @param itemEntityId  the stack being taken, in this side's own entity ids
+     * @param takerEntityId who took it; a client falls back to itself when it does not know them
+     * @param amount        how many were taken, which is what the client shrinks the stack by
+     */
+    public byte[] takeItemEntity(int itemEntityId, int takerEntityId, int amount)
+            throws JavaProtocolException {
+        requireEntityId(itemEntityId);
+        requireEntityId(takerEntityId);
+        if (amount < 0) {
+            throw new IllegalArgumentException("amount cannot be negative");
+        }
+        return packet(0x7c, output -> output
+                .writeVarInt(itemEntityId)
+                .writeVarInt(takerEntityId)
+                .writeVarInt(amount));
+    }
 
     /**
      * Set Health {@code 0x68}: the hearts, the hunger bar and the saturation behind it.
