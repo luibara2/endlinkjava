@@ -387,6 +387,9 @@ final class JavaPlaySession {
     private final int itemEntityType;
     /** The damage a client is told about when the other edition does not say what did it. */
     private final int genericDamageTypeId;
+    /** The noise a hit makes, which neither edition's wire carries and both clients expect. */
+    private static final BedrockSounds.Sound ATTACK_SOUND =
+            new BedrockSounds.Sound("minecraft:entity.player.attack.strong", BedrockSounds.PLAYERS);
     private static final String DAMAGE_TYPE_REGISTRY = "minecraft:damage_type";
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -1416,7 +1419,8 @@ final class JavaPlaySession {
         // Before the movement goes on: the backend answers a position with the columns around it,
         // and a client whose centre is still where it was throws those columns away.
         keepChunkCentre();
-        sendMovementToBackend();
+        // And nothing else. The tick this movement belongs to is reported by tick_end, once, which
+        // is what makes the rate right - see sendMovementToBackend.
     }
 
     /**
@@ -1473,14 +1477,23 @@ final class JavaPlaySession {
     }
 
     /**
-     * Reports the player to the backend as one authoritative input tick. Modern Bedrock servers accept
-     * movement only through this packet, and its absence also reads as an unresponsive client, so it
-     * is sent on every Java client tick rather than only when the position changes.
+     * Reports the player to the backend as one authoritative input tick.
      *
-     * <p>Sent from every movement packet and from {@code tick_end}, because neither arrives reliably
-     * once a tick on its own: a client standing perfectly still sends no movement packet at all, and
-     * one that is moving sends both. The cadence therefore varies, which is why the movement it
-     * carries is divided by the time that actually passed rather than assumed to be one tick's worth.
+     * <p><b>Exactly once per client tick, from {@code tick_end} and nowhere else.</b> That is not
+     * tidiness: a backend which declares no authoritative movement mode <em>simulates</em> the
+     * player from these ticks, so their number is the clock it runs the player's physics on. This
+     * was sent from every movement packet as well - and a Java client sends a position and a
+     * {@code tick_end} in the same tick, so the backend was handed <b>forty ticks a second where a
+     * real client sends twenty</b>, and ran gravity and momentum at twice real time. It disagreed
+     * about where the player was roughly once a second, mostly in Y, and every disagreement is a
+     * hard teleport that also interrupts whatever block was being broken.
+     *
+     * <p>Measured rather than reasoned about: forty a second from this side against twenty from a
+     * real Bedrock client on the same proxy at the same moment.
+     *
+     * <p>{@code tick_end} is the right one of the two to keep. A client standing perfectly still
+     * sends no movement packet at all and still ticks, and its absence would also read to the
+     * backend as a client that has stopped answering.
      */
     private void sendMovementToBackend() {
         if (!frontend.isOpen()) {
@@ -3266,6 +3279,13 @@ final class JavaPlaySession {
         frontend.sendToProxy(BedrockItemActions.useOnEntity(
                 target, attacking, slot, held, eyePosition(), clickPosition));
         if (attacking) {
+            // The swing's own noise. A Java client never plays this itself - its server does, on
+            // every hit - and Bedrock's backend has no reason to send anything, because a Bedrock
+            // client makes it locally. So it belongs to neither side of the wire and has to be made
+            // here or a player swings in silence.
+            playSound(ATTACK_SOUND, eyePosition(), 1F, 1F);
+        }
+        if (attacking) {
             // A hit can break what is held and can be answered by the backend handing something
             // back, and the client has already drawn the swing.
             notePredictedInventoryChange();
@@ -4097,6 +4117,9 @@ final class JavaPlaySession {
      */
     private void onBackendEntityEvent(EntityEventPacket packet) {
         EntityEventType type = packet.getType();
+        // Named once each, because which of these a backend really sends is the whole question when
+        // a mob is hit and makes no noise.
+        logOnce("entity event " + type, "saw the backend's entity event " + type);
         if (type != EntityEventType.HURT && type != EntityEventType.DEATH) {
             return;
         }

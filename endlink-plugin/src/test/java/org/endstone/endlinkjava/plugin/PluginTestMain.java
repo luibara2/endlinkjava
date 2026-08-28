@@ -252,6 +252,7 @@ public final class PluginTestMain {
         test("a dropped stack is drawn and being hurt makes a noise",
                 this::droppedItemsAndHurtEventsReachTheClient);
         test("hitting a mob reaches the backend", this::hittingAMobReachesTheBackend);
+        test("one input tick per client tick", this::oneInputTickPerClientTick);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -2597,6 +2598,9 @@ public final class PluginTestMain {
 
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            // A real client ends its tick, and that is the one thing that reports it: exactly one
+            // input tick per client tick, because the backend runs the player's physics on them.
+            client.send(tickEnd(), FRAME_BYTES);
             awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
 
             // A launch plate. It is an event, not a disagreement, so there is no distance to clear:
@@ -3973,6 +3977,55 @@ public final class PluginTestMain {
         JavaPacketWriter packet = new JavaPacketWriter(16);
         packet.writeVarInt(0x01).writeVarInt(entityId);
         return packet.toByteArray();
+    }
+
+    /**
+     * One input tick per client tick, which is the clock the backend runs the player's physics on.
+     *
+     * <p>A backend that declares no authoritative movement mode <b>simulates</b> the player from
+     * these, so their number is not a detail. This was sent from every movement packet as well as
+     * from {@code tick_end}, and a Java client sends both in the same tick - so the backend was
+     * handed forty a second where a real client sends twenty, and ran gravity and momentum at twice
+     * real time. It disagreed about where the player was roughly once a second, and every
+     * disagreement is a hard teleport that also interrupts whatever block was being broken.
+     */
+    private void oneInputTickPerClientTick() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // One tick of a client walking: a position, a rotation, and the tick_end that ends it.
+            // A real client sends all three and reports one input tick.
+            client.send(positionRotation(8.5, 64, 9.5, 0, 0, true), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 10.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the tick is reported");
+
+            // And nothing else from that tick. Give the relay a moment to send anything it was
+            // going to send, then look: a second input packet here is the backend being told the
+            // player moved twice in one tick, which is what ran its simulation at double speed.
+            Thread.sleep(300);
+            int extra = 0;
+            BedrockPacket seen;
+            while ((seen = acceptor.connection.sent.poll()) != null) {
+                if (seen instanceof PlayerAuthInputPacket) {
+                    extra++;
+                }
+            }
+            equal(0, extra,
+                    "two movement packets and one tick_end are one input tick, not three - the"
+                            + " backend runs the player's physics on the count of these");
+        }
     }
 
     /**
