@@ -988,6 +988,54 @@ public final class Java776ClientboundEncoder {
     }
 
     /**
+     * Damage Event {@code 0x19}: something was hurt, and by what.
+     *
+     * <p>This is where a hurt <em>sound</em> comes from on this edition, which is the whole reason
+     * it is here. Bedrock's client makes a mob's sounds itself - its ambience, its footsteps, its
+     * cry when it is hit - so a backend sends none of them and there is nothing to translate. Java's
+     * client makes them too, but only when it is told the thing was damaged, and this is what tells
+     * it: the client reads the damage type and plays that entity's own hurt sound.
+     *
+     * <p>The two optional entity ids are the attacker and the projectile. Neither is known here -
+     * Bedrock's event names only the thing that was hurt - and both are honestly absent rather than
+     * guessed at, which costs the knockback direction and nothing else.
+     */
+    public byte[] damageEvent(int entityId, int damageTypeId) throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (damageTypeId < 0) {
+            throw new IllegalArgumentException("damageTypeId cannot be negative");
+        }
+        return packet(0x19, output -> output
+                .writeVarInt(entityId)
+                .writeVarInt(damageTypeId)
+                .writeVarInt(0)      // No attacker: an optional entity id, and zero is absent.
+                .writeVarInt(0)      // No projectile either.
+                .writeBoolean(false));
+    }
+
+    /** Hurt Animation {@code 0x2a}: the red flash, and which way the blow came from. */
+    public byte[] hurtAnimation(int entityId, float yaw) throws JavaProtocolException {
+        requireEntityId(entityId);
+        requireFinite(yaw, "yaw");
+        return packet(0x2a, output -> output.writeVarInt(entityId).writeFloat(yaw));
+    }
+
+    /**
+     * Entity Event {@code 0x22}: one byte that means something different per entity.
+     *
+     * <p>Used for one of them here - {@link #ENTITY_EVENT_DEATH} - because a Java client answers it
+     * by playing that entity's own death sound and starting its dying animation, neither of which
+     * arrives from the other edition at all.
+     */
+    public byte[] entityEvent(int entityId, int event) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(0x22, output -> output.writeInt(entityId).writeByte(event));
+    }
+
+    /** {@code EntityEvent.DEATH}: the dying animation and the sound that goes with it. */
+    public static final int ENTITY_EVENT_DEATH = 3;
+
+    /**
      * Set Health {@code 0x68}: the hearts, the hunger bar and the saturation behind it.
      *
      * <p>Bedrock does not send this. Health is an <em>attribute</em> there - one entry of
@@ -1029,6 +1077,37 @@ public final class Java776ClientboundEncoder {
         byte[] component = message.toNbt();
         return packet(0x44, output -> output.writeVarInt(playerId).writeBytes(component));
     }
+
+    /**
+     * Set Entity Data {@code 0x63}, carrying the one field an item entity is nothing without.
+     *
+     * <p>A dropped item is an entity whose whole appearance is a data field: spawned and left alone
+     * it is an item entity holding nothing, which draws as nothing at all. That is a dropped stack
+     * that can be walked over and picked up and never seen, which is exactly what a survival player
+     * reported.
+     *
+     * <p>The wire form is a list terminated by {@code 0xFF}: an index, the id of the serializer that
+     * reads it, and the value. Both numbers here are read out of the server's own bytecode rather
+     * than assumed - {@code EntityDataSerializers} registers {@code ITEM_STACK} eighth, and
+     * {@code Entity} defines eight fields of its own before {@code ItemEntity} adds this one.
+     */
+    public byte[] entityItem(int entityId, ItemStack item) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(ITEM_ENTITY_STACK_INDEX)
+                    .writeVarInt(ITEM_STACK_SERIALIZER);
+            writeItem(output, item);
+            output.writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    /** Where {@code ItemEntity} puts its stack: the first index after the eight every entity has. */
+    private static final int ITEM_ENTITY_STACK_INDEX = 8;
+    /** {@code EntityDataSerializers.ITEM_STACK}, the eighth serializer registered. */
+    private static final int ITEM_STACK_SERIALIZER = 7;
+    /** The index that ends an entity data list, which is not an index. */
+    private static final int END_OF_ENTITY_DATA = 0xFF;
 
     /** Set Held Slot {@code 0x69}: which of the nine hotbar slots the player is holding. */
     public byte[] setHeldSlot(int slot) throws JavaProtocolException {

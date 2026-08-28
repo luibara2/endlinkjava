@@ -20,7 +20,9 @@ import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.packet.AddItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
@@ -246,6 +248,8 @@ public final class PluginTestMain {
                 this::backendBlockUpdatesReachTheClient);
         test("the hearts, the hunger and dying reach the client",
                 this::healthAndDeathReachTheClient);
+        test("a dropped stack is drawn and being hurt makes a noise",
+                this::droppedItemsAndHurtEventsReachTheClient);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -3740,10 +3744,18 @@ public final class PluginTestMain {
             // the screen waits for it rather than opening with nothing to say.
             acceptor.transport.get().sendToFrontend(playerAttributes(42L,
                     new AttributeData("minecraft:health", 0F, 20F, 0F)));
+            RespawnPacket searching = new RespawnPacket();
+            searching.setState(RespawnPacket.State.SERVER_SEARCHING);
+            searching.setPosition(Vector3f.from(8.5F, 70F, 8.5F));
+            searching.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(searching);
             DeathInfoPacket died = new DeathInfoPacket();
             died.setCauseAttackName("death.attack.mob");
             died.getMessageList().add("_Canonical_1");
-            died.getMessageList().add("Spider");
+            // What killed the player arrives as Bedrock's own translation key with a % in front of
+            // it, which a Java client neither strips nor knows: the screen read "was slain by
+            // %entity.zombie.name" until this was translated rather than passed through.
+            died.getMessageList().add("%entity.zombie.name");
             acceptor.transport.get().sendToFrontend(died);
 
             JavaPacketReader empty = new JavaPacketReader(readUntil(client, 0x68));
@@ -3753,17 +3765,27 @@ public final class PluginTestMain {
                     "and the death screen names the client's own player, which is the only id it"
                             + " will draw a screen for");
             byte[] component = killed.readRemaining();
-            check(new String(component, java.nio.charset.StandardCharsets.ISO_8859_1)
-                            .contains("death.attack.mob"),
+            String drawn = new String(component, java.nio.charset.StandardCharsets.ISO_8859_1);
+            check(drawn.contains("death.attack.mob"),
                     "carrying the key both editions name that death by, rather than a sentence"
                             + " assembled here in one language");
+            check(drawn.contains("entity.minecraft.zombie"),
+                    "and what killed them written the way this edition spells it");
+            check(!drawn.contains("%entity"),
+                    "with the other edition's marker gone, rather than shown to the player");
 
             // Pressing respawn. Nothing brings either edition back without it.
             client.send(clientCommand(0), FRAME_BYTES);
             PlayerActionPacket asked = awaitPacket(
                     acceptor, PlayerActionPacket.class, "the respawn request reaches the backend");
-            equal(PlayerActionType.RESPAWN, asked.getAction(),
-                    "as the action a Bedrock backend is waiting for");
+            equal(PlayerActionType.RESPAWN, asked.getAction(), "as the button that was pressed");
+            RespawnPacket answered = awaitPacket(
+                    acceptor, RespawnPacket.class, "and the answer to the backend's own question");
+            equal(RespawnPacket.State.CLIENT_READY, answered.getState(),
+                    "a backend says SERVER_SEARCHING on death and then stops: it is waiting to be"
+                            + " told the client is ready, and says SERVER_READY only once it has"
+                            + " been. The action alone left the player dead on the server and alive"
+                            + " on their own screen");
 
             RespawnPacket ready = new RespawnPacket();
             ready.setState(RespawnPacket.State.SERVER_READY);
@@ -3813,6 +3835,70 @@ public final class PluginTestMain {
         packet.writeVarInt(0x0c).writeVarInt(action);
         return packet.toByteArray();
     }
+    /**
+     * A dropped stack is drawn, and hurting something makes a noise.
+     *
+     * <p>Two survival complaints with one root each. An item entity carrying no item draws as
+     * nothing at all, so a stack could be walked over and picked up and never seen. And
+     * <b>Bedrock's client makes a mob's sounds itself</b> - so its server sends none of them, there
+     * is nothing to translate into a Java {@code sound}, and a player heard silence however long the
+     * sound table was. What crosses is the event, and each client plays its own.
+     */
+    private void droppedItemsAndHurtEventsReachTheClient() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            AddItemEntityPacket dropped = new AddItemEntityPacket();
+            dropped.setRuntimeEntityId(900L);
+            dropped.setUniqueEntityId(900L);
+            dropped.setPosition(Vector3f.from(4.5F, 65F, 4.5F));
+            dropped.setItemInHand(bedrockItem("minecraft:compass", 1));
+            acceptor.transport.get().sendToFrontend(dropped);
+
+            JavaPacketReader added = new JavaPacketReader(readUntil(client, 0x01));
+            int itemEntityId = added.readVarInt();
+            added.readLong();
+            added.readLong();
+            equal(Java776Facts.load().entityTypeId("minecraft:item").getAsInt(), added.readVarInt(),
+                    "a dropped stack is spawned as an item entity");
+
+            JavaPacketReader furnished = new JavaPacketReader(readUntil(client, 0x63));
+            equal(itemEntityId, furnished.readVarInt(),
+                    "and is then furnished, because an item entity holding nothing draws as nothing"
+                            + " at all - which is a stack that can be picked up and never seen");
+            equal(8, furnished.readByte() & 0xFF, "at the index ItemEntity keeps its stack in");
+            equal(7, furnished.readVarInt(), "with the serializer that reads an item stack");
+            equal(1, furnished.readVarInt(), "one of them");
+            equal(1063, furnished.readVarInt(), "and it is the compass that was dropped");
+
+            // Hurting the player. Bedrock sends no sound for this; Java's client makes its own once
+            // it is told there was damage.
+            EntityEventPacket hurt = new EntityEventPacket();
+            hurt.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.HURT);
+            hurt.setRuntimeEntityId(42L);
+            acceptor.transport.get().sendToFrontend(hurt);
+
+            JavaPacketReader damaged = new JavaPacketReader(readUntil(client, 0x19));
+            equal(1, damaged.readVarInt(), "the damage is about the client's own player");
+            equal(Java776Facts.load().catalog()
+                            .entryIndex("minecraft:damage_type", "minecraft:generic").getAsInt(),
+                    damaged.readVarInt(),
+                    "named as generic damage, which is what the other edition's event says and all"
+                            + " it says - and is a damage type every entity has a hurt sound for");
+        }
+    }
+
     /**
      * A Bedrock form, read the way the hub really writes one.
      *

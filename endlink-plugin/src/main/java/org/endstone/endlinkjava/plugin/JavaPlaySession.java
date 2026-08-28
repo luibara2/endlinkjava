@@ -63,6 +63,9 @@ import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CommandRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AddItemEntityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType;
 import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
@@ -380,6 +383,11 @@ final class JavaPlaySession {
     private final java.util.concurrent.atomic.AtomicInteger inventoryStateId =
             new java.util.concurrent.atomic.AtomicInteger();
     private final int playerEntityType;
+    /** What a stack lying on the ground is drawn as, which is an entity of its own on both sides. */
+    private final int itemEntityType;
+    /** The damage a client is told about when the other edition does not say what did it. */
+    private final int genericDamageTypeId;
+    private static final String DAMAGE_TYPE_REGISTRY = "minecraft:damage_type";
     private final java.util.Set<String> unhandledLogged =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -561,6 +569,16 @@ final class JavaPlaySession {
     private boolean dead;
     /** When the health reached zero, while the message that names the death is still awaited. */
     private long diedAt;
+    /** Where the backend last said it would put the player back, from its own respawn handshake. */
+    private Vector3f respawnPosition;
+    /**
+     * What each dropped stack on the ground is, by the backend's own id for it.
+     *
+     * <p>Kept because the stack is not in the spawn packet Java sends: it is a data field that
+     * follows, and the same field has to follow again when everything tracked is drawn afresh after
+     * a world change.
+     */
+    private final Map<Long, ItemStack> droppedItems = new LinkedHashMap<>();
     /** No interaction is waiting to be acknowledged. A real sequence is not negative. */
     private static final int NO_SEQUENCE = -1;
     /**
@@ -573,7 +591,19 @@ final class JavaPlaySession {
     /** The interaction whose acknowledgement is waiting on a block, guarded by positionLock. */
     private int heldAckSequence = NO_SEQUENCE;
     private long heldAckBlock;
+    /** The other block one interaction can change: the face a placed block lands against. */
+    private long heldAckAlsoBlock;
     private long heldAckAt;
+
+    /**
+     * Where a block placed against each face lands, in Java's own face order.
+     *
+     * <p>{@code DOWN, UP, NORTH, SOUTH, WEST, EAST} - which is Bedrock's numbering too, so the face
+     * itself crosses unchanged and only this offset is needed.
+     */
+    private static final int[] FACE_X = {0, 0, 0, 0, -1, 1};
+    private static final int[] FACE_Y = {-1, 1, 0, 0, 0, 0};
+    private static final int[] FACE_Z = {0, 0, -1, 1, 0, 0};
     /** The teleport the client has yet to confirm, or {@link #NO_TELEPORT}. */
     private int pendingTeleportId = SPAWN_TELEPORT_ID;
     private int lastTeleportId = SPAWN_TELEPORT_ID;
@@ -620,6 +650,11 @@ final class JavaPlaySession {
         );
         this.joints = Java776Connections.load();
         this.playerEntityType = facts.requireEntityTypeId("minecraft:player");
+        this.itemEntityType = facts.requireEntityTypeId("minecraft:item");
+        this.genericDamageTypeId = facts.catalog()
+                .entryIndex(DAMAGE_TYPE_REGISTRY, "minecraft:generic")
+                .orElseThrow(() -> new JavaProtocolException(
+                        "generated catalog has no minecraft:generic damage type"));
         this.inventory = new BedrockInventory(facts);
         this.clocks = new BedrockWorldClocks(facts.catalog());
     }
@@ -1523,6 +1558,10 @@ final class JavaPlaySession {
             onBackendSubChunkBlocks(blocks);
             return;
         }
+        if (packet instanceof EntityEventPacket event) {
+            onBackendEntityEvent(event);
+            return;
+        }
         if (packet instanceof UpdateAttributesPacket attributes) {
             onBackendAttributes(attributes);
             return;
@@ -1595,6 +1634,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof AddEntityPacket add) {
             onAddEntity(add);
+            return;
+        }
+        if (packet instanceof AddItemEntityPacket item) {
+            onAddItemEntity(item);
             return;
         }
         if (packet instanceof MoveEntityAbsolutePacket move) {
@@ -1937,6 +1980,56 @@ final class JavaPlaySession {
                 ("endlinkjava:entity:" + uniqueEntityId).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * A stack lying on the ground, which is a whole entity on both editions and its own packet here.
+     *
+     * <p>It is spawned like any other entity and then <em>furnished</em>: an item entity carrying no
+     * item draws as nothing at all, so a player can walk over a dropped stack, pick it up, and never
+     * have seen it. That is the one field {@link Java776ClientboundEncoder#entityItem} carries.
+     */
+    private void onAddItemEntity(AddItemEntityPacket packet) {
+        Vector3f position = packet.getPosition();
+        if (position == null) {
+            return;
+        }
+        ItemStack stack;
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            stack = inventory.translate(packet.getItemInHand()).orElse(null);
+            if (stack == null) {
+                // An item this edition has no counterpart for. Drawing an empty entity would be a
+                // stack the player cannot see and cannot explain; the log names it once.
+                noteUntranslatedItem(packet.getItemInHand());
+                return;
+            }
+            tracked = entities.spawn(
+                    packet.getRuntimeEntityId(),
+                    packet.getUniqueEntityId(),
+                    entityUuid(packet.getUniqueEntityId()),
+                    position.getX(),
+                    position.getY(),
+                    position.getZ(),
+                    0F,
+                    0F,
+                    0F,
+                    itemEntityType);
+            if (tracked == null) {
+                logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
+                return;
+            }
+            if (droppedItems.size() < MAX_DRAWN_ITEM_ENTITIES) {
+                droppedItems.put(packet.getRuntimeEntityId(), stack);
+            }
+            if (!joined) {
+                return;
+            }
+        }
+        sendSpawn(tracked);
+    }
+
+    /** How many dropped stacks are remembered so they can be drawn again after a rejoin. */
+    private static final int MAX_DRAWN_ITEM_ENTITIES = 512;
+
     private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
         try {
             channel.write(encoder.addEntity(
@@ -1952,6 +2045,15 @@ final class JavaPlaySession {
                     0));
             // A body spawns facing where its own head already points, and Java is told the two apart.
             channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
+            ItemStack carried;
+            synchronized (bedrockLock) {
+                carried = droppedItems.get(tracked.runtimeEntityId());
+            }
+            if (carried != null) {
+                // Sent here rather than beside the spawn so that a rejoin, which draws everything
+                // already tracked, furnishes them too.
+                channel.write(encoder.entityItem(tracked.entityId(), carried));
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }
@@ -2159,6 +2261,7 @@ final class JavaPlaySession {
             // is built around that answer, so it is built again rather than reused.
             chunkReader = null;
             entities.clear();
+            droppedItems.clear();
             profileNames.clear();
             board = scoreboard.clear();
             inventoryKnown = inventory.isKnown();
@@ -3068,8 +3171,17 @@ final class JavaPlaySession {
     private void onJavaUseItemOn(UseItemOn use) {
         // Held rather than sent: a placed block is a prediction too, and releasing it before the
         // backend has said what the block became puts the old one back for a frame.
+        //
+        // Two positions, because a placed block is not the block that was clicked: it lands against
+        // the face of it. Waiting on the clicked one alone meant every placement waited out the
+        // whole deadline and was then answered with a state the client had never been sent - which
+        // is a block that appears and vanishes, sometimes.
         acknowledgeAfterTheBlockChanges(
-                use.sequence(), use.blockX(), use.blockY(), use.blockZ());
+                use.sequence(),
+                use.blockX(), use.blockY(), use.blockZ(),
+                use.blockX() + FACE_X[use.face()],
+                use.blockY() + FACE_Y[use.face()],
+                use.blockZ() + FACE_Z[use.face()]);
         if (!frontend.isOpen() || use.hand() != Java776Packets.MAIN_HAND) {
             return;
         }
@@ -3099,7 +3211,9 @@ final class JavaPlaySession {
         if (action.action() == Java776Packets.PlayerActionType.START_DESTROY_BLOCK
                 || action.action() == Java776Packets.PlayerActionType.STOP_DESTROY_BLOCK) {
             acknowledgeAfterTheBlockChanges(
-                    action.sequence(), action.blockX(), action.blockY(), action.blockZ());
+                    action.sequence(),
+                    action.blockX(), action.blockY(), action.blockZ(),
+                    action.blockX(), action.blockY(), action.blockZ());
         } else {
             acknowledge(action.sequence());
         }
@@ -3715,10 +3829,41 @@ final class JavaPlaySession {
         }
         List<Java776Text> arguments = new ArrayList<>(parameters.size());
         for (String parameter : parameters) {
-            arguments.add(Java776Text.literal(parameter));
+            arguments.add(deathParameter(parameter));
         }
         return Java776Text.translatable(cause, arguments);
     }
+
+    /**
+     * One substitution in a death message, which is not always a name.
+     *
+     * <p>What killed the player arrives as Bedrock's own translation key with a {@code %} in front
+     * of it - {@code %entity.zombie.name} - and a Java client neither strips the {@code %} nor knows
+     * the key, so the screen read "was slain by %entity.zombie.name". Java spells the same mob
+     * {@code entity.minecraft.zombie}, which is the same fact written the other edition's way.
+     *
+     * <p>Anything else keeps its text, less the {@code %}: a player's name is already a name, and a
+     * key this does not recognise is better shown than mangled.
+     */
+    private static Java776Text deathParameter(String parameter) {
+        if (parameter == null || parameter.isEmpty() || parameter.charAt(0) != BEDROCK_KEY_MARK) {
+            return Java776Text.literal(parameter == null ? "" : parameter);
+        }
+        String key = parameter.substring(1);
+        if (key.startsWith(BEDROCK_ENTITY_PREFIX) && key.endsWith(BEDROCK_ENTITY_SUFFIX)) {
+            String name = key.substring(
+                    BEDROCK_ENTITY_PREFIX.length(), key.length() - BEDROCK_ENTITY_SUFFIX.length());
+            if (!name.isEmpty() && name.indexOf('.') < 0) {
+                return Java776Text.translatable("entity.minecraft." + name, List.of());
+            }
+        }
+        return Java776Text.literal(key);
+    }
+
+    /** What Bedrock puts in front of a translation key it expects its own client to resolve. */
+    private static final char BEDROCK_KEY_MARK = '%';
+    private static final String BEDROCK_ENTITY_PREFIX = "entity.";
+    private static final String BEDROCK_ENTITY_SUFFIX = ".name";
 
     /**
      * Puts the death screen in front of the player and stops pretending they are alive.
@@ -3777,22 +3922,34 @@ final class JavaPlaySession {
         if (command.action() != Java776Packets.ClientCommand.PERFORM_RESPAWN) {
             return;
         }
+        Vector3f where;
         synchronized (bedrockLock) {
             if (!dead) {
                 return;
             }
+            where = respawnPosition;
         }
         if (!frontend.isOpen()) {
             return;
         }
-        PlayerActionPacket respawn = new PlayerActionPacket();
-        respawn.setAction(PlayerActionType.RESPAWN);
-        respawn.setRuntimeEntityId(bedrockRuntimeEntityId);
-        respawn.setBlockPosition(Vector3i.ZERO);
-        respawn.setResultPosition(Vector3i.ZERO);
-        respawn.setFace(0);
-        frontend.sendToProxy(respawn);
-        safeLog("EndlinkJava asked the backend to respawn the player");
+        PlayerActionPacket pressed = new PlayerActionPacket();
+        pressed.setAction(PlayerActionType.RESPAWN);
+        pressed.setRuntimeEntityId(bedrockRuntimeEntityId);
+        pressed.setBlockPosition(Vector3i.ZERO);
+        pressed.setResultPosition(Vector3i.ZERO);
+        pressed.setFace(0);
+        frontend.sendToProxy(pressed);
+
+        // And the answer to the question the backend actually asked. It says SERVER_SEARCHING on
+        // death and then stops - it is not searching, it is waiting to be told the client is ready,
+        // and it says SERVER_READY only once it has been. The action above alone left a player dead
+        // on the server and alive on their own screen for as long as they cared to wait.
+        RespawnPacket ready = new RespawnPacket();
+        ready.setState(RespawnPacket.State.CLIENT_READY);
+        ready.setPosition(where == null ? Vector3f.ZERO : where);
+        ready.setRuntimeEntityId(bedrockRuntimeEntityId);
+        frontend.sendToProxy(ready);
+        safeLog("EndlinkJava asked the backend to respawn the player at " + where);
     }
 
     /**
@@ -3803,6 +3960,14 @@ final class JavaPlaySession {
      * would tear down a world the client is still building.
      */
     private void onBackendRespawn(RespawnPacket packet) {
+        if (packet.getState() == RespawnPacket.State.SERVER_SEARCHING) {
+            // Where the backend is thinking of putting them. It is the death position at first and
+            // the real spawn later; the client's answer carries whichever was last said.
+            synchronized (bedrockLock) {
+                respawnPosition = packet.getPosition();
+            }
+            return;
+        }
         if (packet.getState() != RespawnPacket.State.SERVER_READY) {
             return;
         }
@@ -3838,6 +4003,52 @@ final class JavaPlaySession {
     private static final int BLOCK_LAYER = 0;
     /** Bedrock's second layer, which holds the water a Java block state carries inside itself. */
     private static final int LIQUID_LAYER = 1;
+
+    /**
+     * Something was hurt or died, which is where nearly every sound in survival comes from.
+     *
+     * <p>**Bedrock's client makes a mob's sounds itself** - its ambience, its footsteps, its cry
+     * when it is hit - so its server sends none of them and there is nothing on this wire to
+     * translate into a Java {@code sound}. A Java client makes those sounds itself too, but only
+     * when it is told the thing was damaged or died. So the sounds are not carried across; the
+     * <em>events</em> are, and each client plays its own.
+     *
+     * <p>That is why a survival player heard nothing at all: the sound table was not short of
+     * entries, the packets it reads were never being sent.
+     */
+    private void onBackendEntityEvent(EntityEventPacket packet) {
+        EntityEventType type = packet.getType();
+        if (type != EntityEventType.HURT && type != EntityEventType.DEATH) {
+            return;
+        }
+        int entityId;
+        synchronized (bedrockLock) {
+            if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+                entityId = JAVA_ENTITY_ID;
+            } else {
+                BedrockEntityTracker.Tracked tracked =
+                        entities.byRuntimeId(packet.getRuntimeEntityId());
+                if (tracked == null) {
+                    return;
+                }
+                entityId = tracked.entityId();
+            }
+        }
+        try {
+            if (type == EntityEventType.DEATH) {
+                channel.write(encoder.entityEvent(
+                        entityId, Java776ClientboundEncoder.ENTITY_EVENT_DEATH));
+                return;
+            }
+            // The damage type decides the sound the client picks. Bedrock's event does not say what
+            // did the damage, so the generic one is named: it is the honest answer and it is the
+            // one every entity has a hurt sound for.
+            channel.write(encoder.damageEvent(entityId, genericDamageTypeId));
+            channel.write(encoder.hurtAnimation(entityId, 0F));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an entity event: " + exception);
+        }
+    }
 
     /**
      * A sound the backend played somewhere in the world.
@@ -4153,12 +4364,14 @@ final class JavaPlaySession {
      * {@link #BLOCK_ACK_DEADLINE_MILLIS}, because plenty of interactions change no block at all and
      * a client that is never answered stops predicting anything.
      */
-    private void acknowledgeAfterTheBlockChanges(int sequence, int x, int y, int z) {
+    private void acknowledgeAfterTheBlockChanges(
+            int sequence, int x, int y, int z, int alsoX, int alsoY, int alsoZ) {
         int previous;
         synchronized (positionLock) {
             previous = heldAckSequence;
             heldAckSequence = sequence;
             heldAckBlock = blockKey(x, y, z);
+            heldAckAlsoBlock = blockKey(alsoX, alsoY, alsoZ);
             heldAckAt = System.nanoTime();
         }
         if (previous != NO_SEQUENCE) {
@@ -4172,7 +4385,9 @@ final class JavaPlaySession {
     private void releaseHeldAck(int x, int y, int z) {
         int sequence;
         synchronized (positionLock) {
-            if (heldAckSequence == NO_SEQUENCE || heldAckBlock != blockKey(x, y, z)) {
+            long changed = blockKey(x, y, z);
+            if (heldAckSequence == NO_SEQUENCE
+                    || (heldAckBlock != changed && heldAckAlsoBlock != changed)) {
                 return;
             }
             sequence = heldAckSequence;

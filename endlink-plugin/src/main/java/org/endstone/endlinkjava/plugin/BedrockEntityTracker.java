@@ -68,6 +68,11 @@ final class BedrockEntityTracker {
             return entityId;
         }
 
+        /** The backend's own id for this entity, which is what its later packets name it by. */
+        long runtimeEntityId() {
+            return runtimeEntityId;
+        }
+
         UUID entityUuid() {
             return entityUuid;
         }
