@@ -152,6 +152,22 @@ final class BedrockEntityTracker {
     }
 
     /**
+     * The entity a Java client is talking about, or null for one it should not know.
+     *
+     * <p>The other direction: a Java client names what it hits by the id this side handed out, and
+     * the backend only understands its own. Walking the entities is cheap next to what a hit costs -
+     * a player can only hit what is drawn, and what is drawn is bounded.
+     */
+    Tracked byEntityId(int entityId) {
+        for (Tracked tracked : byRuntimeId.values()) {
+            if (tracked.entityId() == entityId) {
+                return tracked;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Moves a tracked entity, naming only what changed.
      *
      * <p>A null coordinate or angle means the other edition left it out, which means it has not

@@ -130,6 +130,8 @@ public final class Java776ServerboundDecoder {
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x12 -> decodeContainerClick(input);
             case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
+            case 0x01 -> new Java776Packets.Attack(nonNegative(input.readVarInt(), "entity id"));
+            case 0x1a -> decodeInteract(input);
             case 0x0c -> new Java776Packets.ClientCommand(
                     range(input.readVarInt(), 0, 2, "client command action"));
             case 0x0d -> new TickEnd();
@@ -403,6 +405,22 @@ public final class Java776ServerboundDecoder {
         return new HashedStack(true, itemId, itemCount, added, removed);
     }
 
+    /**
+     * Right-clicking an entity: who, which hand, where on it, and whether they were sneaking.
+     *
+     * <p>The position is {@code Vec3.LP_STREAM_CODEC} - three floats rather than three doubles,
+     * which is the low-precision form this packet has always used for a point on an entity.
+     */
+    private Java776Packets.Interact decodeInteract(JavaPacketReader input)
+            throws JavaProtocolException {
+        int entityId = nonNegative(input.readVarInt(), "entity id");
+        int hand = hand(input.readVarInt());
+        float x = finite(input.readFloat());
+        float y = finite(input.readFloat());
+        float z = finite(input.readFloat());
+        return new Java776Packets.Interact(entityId, hand, x, y, z, input.readBoolean());
+    }
+
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
     private static int blockX(long packed) {
         return (int) (packed >> 38);
@@ -421,6 +439,14 @@ public final class Java776ServerboundDecoder {
     }
 
     /** Where on a block's own face the ray landed, each axis measured from the block's corner. */
+    /** A coordinate on an entity, which is unbounded but must still be a number. */
+    private static float finite(float value) throws JavaProtocolException {
+        if (!Float.isFinite(value)) {
+            throw new JavaProtocolException("a point on an entity must be finite");
+        }
+        return value;
+    }
+
     private static float cursor(float value) throws JavaProtocolException {
         if (!Float.isFinite(value) || value < -1F || value > 2F) {
             throw new JavaProtocolException("Block hit cursor is non-finite or outside its block");

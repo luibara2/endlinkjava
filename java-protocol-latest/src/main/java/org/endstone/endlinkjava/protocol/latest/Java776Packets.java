@@ -293,6 +293,30 @@ public final class Java776Packets {
     }
 
     /**
+     * Hitting something, which 26.2 gives a packet of its own.
+     *
+     * <p>Older versions carried attacking and interacting in one {@code interact} packet with an
+     * action inside it; this one splits them, and the attack carries nothing but who was hit - not
+     * even which hand, because only one hand can swing.
+     */
+    public record Attack(int entityId) implements Serverbound {
+    }
+
+    /**
+     * Right-clicking something: a name tag on a mob, a villager's trades, a boat.
+     *
+     * <p>{@code x}, {@code y} and {@code z} are where on the entity the click landed, measured from
+     * its own position - the same quantity Bedrock wants, so it crosses unchanged.
+     */
+    public record Interact(
+            int entityId, int hand, float x, float y, float z, boolean usingSecondaryAction)
+            implements Serverbound {
+        public Interact {
+            requireHand(hand);
+        }
+    }
+
+    /**
      * The player asking for something the client has no packet of its own for.
      *
      * <p>Only one of its three actions matters here: {@code PERFORM_RESPAWN}, which is the button on

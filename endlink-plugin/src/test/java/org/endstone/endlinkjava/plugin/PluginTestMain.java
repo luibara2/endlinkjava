@@ -20,6 +20,7 @@ import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.packet.AddEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
 import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket;
@@ -250,6 +251,7 @@ public final class PluginTestMain {
                 this::healthAndDeathReachTheClient);
         test("a dropped stack is drawn and being hurt makes a noise",
                 this::droppedItemsAndHurtEventsReachTheClient);
+        test("hitting a mob reaches the backend", this::hittingAMobReachesTheBackend);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
@@ -3798,6 +3800,17 @@ public final class PluginTestMain {
             JavaPacketReader restored = new JavaPacketReader(readUntil(client, 0x68));
             equal(20F, restored.readFloat(), "with its hearts back");
             equal(20, restored.readVarInt(), "and its hunger");
+
+            // And the world is asked for again. A Java respawn makes the client throw its whole
+            // level away, and the backend will not send it again - it believes this client already
+            // has those columns, and by its own account it is right. Nobody volunteers them, so the
+            // respawn button led to "Loading terrain..." for ever until they were asked for.
+            SubChunkRequestPacket wanted = awaitPacket(
+                    acceptor, SubChunkRequestPacket.class, "the world is asked for again");
+            equal(0, wanted.getSubChunkPosition().getX(),
+                    "starting with the column the player is standing in, which is the one that ends"
+                            + " the loading screen");
+            equal(0, wanted.getSubChunkPosition().getZ(), "on both axes");
         }
     }
 
@@ -3897,6 +3910,69 @@ public final class PluginTestMain {
                     "named as generic damage, which is what the other edition's event says and all"
                             + " it says - and is a damage type every entity has a hurt sound for");
         }
+    }
+
+    /**
+     * Hitting a mob, which nothing did until a survival player tried it.
+     *
+     * <p>A Java client names what it hit by the id this side handed out when it drew the thing, and
+     * the backend knows only its own - so the whole of this is a lookup and one packet, and an id
+     * that names nothing drawn has to be dropped rather than guessed at: a hit sent for a runtime id
+     * this side invented would land on whatever the backend happens to have there.
+     */
+    private void hittingAMobReachesTheBackend() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            AddEntityPacket zombie = new AddEntityPacket();
+            zombie.setRuntimeEntityId(777L);
+            zombie.setUniqueEntityId(777L);
+            zombie.setIdentifier("minecraft:zombie");
+            zombie.setPosition(Vector3f.from(3.5F, 65F, 3.5F));
+            zombie.setRotation(Vector2f.ZERO);
+            zombie.setMotion(Vector3f.ZERO);
+            acceptor.transport.get().sendToFrontend(zombie);
+
+            JavaPacketReader drawn = new JavaPacketReader(readUntil(client, 0x01));
+            int javaEntityId = drawn.readVarInt();
+
+            client.send(attackEntity(javaEntityId), FRAME_BYTES);
+            InventoryTransactionPacket hit = awaitPacket(
+                    acceptor, InventoryTransactionPacket.class, "the hit reaches the backend");
+            equal(InventoryTransactionType.ITEM_USE_ON_ENTITY, hit.getTransactionType(),
+                    "a hit is a transaction against the entity");
+            equal(BedrockItemActions.ENTITY_ATTACK, hit.getActionType(),
+                    "of the kind the capture shows for a left click");
+            equal(777L, hit.getRuntimeEntityId(),
+                    "naming the backend's own id for the mob, not the one this side handed the"
+                            + " client - a hit sent with the wrong one lands on whatever the backend"
+                            + " happens to have there");
+
+            // An id that was never drawn is refused rather than translated into some other entity.
+            client.send(attackEntity(javaEntityId + 500), FRAME_BYTES);
+            client.send(chatMessage("still here"), FRAME_BYTES);
+            TextPacket after = awaitPacket(
+                    acceptor, TextPacket.class, "the session survives an unknown entity");
+            equal("still here", after.getMessage(), "and goes on relaying");
+        }
+    }
+
+    /** Java's {@code attack}: who was hit, and nothing else. */
+    private static byte[] attackEntity(int entityId) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(16);
+        packet.writeVarInt(0x01).writeVarInt(entityId);
+        return packet.toByteArray();
     }
 
     /**

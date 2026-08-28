@@ -844,6 +844,33 @@ final class JavaPlaySession {
         }
     }
 
+    /**
+     * Asks the backend for every column the player can see from where they are.
+     *
+     * <p>Nearest first, because the column the player is standing in is the one that ends the
+     * loading screen and everything else is scenery. The request pipeline holds what it cannot send
+     * at once, so this costs a burst of nothing: it fills the same queue an arriving view fills.
+     */
+    private void requestColumnsAround(BedrockDimension bedrockDimension) {
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        for (int radius = 0; radius <= CHUNK_RADIUS; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+                        // Only the ring at this distance; the ones inside it have been asked for.
+                        continue;
+                    }
+                    requestSubChunks(centreX + dx, centreZ + dz, bedrockDimension);
+                }
+            }
+        }
+    }
+
     /** Sends the requests that were held back, now that columns have completed. */
     private void requestDeferredColumns(BedrockDimension bedrockDimension) {
         while (frontend.isOpen()) {
@@ -1318,6 +1345,11 @@ final class JavaPlaySession {
             onJavaPlayerAction(action);
         } else if (packet instanceof ContainerClick click) {
             onJavaContainerClick(click);
+        } else if (packet instanceof Java776Packets.Attack attack) {
+            onJavaAttackEntity(attack.entityId(), true, null);
+        } else if (packet instanceof Java776Packets.Interact interact) {
+            onJavaAttackEntity(interact.entityId(), false,
+                    Vector3f.from(interact.x(), interact.y(), interact.z()));
         } else if (packet instanceof Java776Packets.ClientCommand command) {
             onJavaClientCommand(command);
         } else if (packet instanceof ContainerClose close) {
@@ -3201,6 +3233,46 @@ final class JavaPlaySession {
     }
 
     /**
+     * Hitting or right-clicking another entity, which nothing here did until now.
+     *
+     * <p>A Java client names what it hit by the id this side handed out when it drew the thing, and
+     * the backend only knows its own - so the whole of this is a lookup and one packet. An id that
+     * names nothing drawn is dropped rather than guessed at: the entity was never spawned here, and
+     * a hit sent for a runtime id this side invented would land on whatever the backend happens to
+     * have there.
+     *
+     * <p>The swing is not sent from here. A Java client sends {@code swing} beside its attack and
+     * that already becomes the {@code AnimatePacket} the capture shows first; sending another would
+     * be an arm swung twice.
+     */
+    private void onJavaAttackEntity(int entityId, boolean attacking, Vector3f clickPosition) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        long target;
+        int slot;
+        ItemData held;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked tracked = entities.byEntityId(entityId);
+            if (tracked == null) {
+                logOnce("interact with an unknown entity",
+                        "was asked to touch an entity it never drew");
+                return;
+            }
+            target = tracked.runtimeEntityId();
+            slot = inventory.heldHotbarSlot();
+            held = inventory.rawHotbarItem(slot);
+        }
+        frontend.sendToProxy(BedrockItemActions.useOnEntity(
+                target, attacking, slot, held, eyePosition(), clickPosition));
+        if (attacking) {
+            // A hit can break what is held and can be answered by the backend handing something
+            // back, and the client has already drawn the swing.
+            notePredictedInventoryChange();
+        }
+    }
+
+    /**
      * Everything else a player does with their hands.
      *
      * <p>Three quite different things arrive as this one packet, and each becomes a different shape
@@ -3991,6 +4063,13 @@ final class JavaPlaySession {
             // spawn a thousand blocks off.
             enterWorld(target, packet.getPosition());
             writeHealth();
+            // And ask for the world back. A Java respawn makes the client throw its whole level
+            // away, and the backend will not send it again: it believes this client already has
+            // those columns, and by its own account it is right - it sent them before the player
+            // died, a few dozen blocks from where they are standing now. Nobody volunteers them, so
+            // they are asked for, and the one the player is standing in is what ends the loading
+            // screen. Without this the respawn button leads to "Loading terrain..." for ever.
+            requestColumnsAround(target);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not respawn the Java client: " + exception);
         }

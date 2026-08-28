@@ -143,6 +143,41 @@ final class BedrockItemActions {
     }
 
     /**
+     * Hitting or right-clicking another entity.
+     *
+     * <p>This is the shape the capture beside a real client shows for a left click on one of the
+     * hub's NPCs: an {@code AnimatePacket} for the swing, which the Java client's own {@code swing}
+     * already produces, and then this - the target named by the backend's own runtime id, with the
+     * held item, because a server decides what a hit means from the item it handed out.
+     *
+     * @param attacking true for a hit, false for a right click
+     * @param clickPosition where on the entity the click landed, from the entity's own position
+     */
+    static InventoryTransactionPacket useOnEntity(
+            long targetRuntimeEntityId,
+            boolean attacking,
+            int hotbarSlot,
+            ItemData item,
+            Vector3f eyePosition,
+            Vector3f clickPosition
+    ) {
+        InventoryTransactionPacket transaction = new InventoryTransactionPacket();
+        transaction.setTransactionType(InventoryTransactionType.ITEM_USE_ON_ENTITY);
+        transaction.setActionType(attacking ? ENTITY_ATTACK : ENTITY_INTERACT);
+        transaction.setRuntimeEntityId(targetRuntimeEntityId);
+        transaction.setHotbarSlot(hotbarSlot);
+        transaction.setItemInHand(item == null ? ItemData.AIR : item);
+        transaction.setPlayerPosition(eyePosition);
+        transaction.setClickPosition(clickPosition == null ? Vector3f.ZERO : clickPosition);
+        return transaction;
+    }
+
+    /** {@code ITEM_USE_ON_ENTITY} right-clicking something. */
+    static final int ENTITY_INTERACT = 0;
+    /** {@code ITEM_USE_ON_ENTITY} hitting it, which is what the capture shows for a left click. */
+    static final int ENTITY_ATTACK = 1;
+
+    /**
      * Letting go of a held item, which is what fires a drawn bow.
      *
      * <p>The position field this one carries is the <em>head</em> rather than the player: it is a
