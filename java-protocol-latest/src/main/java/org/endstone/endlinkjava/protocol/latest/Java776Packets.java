@@ -398,6 +398,19 @@ public final class Java776Packets {
         }
     }
 
+    /**
+     * A click on an entry of the recipe book.
+     *
+     * <p>The client fills in nothing of its own: it names the entry it was shown and waits to be
+     * told what the grid now holds. {@code recipeDisplayId} is this side's own numbering out of
+     * Recipe Book Add, not the backend's recipe network id, which a Java client never sees.
+     *
+     * @param useMaxItems whether the player was holding shift, which lays out as many as will fit
+     */
+    public record PlaceRecipe(int containerId, int recipeDisplayId, boolean useMaxItems)
+            implements Serverbound {
+    }
+
     private static void requireHand(int hand) {
         if (hand != MAIN_HAND && hand != OFF_HAND) {
             throw new IllegalArgumentException("a hand is 0 or 1");

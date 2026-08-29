@@ -130,6 +130,12 @@ public final class Java776ServerboundDecoder {
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x12 -> decodeContainerClick(input);
             case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
+            // Place Recipe: a click on an entry of the recipe book, which asks the server to lay
+            // the recipe out in the grid. A Java client fills nothing in itself.
+            case 0x27 -> new Java776Packets.PlaceRecipe(
+                    nonNegative(input.readVarInt(), "container id"),
+                    nonNegative(input.readVarInt(), "recipe display id"),
+                    input.readBoolean());
             case 0x01 -> new Java776Packets.Attack(nonNegative(input.readVarInt(), "entity id"));
             case 0x1a -> decodeInteract(input);
             case 0x0c -> new Java776Packets.ClientCommand(

@@ -794,6 +794,8 @@ final class JavaPlaySession {
             sendWorldClocks(gameTime, worldClocks);
         }
         writeScoreboard(board);
+        // The backend's recipe list arrives long before the client is ready to be told about it.
+        sendRecipeBook();
     }
 
     /**
@@ -1400,6 +1402,8 @@ final class JavaPlaySession {
             onJavaUseItemOn(use);
         } else if (packet instanceof Java776Packets.PlayerAction action) {
             onJavaPlayerAction(action);
+        } else if (packet instanceof Java776Packets.PlaceRecipe place) {
+            onJavaPlaceRecipe(place);
         } else if (packet instanceof ContainerClick click) {
             onJavaContainerClick(click);
         } else if (packet instanceof Java776Packets.Attack attack) {
@@ -3899,6 +3903,7 @@ final class JavaPlaySession {
         if (changed) {
             sendOpenWindows();
         }
+        sendRecipeBook();
     }
 
     /**
@@ -4179,6 +4184,337 @@ final class JavaPlaySession {
             order[at++] = slot;
         }
         return order;
+    }
+
+    /**
+     * Sends the recipe book, which is the whole of what a Java client knows about crafting.
+     *
+     * <p>A Java client's book lists what the server gave it and nothing else. It works out no recipe
+     * of its own, so a translation that never sends this is a book the player opens to find empty -
+     * however well the grid itself works, and however many recipes this side is matching against.
+     *
+     * <p>Sent in batches because there are around two thousand of them, and with {@code replace} on
+     * the first so a backend switch replaces the last backend's book rather than adding to it.
+     */
+    private void sendRecipeBook() {
+        List<BedrockRecipes.Recipe> listed;
+        int stationItemId;
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+            listed = recipes.recipes();
+            stationItemId = facts.itemId("minecraft:crafting_table").orElse(NO_ITEM);
+        }
+        if (listed.isEmpty()) {
+            return;
+        }
+        List<Java776ClientboundEncoder.RecipeBookEntry> batch = new ArrayList<>();
+        int sent = 0;
+        try {
+            channel.write(encoder.recipeBookSettings());
+            for (int index = 0; index < listed.size(); index++) {
+                Java776ClientboundEncoder.RecipeBookEntry entry =
+                        bookEntry(index, listed.get(index), stationItemId);
+                if (entry != null) {
+                    batch.add(entry);
+                }
+                boolean full = batch.size() >= Java776ClientboundEncoder.MAX_RECIPE_BOOK_ENTRIES;
+                if (full || index == listed.size() - 1) {
+                    if (!batch.isEmpty()) {
+                        channel.write(encoder.recipeBookAdd(batch, sent == 0));
+                        sent += batch.size();
+                        batch.clear();
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the recipe book: " + exception);
+            return;
+        }
+        safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book");
+    }
+
+    /** What {@link Java776Facts#itemId} answers with when Java has no item of that name. */
+    private static final int NO_ITEM = -1;
+
+    /**
+     * One recipe as the book lists it, or null for one Java could not draw.
+     *
+     * <p>A recipe whose result Java has no item for is left out rather than listed as an empty
+     * square: the book is a list of things you can make, and an entry that makes nothing is worse
+     * than one fewer entry.
+     */
+    private Java776ClientboundEncoder.RecipeBookEntry bookEntry(
+            int displayId, BedrockRecipes.Recipe recipe, int stationItemId) {
+        int resultItemId = inventory.translate(recipe.result())
+                .map(ItemStack::itemId)
+                .orElse(NO_ITEM);
+        if (resultItemId == NO_ITEM) {
+            return null;
+        }
+        List<Java776ClientboundEncoder.RecipeSlot> squares =
+                new ArrayList<>(recipe.ingredients().size());
+        for (BedrockRecipes.Ingredient ingredient : recipe.ingredients()) {
+            squares.add(new Java776ClientboundEncoder.RecipeSlot(drawnAs(ingredient)));
+        }
+        return new Java776ClientboundEncoder.RecipeBookEntry(
+                displayId,
+                recipe.shaped(),
+                recipe.width(),
+                recipe.height(),
+                squares,
+                Java776ClientboundEncoder.RecipeSlot.of(resultItemId),
+                stationItemId == NO_ITEM
+                        ? Java776ClientboundEncoder.RecipeSlot.empty()
+                        : Java776ClientboundEncoder.RecipeSlot.of(stationItemId),
+                Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC);
+    }
+
+    /**
+     * What the book draws in one square: every Java item that satisfies the ingredient.
+     *
+     * <p>An ingredient named by a tag is already a list of them. One named by an item is the single
+     * item it names, translated the same way an inventory slot is - and where Java has no item of
+     * that name the square is drawn blank rather than drawn as something else.
+     */
+    private int[] drawnAs(BedrockRecipes.Ingredient ingredient) {
+        if (ingredient.javaItemIds() != null) {
+            return ingredient.javaItemIds();
+        }
+        if (ingredient.item() == null) {
+            return new int[0];
+        }
+        int itemId = inventory.translate(ingredient.asItem())
+                .map(ItemStack::itemId)
+                .orElse(NO_ITEM);
+        return itemId == NO_ITEM ? new int[0] : new int[]{itemId};
+    }
+
+    /**
+     * A click on an entry of the recipe book, which asks for the grid to be laid out.
+     *
+     * <p>Java's client fills in nothing of its own here: it names the entry and waits. So this is
+     * the one place where the moves are worked out on this side rather than read off what the
+     * client already did - what goes back to the pack, what comes out of it, and into which square.
+     *
+     * <p>Everything is planned against a copy of the window before a single move is sent, because
+     * every move changes what the next one can draw on: two squares wanting a plank may be looking
+     * at the same stack of two.
+     */
+    private void onJavaPlaceRecipe(Java776Packets.PlaceRecipe place) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        boolean plan = false;
+        synchronized (bedrockLock) {
+            JavaWindow window = windowById(place.containerId());
+            JavaWindow.CraftingGrid grid = window == null
+                    ? null
+                    : window.craftingGrid().orElse(null);
+            BedrockRecipes.Recipe recipe = place.recipeDisplayId() < recipes.recipes().size()
+                    ? recipes.recipes().get(place.recipeDisplayId())
+                    : null;
+            if (grid == null || recipe == null || !recipe.fitsIn(grid.width(), grid.height())) {
+                logOnce("place recipe refused",
+                        "asked for a recipe book entry this side could not lay out");
+            } else if (outstandingRequestId == NO_ITEM_REQUEST && currentMoves.isEmpty()) {
+                currentWindow = window;
+                currentMove = 0;
+                currentMoves = layOutLocked(window, grid, recipe, place.useMaxItems());
+                plan = !currentMoves.isEmpty();
+                if (plan && window.javaWindowId() == PLAYER_WINDOW) {
+                    openBackendInventoryLocked();
+                }
+            }
+        }
+        // The client has drawn nothing yet, but it is about to be sent a window either way: the one
+        // the recipe produced, or the one it already had when nothing could be laid out.
+        notePredictedInventoryChange();
+        if (plan) {
+            driveItemRequests();
+        } else {
+            sendOpenWindows();
+        }
+    }
+
+    /**
+     * The moves that leave the grid holding the recipe, or nothing when it cannot be laid out.
+     *
+     * <p>Two halves. Anything already in the grid goes back to the pack first, because a square that
+     * holds the wrong item is a square nothing can be put into. Then one ingredient at a time is
+     * drawn out of the player's own slots into the square that wants it.
+     *
+     * <p>{@code useMaxItems} is the shift-click, which lays out as many as the player is carrying.
+     * It is grown a round at a time rather than worked out in one go: a square may draw on a stack
+     * another square is already drawing on, and a round that cannot be completed is not taken.
+     */
+    private List<WindowClickPlan.Move> layOutLocked(
+            JavaWindow window,
+            JavaWindow.CraftingGrid grid,
+            BedrockRecipes.Recipe recipe,
+            boolean useMaxItems
+    ) {
+        Map<Integer, ItemData> simulated = new LinkedHashMap<>();
+        for (int slot = 0; slot < window.slotCount(); slot++) {
+            simulated.put(slot, window.rawItem(slot));
+        }
+        List<WindowClickPlan.Move> moves = new ArrayList<>();
+        // Clear the grid. A square holding the right item is emptied too: what a round draws is
+        // decided below, and a square that kept something would be counted twice.
+        for (int square = 0; square < grid.slots(); square++) {
+            int gridSlot = JavaWindow.JAVA_GRID_START + square;
+            ItemData held = simulated.get(gridSlot);
+            if (held == null || held.isNull() || held.getCount() <= 0) {
+                continue;
+            }
+            int destination = whereItFitsLocked(window, simulated, held);
+            if (destination == NOWHERE) {
+                // Nowhere to put what is already there, so nothing can be laid out.
+                return List.of();
+            }
+            moves.add(new WindowClickPlan.Move(gridSlot, destination, held.getCount(), false));
+            ItemData landing = simulated.get(destination);
+            boolean empty = landing == null || landing.isNull() || landing.getCount() <= 0;
+            simulated.put(destination, empty
+                    ? held
+                    : landing.toBuilder().count(landing.getCount() + held.getCount()).build());
+            simulated.put(gridSlot, null);
+        }
+        int rounds = 0;
+        while (rounds < MAX_LAID_OUT_ROUNDS) {
+            List<WindowClickPlan.Move> round = oneRoundLocked(window, grid, recipe, simulated);
+            if (round.isEmpty()) {
+                break;
+            }
+            moves.addAll(round);
+            rounds++;
+            if (!useMaxItems) {
+                break;
+            }
+        }
+        return rounds == 0 ? List.of() : List.copyOf(moves);
+    }
+
+    /**
+     * One of everything the recipe asks for, drawn out of the player's own slots.
+     *
+     * <p>Empty when any square cannot be satisfied, and the caller takes none of it: half a recipe
+     * laid out is a grid that makes nothing and a pack the player has to put back together.
+     */
+    private List<WindowClickPlan.Move> oneRoundLocked(
+            JavaWindow window,
+            JavaWindow.CraftingGrid grid,
+            BedrockRecipes.Recipe recipe,
+            Map<Integer, ItemData> simulated
+    ) {
+        Map<Integer, ItemData> attempt = new LinkedHashMap<>(simulated);
+        List<WindowClickPlan.Move> round = new ArrayList<>();
+        for (int square = 0; square < recipe.ingredients().size(); square++) {
+            if (recipe.ingredients().get(square).wantsNothing()) {
+                continue;
+            }
+            int gridSlot = JavaWindow.JAVA_GRID_START + squareOf(grid, recipe, square);
+            int source = whereAnIngredientIsLocked(window, attempt, recipe, square);
+            if (source == NOWHERE) {
+                return List.of();
+            }
+            ItemData held = attempt.get(source);
+            int remaining = held.getCount() - 1;
+            attempt.put(source, remaining <= 0 ? null : held.toBuilder().count(remaining).build());
+            ItemData landing = attempt.get(gridSlot);
+            boolean empty = landing == null || landing.isNull() || landing.getCount() <= 0;
+            attempt.put(gridSlot, empty
+                    ? held.toBuilder().count(1).build()
+                    : landing.toBuilder().count(landing.getCount() + 1).build());
+            round.add(new WindowClickPlan.Move(source, gridSlot, 1, false));
+        }
+        if (round.isEmpty()) {
+            return List.of();
+        }
+        simulated.clear();
+        simulated.putAll(attempt);
+        return round;
+    }
+
+    /**
+     * Which square of the grid one square of the recipe's shape lands in.
+     *
+     * <p>A shape smaller than the grid is laid in its top left corner, which is where Java lays it.
+     * A shapeless recipe has no shape, so its ingredients fill the grid in order.
+     */
+    private static int squareOf(
+            JavaWindow.CraftingGrid grid, BedrockRecipes.Recipe recipe, int square) {
+        if (!recipe.shaped()) {
+            return square;
+        }
+        int withinX = square % recipe.width();
+        int withinY = square / recipe.width();
+        return withinY * grid.width() + withinX;
+    }
+
+    /** How many times over a shift-clicked recipe book entry is laid out at the very most. */
+    private static final int MAX_LAID_OUT_ROUNDS = 64;
+
+    /**
+     * A player slot holding something that satisfies one square of the recipe, or
+     * {@link #NOWHERE}.
+     *
+     * <p>Searched from the end backwards, which is the order Java draws on the pack in, and a slot
+     * already spent by an earlier square of the same round is passed over because the simulated
+     * window has already had it taken out.
+     */
+    private int whereAnIngredientIsLocked(
+            JavaWindow window,
+            Map<Integer, ItemData> simulated,
+            BedrockRecipes.Recipe recipe,
+            int square
+    ) {
+        for (int javaSlot : PLAYER_SLOTS_FILLED_LAST_FIRST) {
+            OptionalInt windowSlot = window.windowSlotOfPlayerSlot(javaSlot);
+            if (windowSlot.isEmpty()) {
+                continue;
+            }
+            ItemData held = simulated.get(windowSlot.getAsInt());
+            if (held == null || held.isNull() || held.getCount() <= 0) {
+                continue;
+            }
+            int javaItemId = inventory.translate(held)
+                    .map(ItemStack::itemId)
+                    .orElse(BedrockRecipes.NO_JAVA_ITEM);
+            if (recipe.satisfies(square, held, javaItemId)) {
+                return windowSlot.getAsInt();
+            }
+        }
+        return NOWHERE;
+    }
+
+    /**
+     * A player slot one stack can be put back into, read out of a simulated window.
+     *
+     * <p>The same rule as {@link #whereACraftFitsLocked}: an empty slot unless something proves the
+     * item stacks.
+     */
+    private int whereItFitsLocked(
+            JavaWindow window, Map<Integer, ItemData> simulated, ItemData item) {
+        int empty = NOWHERE;
+        for (int javaSlot : PLAYER_SLOTS_FILLED_LAST_FIRST) {
+            OptionalInt windowSlot = window.windowSlotOfPlayerSlot(javaSlot);
+            if (windowSlot.isEmpty()) {
+                continue;
+            }
+            ItemData held = simulated.get(windowSlot.getAsInt());
+            if (held == null || held.isNull() || held.getCount() <= 0) {
+                if (empty == NOWHERE) {
+                    empty = windowSlot.getAsInt();
+                }
+                continue;
+            }
+            if (stacksWith(held, item)) {
+                return windowSlot.getAsInt();
+            }
+        }
+        return empty;
     }
 
     /** Puts back what the refused move moved, in the order that undoes it. */

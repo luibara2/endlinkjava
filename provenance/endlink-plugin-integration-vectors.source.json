@@ -37,6 +37,20 @@
           "value": "62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4"
         }
       ]
+    },
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "observation-subject",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
     }
   ],
   "generation": {
@@ -78,13 +92,14 @@
       "Press respawn in the order a real Bedrock client dying on a real backend was captured using: the button asks with one RespawnPacket CLIENT_READY at the origin rather than at the place they died, PlayerAction RESPAWN answers SERVER_READY rather than preceding it and carries the face a real client sends, nothing answers SERVER_READY with a second CLIENT_READY, and a dead player is drawn dead however much health the backend hands back on the tick it killed them.",
       "Place a block the way a capture beside a real client shows: the use names the block the ray hit together with the backend's own runtime id for it, because a use naming a block the backend does not agree is there is discarded whole and this side named no block at all; it carries the prediction SUCCESS, names the held item without its stack network id, and - because the backend runs a server authoritative inventory - carries the legacy request id, the one slot list and the one action that every applied place carried and no ignored one did, whose outgoing stack keeps the backend's own network id and whose resulting stack carries none, because only the backend issues one; and prove a use of something that is not a block declares none of the three, because opening a door has always worked and costs the player nothing.",
       "Craft the way a capture beside a real client at a crafting table shows: the two grids are the UI container's crafting input beginning at 28 for the player's own 2x2 and at 32 for a table's 3x3 - the second read off four crafts that fit no other layout of nine squares - and a grid is matched against the backend's own CraftingDataPacket, which is the only thing carrying the recipe network id a craft is asked by; prove a shape smaller than the grid stands anywhere in it and matches mirrored, that an ingredient standing beside a finished shape refuses the match, that a shapeless recipe pairs in any order, that a recipe naming an ingredient by a tag this wire never sends the membership of is counted and named rather than guessed at, and that taking the result sends the recipe, the deprecated echo, one CONSUME per occupied square carrying that square's own stack network id, and the result taken out of CREATED_OUTPUT[50] under the request's own id.",
-      "Resolve a Bedrock recipe ingredient named by an item tag through the generated Java catalog's tag of the same name, against the real catalog rather than a stub, because the whole question is whether that name finds anything: prove a grid holding an item the tag holds matches, that one it does not hold does not, that a square Java has no item for satisfies no tag, and that a tag the catalog has no list for leaves its recipe out and is named in the log rather than treated as matching nothing."
+      "Resolve a Bedrock recipe ingredient named by an item tag through the generated Java catalog's tag of the same name, against the real catalog rather than a stub, because the whole question is whether that name finds anything: prove a grid holding an item the tag holds matches, that one it does not hold does not, that a square Java has no item for satisfies no tag, and that a tag the catalog has no list for leaves its recipe out and is named in the log rather than treated as matching nothing.",
+      "Assert the recipe book against the official server's own output rather than against a reading of the protocol: run ClientboundRecipeBookAddPacket.STREAM_CODEC in the hash-pinned 26.2 server jar over one shaped entry and require this side's encoder to produce the same bytes, which pins the shaped display type, the empty/item/composite slot display kinds, the book category, the recipe group written as a varint where zero means none, the holder set that writes its own size plus one, and the entry flags all at once; read a place_recipe the same jar encoded; and lay a book entry out into the grid, which is the one place the moves are worked out here because a Java client fills in nothing for a book click."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "88ed7200c620dd24d94df25b282c789556fdb52a465dc8980f4d5f73456ebbc7",
-    "size_bytes": 323764
+    "sha256": "d72abd6a683409d740dd3acbdd36b37da5c9b2568c6d2365c735fbb2f4062d2d",
+    "size_bytes": 333664
   },
   "review": {
     "status": "approved",

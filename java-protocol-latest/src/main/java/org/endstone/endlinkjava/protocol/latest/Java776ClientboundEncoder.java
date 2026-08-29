@@ -972,6 +972,193 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * How the recipe book draws one square of a recipe: nothing, one item, or any of several.
+     *
+     * <p>Java calls this a slot display and has eleven kinds of them; three are enough for a
+     * crafting recipe and the rest name things this side never sends - a potion, a smithing trim, a
+     * fuel. An empty run of ids is the empty square a shape leaves blank.
+     */
+    public record RecipeSlot(int[] itemIds) {
+        public RecipeSlot {
+            Objects.requireNonNull(itemIds, "itemIds");
+            itemIds = itemIds.clone();
+        }
+
+        @Override
+        public int[] itemIds() {
+            return itemIds.clone();
+        }
+
+        /** A square the shape leaves blank. */
+        public static RecipeSlot empty() {
+            return new RecipeSlot(new int[0]);
+        }
+
+        public static RecipeSlot of(int itemId) {
+            return new RecipeSlot(new int[]{itemId});
+        }
+    }
+
+    /**
+     * One recipe as the book lists it.
+     *
+     * <p>{@code displayId} is this side's own numbering and is what a click on the entry names back
+     * in {@code place_recipe} - it is not the backend's recipe network id, which the Java client
+     * never sees.
+     *
+     * <p>{@code width} and {@code height} are read only for a shaped recipe. {@code category} is the
+     * numeric id of a {@code minecraft:recipe_book_category}, which decides which tab of the book
+     * the entry appears under.
+     */
+    public record RecipeBookEntry(
+            int displayId,
+            boolean shaped,
+            int width,
+            int height,
+            List<RecipeSlot> ingredients,
+            RecipeSlot result,
+            RecipeSlot craftingStation,
+            int category
+    ) {
+        public RecipeBookEntry {
+            ingredients = List.copyOf(ingredients);
+            Objects.requireNonNull(result, "result");
+            Objects.requireNonNull(craftingStation, "craftingStation");
+        }
+    }
+
+    /** {@code minecraft:recipe_display} - the two kinds of crafting recipe a table has. */
+    private static final int RECIPE_DISPLAY_CRAFTING_SHAPELESS = 0;
+    private static final int RECIPE_DISPLAY_CRAFTING_SHAPED = 1;
+
+    /** {@code minecraft:slot_display} - the three kinds a crafting recipe needs. */
+    private static final int SLOT_DISPLAY_EMPTY = 0;
+    private static final int SLOT_DISPLAY_ITEM = 4;
+    private static final int SLOT_DISPLAY_COMPOSITE = 10;
+
+    /**
+     * {@code minecraft:recipe_book_category} - which tab of the book an entry appears under.
+     *
+     * <p>Every entry this side sends is filed under the miscellaneous crafting tab. Java decides the
+     * tab from its own recipe definitions, which name a category per recipe; a Bedrock backend sends
+     * no such thing, and sorting the list by guessing at what each result is would put things in the
+     * wrong tab rather than in one honest one. The book's search tab lists every entry whatever its
+     * category, so nothing is hidden by this.
+     */
+    public static final int RECIPE_BOOK_CRAFTING_MISC = 3;
+
+    /** How many recipes one Recipe Book Add packet carries before the next one starts. */
+    public static final int MAX_RECIPE_BOOK_ENTRIES = 512;
+
+    /**
+     * Recipe Book Add {@code 0x4a}: the entries the book lists.
+     *
+     * <p>A Java client's recipe book is entirely the server's: the client lists what it has been
+     * given here and nothing else, works out no recipe of its own, and answers a click on an entry
+     * with {@code place_recipe} rather than by filling the grid itself. A translation that never
+     * sends this is the book the player opens to find empty, however much the grid itself works.
+     *
+     * <p>Each entry carries its ingredients twice over, and both are wanted. The slot displays are
+     * what the book <em>draws</em> - the animating item in each square. The crafting requirements
+     * are what it <em>greys out</em>: the client matches them against what the player is carrying to
+     * decide which entries are craftable now, and an entry that sends none is never shown as
+     * craftable.
+     *
+     * @param replace whether this replaces the book's contents rather than adding to it
+     */
+    public byte[] recipeBookAdd(List<RecipeBookEntry> entries, boolean replace)
+            throws JavaProtocolException {
+        Objects.requireNonNull(entries, "entries");
+        List<RecipeBookEntry> copy = List.copyOf(entries);
+        if (copy.size() > MAX_RECIPE_BOOK_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "a recipe book packet cannot carry more than " + MAX_RECIPE_BOOK_ENTRIES);
+        }
+        return packet(0x4a, output -> {
+            output.writeVarInt(copy.size());
+            for (RecipeBookEntry entry : copy) {
+                writeRecipeBookEntry(output, entry);
+            }
+            output.writeBoolean(replace);
+        });
+    }
+
+    private static void writeRecipeBookEntry(JavaPacketWriter output, RecipeBookEntry entry)
+            throws JavaProtocolException {
+        output.writeVarInt(entry.displayId());
+        output.writeVarInt(entry.shaped()
+                ? RECIPE_DISPLAY_CRAFTING_SHAPED
+                : RECIPE_DISPLAY_CRAFTING_SHAPELESS);
+        if (entry.shaped()) {
+            output.writeVarInt(entry.width()).writeVarInt(entry.height());
+        }
+        output.writeVarInt(entry.ingredients().size());
+        for (RecipeSlot ingredient : entry.ingredients()) {
+            writeRecipeSlot(output, ingredient);
+        }
+        writeRecipeSlot(output, entry.result());
+        writeRecipeSlot(output, entry.craftingStation());
+        // The recipe group, which puts several entries behind one icon in the book. Written as a
+        // varint where zero is no group at all and any other value is the group plus one, so a
+        // group of zero and no group are different bytes. Nothing here groups anything.
+        output.writeVarInt(0);
+        output.writeVarInt(entry.category());
+        // The crafting requirements, which is what the client greys an entry out by. One per square
+        // that wants something, in the same order, each a set of the items that satisfy it.
+        List<RecipeSlot> wanted = new ArrayList<>(entry.ingredients().size());
+        for (RecipeSlot ingredient : entry.ingredients()) {
+            if (ingredient.itemIds().length > 0) {
+                wanted.add(ingredient);
+            }
+        }
+        output.writeBoolean(true).writeVarInt(wanted.size());
+        for (RecipeSlot ingredient : wanted) {
+            int[] itemIds = ingredient.itemIds();
+            // A holder set: the count plus one, and then the members. Zero would mean a named tag
+            // followed by its identifier, which is a list the client would have to already hold.
+            output.writeVarInt(itemIds.length + 1);
+            for (int itemId : itemIds) {
+                output.writeVarInt(itemId);
+            }
+        }
+        // Neither a notification nor a highlight: both are for a recipe just unlocked, and every
+        // entry here arrives at once at the join.
+        output.writeByte(0);
+    }
+
+    private static void writeRecipeSlot(JavaPacketWriter output, RecipeSlot slot)
+            throws JavaProtocolException {
+        int[] itemIds = slot.itemIds();
+        if (itemIds.length == 0) {
+            output.writeVarInt(SLOT_DISPLAY_EMPTY);
+            return;
+        }
+        if (itemIds.length == 1) {
+            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(itemIds[0]);
+            return;
+        }
+        output.writeVarInt(SLOT_DISPLAY_COMPOSITE).writeVarInt(itemIds.length);
+        for (int itemId : itemIds) {
+            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(itemId);
+        }
+    }
+
+    /**
+     * Recipe Book Settings {@code 0x4c}: whether each of the book's four tabs is open and filtered.
+     *
+     * <p>Four pairs of booleans - crafting, furnace, blast furnace and smoker - and the client wants
+     * them before it will draw the book at all. Every one is false, which is the game's own default
+     * for a player who has never opened it.
+     */
+    public byte[] recipeBookSettings() throws JavaProtocolException {
+        return packet(0x4c, output -> {
+            for (int setting = 0; setting < 8; setting++) {
+                output.writeBoolean(false);
+            }
+        });
+    }
+
     /** Container Set Slot {@code 0x14}: one slot. The slot index is a short, not a varint. */
     public byte[] containerSetSlot(int containerId, int stateId, int slot, ItemStack item)
             throws JavaProtocolException {

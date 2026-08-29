@@ -278,6 +278,10 @@ public final class PluginTestMain {
                 this::gridsAreMatchedAgainstTheBackendsOwnRecipes);
         test("taking a crafting result asks the backend for the recipe",
                 this::takingACraftingResultAsksForTheRecipe);
+        test("the recipe book is encoded the way the game encodes it",
+                this::theRecipeBookIsEncodedTheWayTheGameEncodesIt);
+        test("a click on a recipe book entry is read", this::aRecipeBookClickIsRead);
+        test("a recipe book entry is laid out into the grid", this::aRecipeBookEntryIsLaidOut);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -3873,7 +3877,7 @@ public final class PluginTestMain {
             content.setContainerId(ContainerId.INVENTORY);
             content.setContents(carried);
             acceptor.transport.get().sendToFrontend(content);
-            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+            equal(0x12, nextIgnoringTheRecipeBook(client).readVarInt(),
                     "the window arrives once the backend has said what is in it");
 
             // A plank into the top left square of the player's own grid and another into the square
@@ -3993,7 +3997,171 @@ public final class PluginTestMain {
                         List.of(new ItemStackResponseSlot(bedrockGridSlot, bedrockGridSlot, 1,
                                 placedNetId, "", 0, "")),
                         new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
-        return new JavaPacketReader(client.read(FRAME_BYTES));
+        return nextIgnoringTheRecipeBook(client);
+    }
+
+    /**
+     * The recipe book is encoded byte for byte the way the game encodes it.
+     *
+     * <p>This is not a reading of the protocol. The expected bytes below were produced by the
+     * official 26.2 server's own {@code ClientboundRecipeBookAddPacket.STREAM_CODEC}, run against
+     * the hash-pinned jar, encoding one shaped entry: a 1x2 recipe whose first square is oak planks
+     * and whose second is oak or birch, making a stick at a crafting table, filed under the
+     * miscellaneous crafting tab and carrying its crafting requirements.
+     *
+     * <p>Every number in it is a fact that had to come from somewhere: the display type of a shaped
+     * recipe, the three slot display kinds, the tab, the group written as a varint where zero means
+     * none, and the holder set that writes its own size plus one. Matching the game's own output is
+     * the only check that says all of them are right at once.
+     */
+    private void theRecipeBookIsEncodedTheWayTheGameEncodesIt() throws Exception {
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
+        int oakPlanks = 63;
+        int birchPlanks = 65;
+        int stick = 974;
+        int craftingTable = 360;
+        byte[] encoded = encoder.recipeBookAdd(List.of(
+                new Java776ClientboundEncoder.RecipeBookEntry(
+                        7,
+                        true,
+                        1,
+                        2,
+                        List.of(Java776ClientboundEncoder.RecipeSlot.of(oakPlanks),
+                                new Java776ClientboundEncoder.RecipeSlot(
+                                        new int[] {oakPlanks, birchPlanks})),
+                        Java776ClientboundEncoder.RecipeSlot.of(stick),
+                        Java776ClientboundEncoder.RecipeSlot.of(craftingTable),
+                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC)),
+                false);
+        String expected = "4a" + "010701010202043f0a02043f044104ce0704e802000301" + "02023f033f41"
+                + "0000";
+        equal(expected, java.util.HexFormat.of().formatHex(encoded),
+                "the recipe book add packet matches what the official server's own codec wrote for"
+                        + " the same recipe");
+
+        // Eight booleans: four tabs, each open and filtered. The game's own default is all false,
+        // and its codec writes exactly eight zero bytes.
+        equal("4c0000000000000000",
+                java.util.HexFormat.of().formatHex(encoder.recipeBookSettings()),
+                "and the settings packet the client wants before it will draw the book at all");
+    }
+
+    /**
+     * A click on a recipe book entry is read, and it names this side's own numbering.
+     *
+     * <p>The bytes are the official server's own encoding of
+     * {@code ServerboundPlaceRecipePacket(2, RecipeDisplayId(9), true)}.
+     */
+    private void aRecipeBookClickIsRead() throws Exception {
+        Java776Packets.PlaceRecipe place = (Java776Packets.PlaceRecipe)
+                new org.endstone.endlinkjava.protocol.latest.Java776ServerboundDecoder()
+                        .decode(org.endstone.endlinkjava.transport.JavaConnectionPhase.PLAY,
+                                java.util.HexFormat.of().parseHex("27020901"))
+                        .packet();
+        equal(2, place.containerId(), "the window the book was open over");
+        equal(9, place.recipeDisplayId(), "the entry that was clicked, in this side's numbering");
+        check(place.useMaxItems(),
+                "and whether the player was holding shift, which lays out as many as will fit");
+    }
+
+    /**
+     * A recipe book entry laid out fills the grid out of the player's own pack.
+     *
+     * <p>The one place in the whole inventory translation where the moves are worked out here rather
+     * than read off what the client already did: Java's client fills in nothing for a book click and
+     * waits to be told. So the plank has to be found, taken out of the slot it is in, and put in the
+     * square the shape wants - and the shape's top left corner has to land in the grid's.
+     */
+    private void aRecipeBookEntryIsLaidOut() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            CraftingDataPacket recipes = new CraftingDataPacket();
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:stick", 1, 2,
+                    List.of(ingredient("minecraft:oak_planks"), ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1443, false,
+                    RecipeUnlockingRequirement.INVALID));
+            acceptor.transport.get().sendToFrontend(recipes);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:oak_planks", 8, 500));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, nextIgnoringTheRecipeBook(client).readVarInt(),
+                    "the window arrives once the backend has said what is in it");
+
+            // Entry zero of the book, in the player's own window, without shift.
+            JavaPacketWriter packet = new JavaPacketWriter(16);
+            packet.writeVarInt(0x27).writeVarInt(0).writeVarInt(0).writeBoolean(false);
+            client.send(packet.toByteArray(), FRAME_BYTES);
+
+            ItemStackRequestPacket first = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the first square reaches the backend");
+            PlaceAction top = (PlaceAction) first.getRequests().get(0).getActions()[0];
+            equal(ContainerSlotType.CRAFTING_INPUT,
+                    top.getDestination().getContainerName().getContainer(),
+                    "a plank goes into the grid");
+            equal(BedrockInventory.BEDROCK_CRAFTING_START,
+                    top.getDestination().getSlot(),
+                    "into the top left square, because a shape smaller than the grid is laid in its"
+                            + " corner");
+            equal(1, top.getCount(), "one of them, because the click was not a shift-click");
+            equal(500, top.getSource().getStackNetworkId(), "out of the stack the backend named");
+
+            acceptor.transport.get().sendToFrontend(accepted(
+                    first.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                            List.of(new ItemStackResponseSlot(0, 0, 7, 501, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                    new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
+                            List.of(new ItemStackResponseSlot(28, 28, 1, 601, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
+
+            ItemStackRequestPacket second = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "and the second square follows it");
+            PlaceAction below = (PlaceAction) second.getRequests().get(0).getActions()[0];
+            equal(BedrockInventory.BEDROCK_CRAFTING_START + 2, below.getDestination().getSlot(),
+                    "the square below the first, which is where the second row of a 1x2 shape lands"
+                            + " in a 2x2 grid");
+            equal(501, below.getSource().getStackNetworkId(),
+                    "naming the id the backend gave the stack in its answer to the first move");
+        }
+    }
+
+    /**
+     * The next packet the client is sent that is not the recipe book.
+     *
+     * <p>The book goes out the moment the backend's recipe list arrives, which is before it has
+     * said anything about the inventory - so a test that sends a CraftingDataPacket has the book on
+     * the wire ahead of the window it is waiting for. Skipping it here rather than asserting an
+     * order keeps those tests about what they are about.
+     */
+    private static JavaPacketReader nextIgnoringTheRecipeBook(Client client) throws Exception {
+        while (true) {
+            byte[] frame = client.read(FRAME_BYTES);
+            int packetId = new JavaPacketReader(frame).readVarInt();
+            if (packetId != 0x4a && packetId != 0x4c) {
+                return new JavaPacketReader(frame);
+            }
+        }
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */

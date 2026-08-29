@@ -100,6 +100,23 @@ final class BedrockRecipes {
         boolean wantsNothing() {
             return item == null && javaItemIds == null;
         }
+
+        /**
+         * The ingredient as one item, for translating the name it is drawn under.
+         *
+         * <p>Only meaningful for an ingredient named by an item. The wildcard damage becomes zero:
+         * it means the recipe takes any of them, and the book has to draw one of them rather than a
+         * value no item really has.
+         */
+        ItemData asItem() {
+            return item == null
+                    ? null
+                    : ItemData.builder()
+                            .definition(item)
+                            .damage(damage == ANY_DAMAGE ? 0 : damage)
+                            .count(1)
+                            .build();
+        }
     }
 
     /** How many distinct ingredient tags the log names before it stops. */
@@ -125,6 +142,18 @@ final class BedrockRecipes {
             return shaped
                     ? width <= gridWidth && height <= gridHeight
                     : ingredients.size() <= gridWidth * gridHeight;
+        }
+
+        /**
+         * Whether one item satisfies one square of this recipe.
+         *
+         * <p>What the recipe book needs when it lays a recipe out: the grid is being filled from the
+         * pack rather than matched against, so the question runs the other way round - not "does
+         * this grid make something" but "will this stack do for that square".
+         */
+        boolean satisfies(int square, ItemData item, int javaItemId) {
+            return square >= 0 && square < ingredients.size()
+                    && matches(ingredients.get(square), item, javaItemId);
         }
     }
 
