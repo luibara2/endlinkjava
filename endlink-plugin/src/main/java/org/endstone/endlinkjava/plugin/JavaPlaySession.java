@@ -1599,8 +1599,69 @@ final class JavaPlaySession {
         frontend.sendToProxy(request);
     }
 
-    /** Consumes one canonical Bedrock packet handed over by Endlink. */
+    /**
+     * Consumes one canonical Bedrock packet handed over by Endlink, and times it.
+     *
+     * <p>The host hands these over one at a time and counts how many it is holding for this session;
+     * past 512 it stops holding them and cuts the session. So what this method costs is not a
+     * performance question but a correctness one - a backend that sends three hundred packets a
+     * second while this side manages two hundred disconnects the player in under ten seconds, with
+     * nothing in any log to say which packet the time went into.
+     *
+     * <p>Hence the accounting. It is per kind rather than per packet because the failure is a
+     * deficit spread over thousands of them rather than one that stalls.
+     */
     void onBedrockPacket(BedrockPacket packet) {
+        long startedAt = System.nanoTime();
+        try {
+            handleBedrockPacket(packet);
+        } finally {
+            noteBedrockPacketCost(packet, System.nanoTime() - startedAt);
+        }
+    }
+
+    /** How many packets are handled between one accounting of where the time went and the next. */
+    private static final int PACKETS_PER_COST_REPORT = 500;
+
+    /** What each kind of backend packet has cost, in nanoseconds, and how many there were. */
+    private final Map<String, long[]> bedrockPacketCost = new LinkedHashMap<>();
+    private int bedrockPacketsCosted;
+    private long bedrockPacketNanos;
+
+    /**
+     * Records what one packet cost, and says where the time went every few thousand of them.
+     *
+     * <p>Called from the one thread that consumes them, which is the only thread that touches any of
+     * this.
+     */
+    private void noteBedrockPacketCost(BedrockPacket packet, long nanos) {
+        long[] cost = bedrockPacketCost.computeIfAbsent(
+                packet.getClass().getSimpleName(), kind -> new long[2]);
+        cost[0]++;
+        cost[1] += nanos;
+        bedrockPacketNanos += nanos;
+        if (++bedrockPacketsCosted < PACKETS_PER_COST_REPORT) {
+            return;
+        }
+        List<Map.Entry<String, long[]>> worst = new ArrayList<>(bedrockPacketCost.entrySet());
+        worst.sort((left, right) -> Long.compare(right.getValue()[1], left.getValue()[1]));
+        StringBuilder line = new StringBuilder("EndlinkJava spent ")
+                .append(TimeUnit.NANOSECONDS.toMillis(bedrockPacketNanos))
+                .append("ms handling ").append(bedrockPacketsCosted)
+                .append(" backend packets, most of it in:");
+        for (int index = 0; index < Math.min(4, worst.size()); index++) {
+            Map.Entry<String, long[]> entry = worst.get(index);
+            line.append(' ').append(entry.getKey()).append(" x").append(entry.getValue()[0])
+                    .append(" = ").append(TimeUnit.NANOSECONDS.toMillis(entry.getValue()[1]))
+                    .append("ms;");
+        }
+        safeLog(line.toString());
+        bedrockPacketCost.clear();
+        bedrockPacketsCosted = 0;
+        bedrockPacketNanos = 0;
+    }
+
+    private void handleBedrockPacket(BedrockPacket packet) {
         if (packet instanceof RespawnPacket respawn) {
             // Read before the handshake, which answers this one and swallows it. Both are wanted:
             // the backend needs its acknowledgment and a dead player needs their world back.
@@ -4234,7 +4295,22 @@ final class JavaPlaySession {
     private final java.util.concurrent.atomic.AtomicInteger recipeBookGeneration =
             new java.util.concurrent.atomic.AtomicInteger();
 
+    /** How long the book waits for the world to arrive before it is built and sent. */
+    private static final long RECIPE_BOOK_DELAY_MILLIS = 4_000;
+
     private void buildRecipeBook(List<BedrockRecipes.Recipe> listed, int generation) {
+        // Waited out on purpose. The backend sends its recipe list in the middle of handing over a
+        // whole world, and the player cannot open the book until that world is drawn - so there is
+        // nothing to be gained by competing with it and a session to be lost by it.
+        try {
+            Thread.sleep(RECIPE_BOOK_DELAY_MILLIS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        if (recipeBookGeneration.get() != generation || !frontend.isOpen()) {
+            return;
+        }
         long startedAt = System.nanoTime();
         int stationItemId = facts.itemId("minecraft:crafting_table").orElse(NO_ITEM);
         List<Java776ClientboundEncoder.RecipeBookEntry> drawable = new ArrayList<>();
