@@ -3791,6 +3791,10 @@ final class JavaPlaySession {
                     BedrockInventory.javaSlot(ContainerId.INVENTORY, index);
             case ARMOR -> BedrockInventory.javaSlot(ContainerId.ARMOR, index);
             case OFFHAND -> BedrockInventory.javaSlot(ContainerId.OFFHAND, index);
+            // The player's own 2x2 grid. Nothing else says what is in it: a backend sends no
+            // inventory content for the UI container as it changes, only the answer to the request
+            // that changed it, so this is the whole of how the grid is kept.
+            case CRAFTING_INPUT -> BedrockInventory.javaSlot(ContainerId.UI, index);
             default -> OptionalInt.empty();
         };
         if (javaSlot.isPresent()) {

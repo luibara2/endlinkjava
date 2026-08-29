@@ -65,7 +65,7 @@
       "Join the two editions' inventories: prove the hotbar swaps ends between them, that armour and the off hand are containers of their own, that a chest's container never lands in the player's pack, and that an item with no Java counterpart leaves the slot empty rather than drawing the wrong thing; then read the whole 46-slot window, one changed slot, the held slot in both directions and the world clocks off the loopback socket.",
       "Translate a Bedrock world clock into a Java one and prove a paused backend clock becomes a rate of zero, which is the only thing that stops a Java client running its own clock on into the night.",
       "Assert every field of the packets an action becomes against a capture taken beside the backend rather than against a reading of the protocol: a use on nothing and on a block, a release carrying the head position where a use carries the player one, and a drop as the two-action legacy transaction a modern client still sends for the hotbar.",
-      "Assert that a stack request addresses a slot by the kind of container and the Bedrock index, so one carried container is the hotbar at one end and the inventory at the other, that the crafting slots resolve to nothing rather than to a guess, and that the cursor keeps the backend's own stack network id.",
+      "Assert that a stack request addresses a slot by the kind of container and the Bedrock index, so one carried container is the hotbar at one end and the inventory at the other, that the player's own 2x2 grid is the four CRAFTING_INPUT slots a real client filled and resolves both ways, that its result slot resolves to nothing because taking it is a recipe rather than a move, and that the cursor keeps the backend's own stack network id.",
       "Drive a block action through the join and prove it rides the next input tick with PERFORM_BLOCK_ACTIONS raised, that a one-tick input flag rides beside it, and that the tick after carries neither.",
       "Drop an item over the loopback socket and have the backend answer by resending byte for byte the inventory it had already sent, and prove the Java client is told the window again anyway: a Java client empties the slot itself and never waits to be told, so an answer that changes nothing on this side still changes everything on the client's.",
       "Click a slot, have the backend refuse the request the way this hub refuses every one of them, and prove the window comes back holding exactly what it held before: a refusal names only which request failed, so what the click moved has to be remembered or the refused move is sent all over again.",
@@ -81,8 +81,8 @@
     "reproducible": false
   },
   "output": {
-    "sha256": "ddb294fb6787091db2a19511bcf7552d3dfae18754aabac49dc7fcf89ff496c9",
-    "size_bytes": 298082
+    "sha256": "149450134bda3a505fa14bc58e1f7e7ea1100b22c5029e24b46f3ad5f7346688",
+    "size_bytes": 299192
   },
   "review": {
     "status": "approved",

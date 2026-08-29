@@ -44,6 +44,30 @@ final class BedrockInventory implements JavaWindow {
     /** Every slot of the Java player window, the crafting grid and result included. */
     static final int JAVA_SLOTS = 46;
     /** Where the armour begins in the Java window: head, chest, legs, feet. */
+    /**
+     * The result of the player's own 2x2 grid, which is slot zero of every Java player window.
+     *
+     * <p>Not addressable as a slot on the Bedrock side at all: what is in it was never put there,
+     * and taking it is a recipe being crafted rather than a stack being moved. It is written to and
+     * read here so a Java client can be shown what the grid would make, and a click on it is a
+     * different packet entirely.
+     */
+    static final int JAVA_CRAFTING_RESULT = 0;
+
+    /** The player's own 2x2 grid: Java slots 1 to 4, reading left to right and top to bottom. */
+    static final int JAVA_CRAFTING_START = 1;
+    static final int JAVA_CRAFTING_SLOTS = 4;
+
+    /**
+     * Where the player's own 2x2 grid lives inside Bedrock's UI container.
+     *
+     * <p>Read off a real client crafting sticks: it filled {@code CRAFTING_INPUT[28]} through
+     * {@code [31]} with planks and then consumed {@code [28]} and {@code [30]} for the recipe. Two
+     * planks make a stick only standing one above the other, so 28 and 30 are one above the other,
+     * which fixes the grid as two rows of two rather than two columns.
+     */
+    static final int BEDROCK_CRAFTING_START = 28;
+
     static final int JAVA_ARMOUR_START = 5;
     static final int JAVA_ARMOUR_SLOTS = 4;
     /** Where the pack begins in the Java window, which is where Bedrock's own slot 9 lands. */
@@ -153,6 +177,14 @@ final class BedrockInventory implements JavaWindow {
             return OptionalInt.of(bedrockSlot < JAVA_HOTBAR_SLOTS
                     ? JAVA_HOTBAR_START + bedrockSlot
                     : JAVA_PACK_START + (bedrockSlot - JAVA_HOTBAR_SLOTS));
+        }
+        if (containerId == ContainerId.UI) {
+            // The UI container holds a great deal this side does not model - the cursor, an anvil's
+            // slots, a beacon's - and only the player's own grid is claimed out of it.
+            int grid = bedrockSlot - BEDROCK_CRAFTING_START;
+            return grid >= 0 && grid < JAVA_CRAFTING_SLOTS
+                    ? OptionalInt.of(JAVA_CRAFTING_START + grid)
+                    : OptionalInt.empty();
         }
         if (containerId == ContainerId.ARMOR) {
             return bedrockSlot < JAVA_ARMOUR_SLOTS
@@ -269,6 +301,11 @@ final class BedrockInventory implements JavaWindow {
         }
         if (javaSlot >= JAVA_ARMOUR_START && javaSlot < JAVA_ARMOUR_START + JAVA_ARMOUR_SLOTS) {
             return Optional.of(new BedrockSlot(ContainerSlotType.ARMOR, javaSlot - JAVA_ARMOUR_START));
+        }
+        if (javaSlot >= JAVA_CRAFTING_START && javaSlot < JAVA_CRAFTING_START + JAVA_CRAFTING_SLOTS) {
+            return Optional.of(new BedrockSlot(
+                    ContainerSlotType.CRAFTING_INPUT,
+                    BEDROCK_CRAFTING_START + javaSlot - JAVA_CRAFTING_START));
         }
         if (javaSlot == JAVA_OFFHAND) {
             // The off-hand container has one slot that matters, and Bedrock numbers it 1, not 0.

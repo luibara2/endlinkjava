@@ -3034,9 +3034,23 @@ public final class PluginTestMain {
                 BedrockInventory.bedrockSlot(45).orElseThrow().container(), "and so is the off hand");
         equal(1, BedrockInventory.bedrockSlot(45).orElseThrow().slot(),
                 "whose one slot Bedrock numbers 1");
+        // The player's own 2x2 grid, read off a real client crafting sticks: it filled
+        // CRAFTING_INPUT[28] to [31] and then consumed [28] and [30], and two planks make a stick
+        // only one above the other - so the grid is two rows of two and 28 is its top left.
+        equal(ContainerSlotType.CRAFTING_INPUT,
+                BedrockInventory.bedrockSlot(1).orElseThrow().container(),
+                "the grid is a container kind of its own");
+        equal(28, BedrockInventory.bedrockSlot(1).orElseThrow().slot(), "starting at 28");
+        equal(31, BedrockInventory.bedrockSlot(4).orElseThrow().slot(), "and ending at 31");
+        equal(1, BedrockInventory.javaSlot(ContainerId.UI, 28).getAsInt(),
+                "and it comes back the other way out of the UI container");
+        equal(4, BedrockInventory.javaSlot(ContainerId.UI, 31).getAsInt(), "to the last of the four");
+        check(BedrockInventory.javaSlot(ContainerId.UI, 50).isEmpty(),
+                "while the rest of that container - the created output among it - is claimed by "
+                        + "nothing here");
         check(BedrockInventory.bedrockSlot(0).isEmpty(),
-                "the crafting result has nowhere true to go, and a guess would move a real item");
-        check(BedrockInventory.bedrockSlot(3).isEmpty(), "and neither has the crafting grid");
+                "the crafting result is not a slot anything can be moved into: what is in it was "
+                        + "never put there, and taking it is a recipe rather than a move");
 
         // A legacy transaction names the carried slot instead, with no kind beside it.
         equal(8, BedrockInventory.carriedSlot(44).getAsInt(),
