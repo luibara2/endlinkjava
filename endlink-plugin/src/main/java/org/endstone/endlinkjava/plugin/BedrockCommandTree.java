@@ -10,7 +10,9 @@ import org.cloudburstmc.protocol.bedrock.data.command.CommandOverloadData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandParam;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandParamData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandParamType;
+import org.cloudburstmc.protocol.bedrock.data.command.SoftEnumUpdateType;
 import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateSoftEnumPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ArgumentParser;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.CommandNode;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.CommandSuggestion;
@@ -52,6 +54,13 @@ import static org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder
  * completes from this same list, locally. So the answers come from the list held here, and a
  * completion costs no round trip to the backend at all.
  *
+ * <p><b>A soft enum is a set of words the backend changes as it runs</b>, and it changes them with a
+ * packet of its own rather than by sending its command list again: a home after a home is set, a
+ * warp after a warp is made. Those values are held here and updated from
+ * {@code UpdateSoftEnumPacket}, and <em>the tree never has to be sent again for one</em> - a soft
+ * enum is always left as an argument the client asks about rather than expanded into words, so a
+ * changed value reaches the player through the next completion and nothing else.
+ *
  * <p>What is deliberately not translated: Bedrock's chained subcommands, which are its own shape for
  * {@code /execute} and have no Java counterpart short of rebuilding that command's tree by hand;
  * and its parameter postfixes, which are a unit written after a number and which Java has no way to
@@ -72,16 +81,109 @@ final class BedrockCommandTree {
     /** Bedrock's own flag for a command its client is not to show. */
     private static final CommandData.Flag HIDDEN = CommandData.Flag.HIDDEN_FROM_PLAYER;
 
+    /**
+     * How many soft enums, and how many values in one, this will carry.
+     *
+     * <p>The values arrive as additions the backend may send for as long as the session lasts, so
+     * these are what stop a backend that only ever adds from growing this without limit.
+     */
+    static final int MAX_SOFT_ENUMS = 64;
+    static final int MAX_SOFT_ENUM_VALUES = 1024;
+
     private List<CommandData> commands = List.of();
+
+    /**
+     * The values of each soft enum by name, which are the backend's to change while the player is
+     * on it and are therefore held here rather than read off the command list every time.
+     */
+    private final Map<String, Set<String>> softEnums = new LinkedHashMap<>();
 
     /** Replaces the whole list, which is how the backend sends it. */
     void apply(AvailableCommandsPacket packet) {
         commands = List.copyOf(packet.getCommands());
+        softEnums.clear();
+        for (CommandData command : commands) {
+            CommandOverloadData[] overloads = command.getOverloads();
+            if (overloads == null) {
+                continue;
+            }
+            for (CommandOverloadData overload : overloads) {
+                CommandParamData[] parameters = overload.getOverloads();
+                if (parameters == null) {
+                    continue;
+                }
+                for (CommandParamData parameter : parameters) {
+                    CommandEnumData data = parameter.getEnumData();
+                    if (data == null || !data.isSoft() || data.getName() == null) {
+                        continue;
+                    }
+                    // Seeded from the list itself, so an enum the backend never updates still
+                    // completes from the values it was declared with.
+                    replace(data.getName(), data.getValues() == null
+                            ? Set.of() : data.getValues().keySet());
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies one change to a soft enum's values.
+     *
+     * <p>This is how a command whose values are made up as the server runs stays complete-able. The
+     * tree is not rebuilt and not resent: a soft enum is an argument the client asks about, so the
+     * next completion is where the change is seen.
+     *
+     * <p>An enum the command list never mentioned is still recorded rather than refused - it costs
+     * one entry and is simply never read if no parameter names it - because the alternative is
+     * dropping a change on a name this side merely failed to notice.
+     */
+    void applySoftEnum(UpdateSoftEnumPacket packet) {
+        CommandEnumData data = packet.getSoftEnum();
+        SoftEnumUpdateType type = packet.getType();
+        if (data == null || type == null || data.getName() == null || data.getName().isEmpty()) {
+            return;
+        }
+        Set<String> changed = data.getValues() == null ? Set.of() : data.getValues().keySet();
+        switch (type) {
+            case ADD -> {
+                Set<String> values = softEnums.get(data.getName());
+                if (values == null) {
+                    replace(data.getName(), changed);
+                    return;
+                }
+                for (String value : changed) {
+                    if (value != null && !value.isEmpty() && values.size() < MAX_SOFT_ENUM_VALUES) {
+                        values.add(value);
+                    }
+                }
+            }
+            case REMOVE -> {
+                Set<String> values = softEnums.get(data.getName());
+                if (values != null) {
+                    values.removeAll(changed);
+                }
+            }
+            case REPLACE -> replace(data.getName(), changed);
+        }
+    }
+
+    private void replace(String name, Set<String> values) {
+        if (!softEnums.containsKey(name) && softEnums.size() >= MAX_SOFT_ENUMS) {
+            return;
+        }
+        Set<String> held = new LinkedHashSet<>();
+        for (String value : values) {
+            if (value != null && !value.isEmpty() && held.size() < MAX_SOFT_ENUM_VALUES) {
+                held.add(value);
+            }
+        }
+        softEnums.put(name, held);
     }
 
     /** Forgets the list, which is what leaving a backend means. */
     void clear() {
         commands = List.of();
+        softEnums.clear();
     }
 
     boolean isEmpty() {
@@ -385,11 +487,7 @@ final class BedrockCommandTree {
                 if (!agreesSoFar(parameters, words, position)) {
                     continue;
                 }
-                CommandEnumData data = parameters[position - 1].getEnumData();
-                if (data == null || data.getValues() == null) {
-                    continue;
-                }
-                for (String value : data.getValues().keySet()) {
+                for (String value : valuesOf(parameters[position - 1])) {
                     offer(values, value, prefix);
                     if (values.size() >= MAX_SUGGESTIONS) {
                         return List.copyOf(values);
@@ -416,16 +514,16 @@ final class BedrockCommandTree {
     }
 
     /** Whether the words already written could have come from this overload. */
-    private static boolean agreesSoFar(
+    private boolean agreesSoFar(
             CommandParamData[] parameters, List<String> words, int position) {
         for (int index = 0; index < position - 1; index++) {
-            CommandEnumData data = parameters[index].getEnumData();
-            if (data == null || data.getValues() == null) {
+            Set<String> allowed = valuesOf(parameters[index]);
+            if (allowed.isEmpty()) {
                 continue;
             }
             String written = words.get(index + 1);
             boolean found = false;
-            for (String value : data.getValues().keySet()) {
+            for (String value : allowed) {
                 if (written.equalsIgnoreCase(value)) {
                     found = true;
                     break;
@@ -436,6 +534,26 @@ final class BedrockCommandTree {
             }
         }
         return true;
+    }
+
+    /**
+     * The values a parameter may take right now.
+     *
+     * <p>A soft enum is read from what has been held and updated rather than from the command list,
+     * because the list is the values it had when it was sent and those are the ones that go stale.
+     */
+    private Set<String> valuesOf(CommandParamData parameter) {
+        CommandEnumData data = parameter.getEnumData();
+        if (data == null) {
+            return Set.of();
+        }
+        if (data.isSoft() && data.getName() != null) {
+            Set<String> held = softEnums.get(data.getName());
+            if (held != null) {
+                return held;
+            }
+        }
+        return data.getValues() == null ? Set.of() : data.getValues().keySet();
     }
 
     private static void offer(Set<String> into, String value, String prefix) {

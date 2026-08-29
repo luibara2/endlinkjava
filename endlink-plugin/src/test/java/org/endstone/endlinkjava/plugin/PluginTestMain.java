@@ -138,7 +138,9 @@ import org.cloudburstmc.protocol.bedrock.data.command.CommandParam;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandParamData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandPermission;
 import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
+import org.cloudburstmc.protocol.bedrock.data.command.SoftEnumUpdateType;
 import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateSoftEnumPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.transport.JavaCompression;
 import org.endstone.endlinkjava.transport.JavaFrameDecoder;
@@ -305,6 +307,8 @@ public final class PluginTestMain {
         test("a command list becomes a tree a client can complete from",
                 this::commandsBecomeATree);
         test("a completion is answered from the backend's own list", this::completionsAreAnswered);
+        test("a soft enum the backend changes mid-session completes from its new values",
+                this::softEnumsFollowTheBackend);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -6242,6 +6246,80 @@ public final class PluginTestMain {
         equal(19, nothing.start(), "and the range still names where the word would go");
 
         check(tree.complete("hello").suggestions().isEmpty(), "ordinary chat completes nothing");
+    }
+
+    /**
+     * A command whose values the backend makes up as it runs, which is the whole reason Bedrock has
+     * a packet for changing an enum after the command list has been sent.
+     *
+     * <p>{@code /home <name>} is the shape: the list arrives with no homes in it, a home is set, and
+     * the name has to complete from then on without the command list being sent again. The tree is
+     * not rebuilt for one - a soft enum is an argument the client asks about rather than a set of
+     * words written into the tree - so what is asserted here is the answer, not the tree.
+     */
+    private void softEnumsFollowTheBackend() throws Exception {
+        BedrockCommandTree tree = new BedrockCommandTree();
+        tree.apply(homeCommand());
+
+        check(tree.complete("/home ").suggestions().isEmpty(),
+                "a player with no homes is offered none");
+
+        tree.applySoftEnum(softEnumUpdate(SoftEnumUpdateType.ADD, "base", "mine"));
+        equal(List.of("base", "mine"), texts(tree.complete("/home ")),
+                "a home set after the command list arrived still completes");
+        equal(List.of("base"), texts(tree.complete("/home ba")), "and a prefix narrows it");
+
+        tree.applySoftEnum(softEnumUpdate(SoftEnumUpdateType.REMOVE, "base"));
+        equal(List.of("mine"), texts(tree.complete("/home ")), "a home deleted is offered no more");
+
+        tree.applySoftEnum(softEnumUpdate(SoftEnumUpdateType.REPLACE, "farm"));
+        equal(List.of("farm"), texts(tree.complete("/home ")),
+                "and a replacement is the whole list, not an addition to it");
+
+        // The tree is unchanged by any of it, which is why none of it is resent.
+        List<Java776ClientboundEncoder.CommandNode> nodes = tree.nodes();
+        Java776ClientboundEncoder.CommandNode argument = null;
+        for (Java776ClientboundEncoder.CommandNode node : nodes) {
+            if ("name".equals(node.name())) {
+                argument = node;
+            }
+        }
+        check(argument != null, "the name is an argument rather than a set of words");
+        equal(Java776ClientboundEncoder.ASK_SERVER, argument.suggestions(),
+                "which the client asks about, which is why the tree never goes stale");
+
+        // Leaving the backend forgets the values with the list.
+        tree.clear();
+        check(tree.complete("/home ").suggestions().isEmpty(), "and a switch forgets them");
+    }
+
+    private static UpdateSoftEnumPacket softEnumUpdate(SoftEnumUpdateType type, String... values) {
+        UpdateSoftEnumPacket packet = new UpdateSoftEnumPacket();
+        packet.setType(type);
+        packet.setSoftEnum(new CommandEnumData("homes", enumValues(List.of(values)), true));
+        return packet;
+    }
+
+    /** {@code /home <name>}, whose one parameter is a soft enum that starts empty. */
+    private static AvailableCommandsPacket homeCommand() {
+        CommandParamData name = new CommandParamData();
+        name.setName("name");
+        name.setEnumData(new CommandEnumData("homes", enumValues(List.of()), true));
+
+        CommandData command = new CommandData(
+                "home",
+                "go home",
+                java.util.Set.of(),
+                CommandPermission.ANY,
+                null,
+                List.of(),
+                new CommandOverloadData[] {
+                        new CommandOverloadData(false, new CommandParamData[] {name})
+                });
+
+        AvailableCommandsPacket packet = new AvailableCommandsPacket();
+        packet.getCommands().add(command);
+        return packet;
     }
 
     private static List<String> texts(BedrockCommandTree.Completion completion) {

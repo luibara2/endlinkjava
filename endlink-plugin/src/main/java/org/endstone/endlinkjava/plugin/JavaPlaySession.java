@@ -84,6 +84,7 @@ import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetTitlePacket;
 import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateSoftEnumPacket;
 import org.endstone.proxy.frontend.FrontendConnection;
 import org.endstone.endlinkjava.auth.AuthenticatedProfile;
 import org.cloudburstmc.nbt.NbtMap;
@@ -1969,6 +1970,15 @@ final class JavaPlaySession {
         }
         if (packet instanceof AvailableCommandsPacket available) {
             onBackendCommands(available);
+            return;
+        }
+        if (packet instanceof UpdateSoftEnumPacket softEnum) {
+            synchronized (bedrockLock) {
+                commandTree.applySoftEnum(softEnum);
+            }
+            // Nothing is sent. A soft enum is an argument the client asks about rather than a set
+            // of words written into the tree, so the change is seen at the next completion and the
+            // tree it is part of is still the tree the client holds.
             return;
         }
         if (packet instanceof TextPacket text) {
