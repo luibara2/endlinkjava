@@ -81,6 +81,9 @@ import org.cloudburstmc.protocol.bedrock.packet.SetScoreboardIdentityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetTitlePacket;
+import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
 import org.endstone.proxy.frontend.FrontendConnection;
 import org.endstone.endlinkjava.auth.AuthenticatedProfile;
 import org.cloudburstmc.nbt.NbtMap;
@@ -400,6 +403,13 @@ final class JavaPlaySession {
      * board is given the same lookup the tab list was built from rather than one of its own.
      */
     private final BedrockScoreboard scoreboard = new BedrockScoreboard(this::profileNameOf);
+    /**
+     * The boss bars up right now, guarded by {@link #bedrockLock}: filled from the backend thread
+     * and read again when the Java client is ready to be told, which is the other one.
+     */
+    private final BedrockBossBars bossBars = new BedrockBossBars();
+    /** The backend's command list, guarded by {@link #bedrockLock} for the same reason. */
+    private final BedrockCommandTree commandTree = new BedrockCommandTree();
     /**
      * The Java profile name of every player drawn, by the unique entity id the other edition names
      * them by. Bounded by the entity tracker's own cap, because it is filled from the same packet.
@@ -773,6 +783,7 @@ final class JavaPlaySession {
         List<BedrockEntityTracker.Tracked> tracked;
         List<WorldClock> worldClocks;
         List<BedrockScoreboard.Change> board;
+        List<BedrockBossBars.Change> bars;
         long gameTime;
         int heldHotbarSlot;
         boolean inventoryKnown;
@@ -787,6 +798,7 @@ final class JavaPlaySession {
             heldHotbarSlot = inventory.heldHotbarSlot();
             inventoryKnown = inventory.isKnown();
             board = scoreboard.snapshot();
+            bars = bossBars.snapshot();
         }
         flushQueuedMessages();
         sendTabListAdditions(roster);
@@ -803,7 +815,10 @@ final class JavaPlaySession {
             sendWorldClocks(gameTime, worldClocks);
         }
         writeScoreboard(board);
-        // The backend's recipe list arrives long before the client is ready to be told about it.
+        writeBossBars(bars);
+        // The command list and the recipe list both arrive long before the client is ready to be
+        // told about them.
+        sendCommandTree();
         sendRecipeBook();
     }
 
@@ -1469,6 +1484,8 @@ final class JavaPlaySession {
             onCustomClickAction(click);
         } else if (packet instanceof ChatMessage chat) {
             sendChatToBackend(chat.message());
+        } else if (packet instanceof Java776Packets.CommandSuggestion suggestion) {
+            onCommandSuggestion(suggestion);
         } else if (packet instanceof UnsignedCommand command) {
             sendCommandToBackend(command.command());
         } else if (packet instanceof SignedCommand command) {
@@ -1942,17 +1959,201 @@ final class JavaPlaySession {
             onSubChunk(subChunk);
             return;
         }
+        if (packet instanceof SetTitlePacket title) {
+            onBackendTitle(title);
+            return;
+        }
+        if (packet instanceof BossEventPacket boss) {
+            onBackendBossEvent(boss);
+            return;
+        }
+        if (packet instanceof AvailableCommandsPacket available) {
+            onBackendCommands(available);
+            return;
+        }
         if (packet instanceof TextPacket text) {
             // A message the backend marks for translation carries a key, not a sentence. Passing it
             // through unresolved puts "%multiplayer.player.joined" in the chat where the sentence
             // belongs, because a Java client substitutes nothing of its own.
-            deliverSystemMessage(localised(text)
+            Java776Text body = localised(text)
                     ? BedrockChatText.convert(text.getMessage(), text.getSourceName(),
                             text.getParameters() == null ? List.of() : text.getParameters())
-                    : BedrockChatText.convert(text.getMessage(), text.getSourceName()));
+                    : BedrockChatText.convert(text.getMessage(), text.getSourceName());
+            if (abovesHotbar(text)) {
+                // A tip, a popup and the jukebox line are all drawn above the hotbar on the other
+                // edition, which is the action bar here - not the chat, where they used to go
+                // because the chat was the only place this side could put a sentence.
+                deliverActionBar(body);
+            } else {
+                deliverSystemMessage(body);
+            }
             return;
         }
         logUnhandled("backend packet " + packet.getClass().getSimpleName());
+    }
+
+    /**
+     * Whether this message belongs above the hotbar rather than in the chat.
+     *
+     * <p>All three of these are drawn above the hotbar by the other edition's own client - a tip, a
+     * popup and the line a jukebox writes - and all three were going into the chat, which was the
+     * closest thing to right that cost nothing while there was no action bar to put them on.
+     */
+    private static boolean abovesHotbar(TextPacket text) {
+        return text.getType() == TextPacket.Type.TIP
+                || text.getType() == TextPacket.Type.POPUP
+                || text.getType() == TextPacket.Type.JUKEBOX_POPUP;
+    }
+
+    /**
+     * Forwards one backend title packet.
+     *
+     * <p>Bedrock carries every part of a title in one packet with a type on it; Java has a packet
+     * for each part. The times are ticks on both sides, so they cross unchanged.
+     *
+     * <p>The JSON variants are the same three places on the screen with a rawtext document in them
+     * rather than a styled string, which is the difference the chat translation already knows about
+     * and which is why both go through it.
+     */
+    private void onBackendTitle(SetTitlePacket packet) {
+        SetTitlePacket.Type type = packet.getType();
+        if (type == null) {
+            return;
+        }
+        synchronized (bedrockLock) {
+            if (!joined) {
+                // Nothing may be written before Join Game, and a title is a moment rather than a
+                // record: one announced before the client can be told is one the player has already
+                // missed, so it is dropped rather than queued and shown late.
+                return;
+            }
+        }
+        try {
+            switch (type) {
+                case TITLE, TITLE_JSON -> channel.write(encoder.setTitleText(titleText(packet)));
+                case SUBTITLE, SUBTITLE_JSON ->
+                        channel.write(encoder.setSubtitleText(titleText(packet)));
+                case ACTIONBAR, ACTIONBAR_JSON ->
+                        channel.write(encoder.setActionBarText(titleText(packet)));
+                case TIMES -> channel.write(encoder.setTitlesAnimation(
+                        packet.getFadeInTime(), packet.getStayTime(), packet.getFadeOutTime()));
+                // Clear takes the title down and leaves the times alone; reset puts both back.
+                case CLEAR -> channel.write(encoder.clearTitles(false));
+                case RESET -> channel.write(encoder.clearTitles(true));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a title to the Java client: " + exception);
+        }
+    }
+
+    private static Java776Text titleText(SetTitlePacket packet) {
+        String text = packet.getText();
+        return BedrockChatText.convert(text == null ? "" : text, "");
+    }
+
+    /** Draws one line above the hotbar, or holds it until the client has joined. */
+    private void deliverActionBar(Java776Text text) {
+        synchronized (bedrockLock) {
+            if (!joined) {
+                // An action bar is a moment rather than a record: one shown before the client can
+                // be told is one the player has already missed, and queueing it would draw a
+                // countdown that has run out.
+                return;
+            }
+        }
+        try {
+            channel.write(encoder.setActionBarText(text));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an action bar to the Java client: " + exception);
+        }
+    }
+
+    /** Forwards one backend boss-bar packet, as whatever it means to a client that holds bars. */
+    private void onBackendBossEvent(BossEventPacket packet) {
+        List<BedrockBossBars.Change> changes;
+        boolean ready;
+        synchronized (bedrockLock) {
+            changes = bossBars.apply(packet);
+            ready = joined;
+        }
+        if (ready) {
+            writeBossBars(changes);
+        }
+    }
+
+    private void writeBossBars(List<BedrockBossBars.Change> changes) {
+        for (BedrockBossBars.Change change : changes) {
+            try {
+                if (change instanceof BedrockBossBars.BarAdded added) {
+                    channel.write(encoder.bossBarAdd(added.barId(), added.name(),
+                            added.progress(), added.colour(), added.overlay(), 0));
+                } else if (change instanceof BedrockBossBars.BarRemoved removed) {
+                    channel.write(encoder.bossBarRemove(removed.barId()));
+                } else if (change instanceof BedrockBossBars.BarProgress progress) {
+                    channel.write(encoder.bossBarProgress(progress.barId(), progress.progress()));
+                } else if (change instanceof BedrockBossBars.BarName name) {
+                    channel.write(encoder.bossBarName(name.barId(), name.name()));
+                } else if (change instanceof BedrockBossBars.BarStyle style) {
+                    channel.write(encoder.bossBarStyle(
+                            style.barId(), style.colour(), style.overlay()));
+                }
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver a boss bar to the Java client: " + exception);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Forwards the backend's whole command list, as the tree a Java client completes from.
+     *
+     * <p>The backend sends this once, early, and replaces it whole when it changes. It arrives long
+     * before the client is ready to be told, so what is held here is sent again by {@link #join()}.
+     */
+    private void onBackendCommands(AvailableCommandsPacket packet) {
+        boolean ready;
+        synchronized (bedrockLock) {
+            commandTree.apply(packet);
+            ready = joined;
+        }
+        if (ready) {
+            sendCommandTree();
+        }
+    }
+
+    private void sendCommandTree() {
+        List<Java776ClientboundEncoder.CommandNode> nodes;
+        synchronized (bedrockLock) {
+            if (commandTree.isEmpty()) {
+                return;
+            }
+            nodes = commandTree.nodes();
+        }
+        try {
+            channel.write(encoder.commands(nodes));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the command tree to the Java client: " + exception);
+        }
+    }
+
+    /**
+     * Answers one completion request from the list the backend sent.
+     *
+     * <p>Nothing is asked of the backend: Bedrock has no completion request of its own, because its
+     * client completes from the same list locally. A request that names no command, or one whose
+     * parameter has no values, is still answered - with nothing - so the client stops waiting.
+     */
+    private void onCommandSuggestion(Java776Packets.CommandSuggestion request) {
+        BedrockCommandTree.Completion completion;
+        synchronized (bedrockLock) {
+            completion = commandTree.complete(request.command());
+        }
+        try {
+            channel.write(encoder.commandSuggestions(request.id(), completion.start(),
+                    completion.length(), completion.suggestions()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not answer a completion for the Java client: " + exception);
+        }
     }
 
     /**
@@ -2508,6 +2709,7 @@ final class JavaPlaySession {
                 .orElseThrow(() -> new JavaProtocolException(
                         "generated catalog has no " + target.javaDimensionType()));
         List<BedrockScoreboard.Change> board;
+        List<BedrockBossBars.Change> bars;
         boolean inventoryKnown;
         int heldHotbarSlot;
         synchronized (bedrockLock) {
@@ -2519,6 +2721,11 @@ final class JavaPlaySession {
             droppedItems.clear();
             profileNames.clear();
             board = scoreboard.clear();
+            bars = bossBars.clear();
+            // The old server's commands go with its world. The next one sends its own list, and
+            // until it does the client is better off completing nothing than completing a command
+            // that no longer exists.
+            commandTree.clear();
             inventoryKnown = inventory.isKnown();
             heldHotbarSlot = inventory.heldHotbarSlot();
         }
@@ -2567,6 +2774,10 @@ final class JavaPlaySession {
         // keeps its scoreboard across one, so an objective not taken away here stays on the screen
         // over the new world.
         writeScoreboard(board);
+        // A bar belongs to the backend that drew it, and Java keeps one across a respawn just as it
+        // keeps the board: one not taken down here stays on the screen over the new world for ever,
+        // because the new backend has never heard of it.
+        writeBossBars(bars);
         if (inventoryKnown) {
             sendWholeInventory();
             channel.write(encoder.setHeldSlot(heldHotbarSlot));

@@ -142,6 +142,11 @@ public final class Java776ServerboundDecoder {
                     range(input.readVarInt(), 0, 2, "client command action"));
             case 0x0d -> new TickEnd();
             case 0x0e -> decodeSettings(input);
+            // The client asking what may be typed next. Bedrock has no request like it, so this is
+            // answered from the command list the backend already sent rather than passed on.
+            case 0x0f -> new Java776Packets.CommandSuggestion(
+                    input.readVarInt(),
+                    input.readString(Java776Packets.CommandSuggestion.MAX_COMMAND_CHARACTERS));
             case 0x10 -> new ConfigurationAcknowledged();
             case 0x16 -> decodePluginMessage(input);
             case 0x1c -> new KeepAlive(input.readLong());

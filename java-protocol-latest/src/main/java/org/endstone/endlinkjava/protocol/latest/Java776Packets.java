@@ -449,6 +449,23 @@ public final class Java776Packets {
         }
     }
 
+    /**
+     * The client asking what may be typed next.
+     *
+     * <p>{@code command} is everything typed so far including the leading slash, and {@code id} is
+     * the client's own number for the request: an answer that does not carry it back is thrown
+     * away. Bedrock has no packet like it - its client completes from the command list it was sent -
+     * so this is answered here rather than passed on to a backend.
+     */
+    public record CommandSuggestion(int id, String command) implements Serverbound {
+        /** {@code ByteBufCodecs.stringUtf8(32500)}, which is what the packet's own codec allows. */
+        public static final int MAX_COMMAND_CHARACTERS = 32_500;
+
+        public CommandSuggestion {
+            Objects.requireNonNull(command, "command");
+        }
+    }
+
     public record ArgumentSignature(String name, byte[] signature) {
         public ArgumentSignature {
             Objects.requireNonNull(name, "name");

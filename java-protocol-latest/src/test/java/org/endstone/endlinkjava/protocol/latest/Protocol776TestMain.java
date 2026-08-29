@@ -76,6 +76,11 @@ public final class Protocol776TestMain {
                 this::takeItemEntityVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
         test("a dialog is written inline and answers by name", this::dialogVector);
+        test("titles and the action bar are the game's own bytes", this::titleVectors);
+        test("a boss bar's six operations are the game's own bytes", this::bossBarVectors);
+        test("a command tree is the game's own bytes", this::commandTreeVector);
+        test("a completion answer is the game's own bytes", this::commandSuggestionVectors);
+        test("a malformed command tree is refused", this::malformedCommandTree);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1534,6 +1539,195 @@ public final class Protocol776TestMain {
             throw new AssertionError("expected " + type.getSimpleName() + " but got " + value);
         }
         return type.cast(value);
+    }
+
+    /**
+     * Titles, the subtitle and the action bar, against the bytes the game itself writes.
+     *
+     * <p>Every vector below was produced by building protocol 776 out of the pinned 26.2 server jar
+     * and running the packet's own {@code STREAM_CODEC} over a buffer, so what is asserted is not a
+     * reading of the protocol but the protocol. The packet id in front of each is from the same
+     * jar's dispatch codec, read by reflection rather than counted.
+     *
+     * <p>Two things it caught that a reading would not have. The animation is three plain
+     * big-endian ints where a VarInt triple was the natural guess. And a plain literal is written
+     * as a bare NBT string rather than a compound, which is why {@link Java776Text} now writes one.
+     */
+    private void titleVectors() throws Exception {
+        // set_title_text(Component.literal("Go!"))
+        bytes(hex("72" + "080003476f21"),
+                encoder.setTitleText(Java776Text.literal("Go!")), "set_title_text");
+        // set_subtitle_text(Component.literal("round 3"))
+        bytes(hex("70" + "080007726f756e642033"),
+                encoder.setSubtitleText(Java776Text.literal("round 3")), "set_subtitle_text");
+        // set_action_bar_text(Component.literal("12s"))
+        bytes(hex("57" + "080003313273"),
+                encoder.setActionBarText(Java776Text.literal("12s")), "set_action_bar_text");
+        // new ClientboundSetTitlesAnimationPacket(10, 70, 20)
+        bytes(hex("73" + "0000000a0000004600000014"),
+                encoder.setTitlesAnimation(10, 70, 20), "set_titles_animation");
+
+        // Clear Titles carries one boolean, which is the difference between the other edition's
+        // own clear and its reset.
+        bytes(hex("0e00"), encoder.clearTitles(false), "clear_titles keeping the times");
+        bytes(hex("0e01"), encoder.clearTitles(true), "clear_titles resetting the times");
+    }
+
+    /**
+     * A boss bar's six operations, against the bytes the game itself writes.
+     *
+     * <p>Each was produced by the game's own {@code ClientboundBossEventPacket.create*Packet} over a
+     * bar coloured yellow, notched into ten, half full, with the sky darkened and fog on. The
+     * operation numbering and the three property bits are read off these rather than assumed.
+     */
+    private void bossBarVectors() throws Exception {
+        UUID bar = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");
+        String id = "00112233445566778899aabbccddeeff";
+        Java776Text name = Java776Text.literal("Time left");
+        String nameBytes = "080009" + "54696d65206c656674";
+        int properties = Java776ClientboundEncoder.BOSS_BAR_DARKEN_SCREEN
+                | Java776ClientboundEncoder.BOSS_BAR_CREATE_FOG;
+
+        bytes(hex("09" + id + "00" + nameBytes + "3f000000" + "04" + "02" + "05"),
+                encoder.bossBarAdd(bar, name, 0.5f, 4, 2, properties), "boss_event add");
+        bytes(hex("09" + id + "01"), encoder.bossBarRemove(bar), "boss_event remove");
+        bytes(hex("09" + id + "02" + "3f000000"),
+                encoder.bossBarProgress(bar, 0.5f), "boss_event progress");
+        bytes(hex("09" + id + "03" + nameBytes),
+                encoder.bossBarName(bar, name), "boss_event name");
+        bytes(hex("09" + id + "04" + "04" + "02"),
+                encoder.bossBarStyle(bar, 4, 2), "boss_event style");
+        bytes(hex("09" + id + "05" + "05"),
+                encoder.bossBarProperties(bar, properties), "boss_event properties");
+
+        // Java has seven colours and five overlays, and a number outside either is a packet the
+        // client cannot decode rather than a bar drawn oddly.
+        expectIllegalArgument(() -> encoder.bossBarStyle(bar, 7, 0), "an eighth colour");
+        expectIllegalArgument(() -> encoder.bossBarStyle(bar, 0, 5), "a sixth overlay");
+        expectIllegalArgument(() -> encoder.bossBarProgress(bar, 1.5f), "progress past full");
+    }
+
+    /**
+     * A whole command tree, against the bytes the game itself writes.
+     *
+     * <p>The tree is the shape a translated Bedrock command list really takes: a command whose one
+     * argument is a completed word, and one whose arguments are a player selector and then the rest
+     * of the line. It pins the node flags, the order of the fields inside a node - the redirect
+     * sits between the children and the name - the argument type ids, and the properties of each
+     * parser, all at once.
+     */
+    private void commandTreeVector() throws Exception {
+        List<Java776ClientboundEncoder.CommandNode> nodes = List.of(
+                Java776ClientboundEncoder.CommandNode.root(List.of(1, 2)),
+                Java776ClientboundEncoder.CommandNode.literal("proxy:server", false, List.of(3)),
+                Java776ClientboundEncoder.CommandNode.literal("tell", false, List.of(4)),
+                Java776ClientboundEncoder.CommandNode.argument("name", true, List.of(),
+                        Java776ClientboundEncoder.ArgumentParser
+                                .string(Java776ClientboundEncoder.STRING_WORD),
+                        Java776ClientboundEncoder.ASK_SERVER),
+                Java776ClientboundEncoder.CommandNode.argument("target", false, List.of(5),
+                        Java776ClientboundEncoder.ArgumentParser.entity(false, true), null),
+                Java776ClientboundEncoder.CommandNode.argument("message", true, List.of(),
+                        Java776ClientboundEncoder.ArgumentParser.message(), null));
+
+        bytes(hex("10"
+                        + "06"
+                        + "00" + "02" + "0102"
+                        + "01" + "01" + "03" + "0c" + "70726f78793a736572766572"
+                        + "01" + "01" + "04" + "04" + "74656c6c"
+                        + "16" + "00" + "04" + "6e616d65" + "05" + "00"
+                        + "14" + "6d696e6563726166743a61736b5f736572766572"
+                        + "02" + "01" + "05" + "06" + "746172676574" + "06" + "02"
+                        + "06" + "00" + "07" + "6d657373616765" + "14"
+                        + "00"),
+                encoder.commands(nodes), "commands");
+
+        // The parsers this side may emit, each id read out of the game's own
+        // minecraft:command_argument_type registry.
+        equal(0, Java776ClientboundEncoder.ArgumentParser.bool().typeId(), "brigadier:bool");
+        equal(1, Java776ClientboundEncoder.ArgumentParser.floatNumber().typeId(), "brigadier:float");
+        equal(2, Java776ClientboundEncoder.ArgumentParser.doubleNumber().typeId(), "brigadier:double");
+        equal(3, Java776ClientboundEncoder.ArgumentParser.integer().typeId(), "brigadier:integer");
+        equal(5, Java776ClientboundEncoder.ArgumentParser
+                .string(Java776ClientboundEncoder.STRING_WORD).typeId(), "brigadier:string");
+        equal(6, Java776ClientboundEncoder.ArgumentParser.entity(true, false).typeId(),
+                "minecraft:entity");
+        equal(8, Java776ClientboundEncoder.ArgumentParser.blockPosition().typeId(),
+                "minecraft:block_pos");
+        equal(10, Java776ClientboundEncoder.ArgumentParser.position().typeId(), "minecraft:vec3");
+        equal(20, Java776ClientboundEncoder.ArgumentParser.message().typeId(), "minecraft:message");
+
+        // The entity parser's one byte, both bits of it, read off the game encoding all four.
+        bytes(new byte[] {0},
+                Java776ClientboundEncoder.ArgumentParser.entity(false, false).properties(),
+                "any number of entities");
+        bytes(new byte[] {1},
+                Java776ClientboundEncoder.ArgumentParser.entity(true, false).properties(),
+                "one entity");
+        bytes(new byte[] {2},
+                Java776ClientboundEncoder.ArgumentParser.entity(false, true).properties(),
+                "any number of players");
+        bytes(new byte[] {3},
+                Java776ClientboundEncoder.ArgumentParser.entity(true, true).properties(),
+                "one player");
+
+        check(Java776ClientboundEncoder.ArgumentParser.message().isGreedy(),
+                "a message eats the rest of the line");
+        check(Java776ClientboundEncoder.ArgumentParser
+                        .string(Java776ClientboundEncoder.STRING_GREEDY).isGreedy(),
+                "so does a greedy string");
+        check(!Java776ClientboundEncoder.ArgumentParser
+                        .string(Java776ClientboundEncoder.STRING_WORD).isGreedy(),
+                "a word does not");
+    }
+
+    /** A completion answer and the request that asks for one, against the game's own bytes. */
+    private void commandSuggestionVectors() throws Exception {
+        // new ClientboundCommandSuggestionsPacket(7, 1, 4, [hub, tntrun + tooltip])
+        bytes(hex("0f" + "07" + "01" + "04" + "02"
+                        + "03" + "687562" + "00"
+                        + "06" + "746e7472756e" + "01" + "08000c" + "746865206d696e6967616d65"),
+                encoder.commandSuggestions(7, 1, 4, List.of(
+                        new Java776ClientboundEncoder.CommandSuggestion("hub"),
+                        new Java776ClientboundEncoder.CommandSuggestion(
+                                "tntrun", Java776Text.literal("the minigame")))),
+                "command_suggestions");
+
+        // new ServerboundCommandSuggestionPacket(3, "/pro"), which is 0x0f the other way.
+        equal(new CommandSuggestion(3, "/pro"),
+                decoder.decode(JavaConnectionPhase.PLAY, hex("0f" + "03" + "04" + "2f70726f"))
+                        .packet(),
+                "serverbound command_suggestion");
+    }
+
+    /** A tree whose indices do not resolve is refused here rather than by the client. */
+    private void malformedCommandTree() throws Exception {
+        expectIllegalArgument(() -> encoder.commands(List.of()), "an empty tree");
+        expectIllegalArgument(
+                () -> encoder.commands(List.of(
+                        Java776ClientboundEncoder.CommandNode.literal("only", true, List.of()))),
+                "a tree with no root");
+        expectIllegalArgument(
+                () -> encoder.commands(List.of(
+                        Java776ClientboundEncoder.CommandNode.root(List.of(1)),
+                        Java776ClientboundEncoder.CommandNode.root(List.of()))),
+                "a tree with two roots");
+        expectIllegalArgument(
+                () -> encoder.commands(List.of(
+                        Java776ClientboundEncoder.CommandNode.root(List.of(9)))),
+                "a child outside the tree");
+        expectIllegalArgument(
+                () -> Java776ClientboundEncoder.CommandNode.literal("", true, List.of()),
+                "a literal with no word");
+    }
+
+    /** The bytes a hex string stands for, so a vector can be written as the game printed it. */
+    private static byte[] hex(String text) {
+        byte[] value = new byte[text.length() / 2];
+        for (int index = 0; index < value.length; index++) {
+            value[index] = (byte) Integer.parseInt(text.substring(index * 2, index * 2 + 2), 16);
+        }
+        return value;
     }
 
     private static void bytes(byte[] expected, byte[] actual, String description) {

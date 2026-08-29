@@ -130,6 +130,15 @@ import org.endstone.endlinkjava.protocol.latest.Java776BlockStates;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandData;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandEnumConstraint;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandEnumData;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandOverloadData;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandParam;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandParamData;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandPermission;
+import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
+import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.transport.JavaCompression;
 import org.endstone.endlinkjava.transport.JavaFrameDecoder;
@@ -292,6 +301,10 @@ public final class PluginTestMain {
                 this::narrowerRepeatsAreNotListed);
         test("every name the two editions disagree on really is a Java item",
                 this::everyRenamedItemIsRealAndResolves);
+        test("a boss bar is kept, recoloured and taken down again", this::bossBarsAreTranslated);
+        test("a command list becomes a tree a client can complete from",
+                this::commandsBecomeATree);
+        test("a completion is answered from the backend's own list", this::completionsAreAnswered);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -6004,7 +6017,15 @@ public final class PluginTestMain {
      */
     private static String readNbtText(byte[] data) throws Exception {
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(data))) {
-            equal(10, input.readUnsignedByte(), "NBT root compound");
+            // A component with no style and nothing after it is written as a bare string, which is
+            // what the game itself writes; anything richer is the compound.
+            int root = input.readUnsignedByte();
+            if (root == 8) {
+                String text = input.readUTF();
+                equal(0, input.available(), "NBT trailing bytes");
+                return text;
+            }
+            equal(10, root, "NBT root compound");
             StringBuilder text = new StringBuilder();
             readNbtComponent(input, text);
             equal(0, input.available(), "NBT trailing bytes");
@@ -6072,10 +6093,231 @@ public final class PluginTestMain {
         throw new AssertionError(detail + "; expected " + expected.getSimpleName());
     }
 
+    /**
+     * A boss bar across its whole life, and the one number the two editions disagree about.
+     *
+     * <p>Bedrock has eight bar colours where Java has seven - a rebecca purple between purple and
+     * white - so its white is 7 where Java's is 6. Both were read out of BDS's own
+     * {@code BossBarColor}. Passed through unchanged, a white bar names a colour Java has no entry
+     * for and the client cannot decode the packet at all.
+     */
+    private void bossBarsAreTranslated() throws Exception {
+        BedrockBossBars bars = new BedrockBossBars();
+
+        BossEventPacket create = new BossEventPacket();
+        create.setBossUniqueEntityId(7L);
+        create.setAction(BossEventPacket.Action.CREATE);
+        create.setTitle("§eTime left");
+        create.setHealthPercentage(0.75f);
+        create.setColor(4);     // yellow on both editions
+        create.setOverlay(2);   // notched into ten on both
+
+        List<BedrockBossBars.Change> added = bars.apply(create);
+        equal(1, added.size(), "a create draws one bar");
+        BedrockBossBars.BarAdded first = require(BedrockBossBars.BarAdded.class, added.get(0),
+                "the change is an addition");
+        equal(BedrockBossBars.barIdOf(7L), first.barId(), "the bar keeps one id");
+        equal(4, first.colour(), "yellow is yellow on both");
+        equal(2, first.overlay(), "and so is a bar notched into ten");
+        equal(0.75f, first.progress(), "three quarters full");
+        equal("Time left", nbtTextOf(first.name()), "the colour code became style, not characters");
+
+        // An update naming a bar the client has never been shown is dropped rather than invented.
+        BossEventPacket stray = new BossEventPacket();
+        stray.setBossUniqueEntityId(9L);
+        stray.setAction(BossEventPacket.Action.UPDATE_PERCENTAGE);
+        stray.setHealthPercentage(0.5f);
+        check(bars.apply(stray).isEmpty(), "a nudge at a bar that does not exist says nothing");
+
+        // Bedrock's white, which is one past Java's last colour.
+        BossEventPacket white = new BossEventPacket();
+        white.setBossUniqueEntityId(7L);
+        white.setAction(BossEventPacket.Action.UPDATE_STYLE);
+        white.setColor(BedrockBossBars.BEDROCK_COLOUR_WHITE);
+        white.setOverlay(0);
+        BedrockBossBars.BarStyle style = require(BedrockBossBars.BarStyle.class,
+                bars.apply(white).get(0), "the change is a restyle");
+        equal(BedrockBossBars.JAVA_COLOUR_WHITE, style.colour(), "Bedrock's white is Java's");
+        equal(BedrockBossBars.JAVA_COLOUR_PURPLE,
+                BedrockBossBars.javaColour(BedrockBossBars.BEDROCK_COLOUR_REBECCA_PURPLE),
+                "the purple Java has no entry for takes the purple beside it");
+
+        // A second create for the same id: Java ignores an addition for a bar it already holds, so
+        // the one it holds is taken down first.
+        List<BedrockBossBars.Change> again = bars.apply(create);
+        equal(2, again.size(), "a bar replaced is a removal and an addition");
+        require(BedrockBossBars.BarRemoved.class, again.get(0), "the old bar goes first");
+
+        equal(1, bars.snapshot().size(), "one bar is up");
+        List<BedrockBossBars.Change> cleared = bars.clear();
+        equal(1, cleared.size(), "leaving the backend takes it down");
+        require(BedrockBossBars.BarRemoved.class, cleared.get(0), "by removing it");
+        check(bars.snapshot().isEmpty(), "and nothing is left behind");
+    }
+
+    /**
+     * A backend command list as the tree a Java client is sent.
+     *
+     * <p>The list below is the shape a real one takes: a command with two overloads, one of them a
+     * small enum that is worth drawing as words, and an optional trailing parameter - which is what
+     * decides where the tree says the command may be run.
+     */
+    private void commandsBecomeATree() throws Exception {
+        BedrockCommandTree tree = new BedrockCommandTree();
+        tree.apply(commandList());
+
+        List<Java776ClientboundEncoder.CommandNode> nodes = tree.nodes();
+        equal(Java776ClientboundEncoder.COMMAND_NODE_ROOT, nodes.get(0).kind(), "the root is first");
+
+        java.util.Map<String, Java776ClientboundEncoder.CommandNode> byName =
+                new java.util.LinkedHashMap<>();
+        for (Java776ClientboundEncoder.CommandNode node : nodes) {
+            if (node.name() != null) {
+                byName.put(node.name(), node);
+            }
+        }
+        check(byName.containsKey("gamemode"), "the command is a word of its own");
+        check(byName.containsKey("gm"), "and so is its alias");
+        equal(nodes.indexOf(byName.get("gamemode")), byName.get("gm").redirect(),
+                "the alias continues at the command rather than repeating it");
+
+        // The small enum was drawn as words, which is what lists them as the player types.
+        for (String mode : List.of("survival", "creative", "adventure")) {
+            Java776ClientboundEncoder.CommandNode node = byName.get(mode);
+            check(node != null, mode + " is a word of the command");
+            equal(Java776ClientboundEncoder.COMMAND_NODE_LITERAL, node.kind(), mode + " is a word");
+            check(node.executable(), "the command runs with only a mode after it");
+        }
+
+        // The second overload's target is an argument, and a Bedrock target is a Java selector.
+        Java776ClientboundEncoder.CommandNode target = byName.get("target");
+        check(target != null, "the target is an argument");
+        equal(Java776ClientboundEncoder.COMMAND_NODE_ARGUMENT, target.kind(), "an argument node");
+        equal(6, target.parser().typeId(), "read as minecraft:entity");
+
+        // An enum too large to draw as words stays an argument, and is completed by asking us.
+        Java776ClientboundEncoder.CommandNode item = byName.get("item");
+        check(item != null, "the large enum is still an argument");
+        equal(Java776ClientboundEncoder.ASK_SERVER, item.suggestions(),
+                "and the client asks rather than guessing");
+
+        // Every index in the tree resolves, which is what the encoder refuses a tree without.
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(UNCOMPRESSED_BYTES);
+        byte[] packet = encoder.commands(nodes);
+        equal(0x10, new JavaPacketReader(packet).readVarInt(), "commands is packet 16");
+    }
+
+    /** Completions come from the list the backend sent, with no round trip to it. */
+    private void completionsAreAnswered() throws Exception {
+        BedrockCommandTree tree = new BedrockCommandTree();
+        tree.apply(commandList());
+
+        // The first word: every command name and alias that begins with what was typed.
+        BedrockCommandTree.Completion names = tree.complete("/gam");
+        equal(1, names.start(), "the slash is not part of the word");
+        equal(3, names.length(), "the three characters typed are replaced");
+        equal(List.of("gamemode"), texts(names), "the command matches its own prefix");
+
+        // A word after the command: the values of the parameter at that position, over every
+        // overload that reaches it. Both do here, so a mode and an item are equally offerable -
+        // which is what the other edition's own client offers for the same list.
+        BedrockCommandTree.Completion first = tree.complete("/gamemode ");
+        equal(10, first.start(), "the word being completed starts after the space");
+        equal(0, first.length(), "and nothing of it is written yet");
+        check(texts(first).containsAll(List.of("survival", "creative", "adventure")),
+                "every mode is offered");
+        check(texts(first).contains("item_0"), "and so is the other overload's first parameter");
+
+        equal(List.of("creative"), texts(tree.complete("/gamemode cr")), "a prefix narrows it");
+        equal(List.of("creative"), texts(tree.complete("/gamemode CR")),
+                "and it is not case sensitive");
+
+        // An alias reaches the same parameters as the command it stands for.
+        equal(List.of("creative"), texts(tree.complete("/gm cr")),
+                "an alias completes like the command");
+
+        // A parameter with nothing to offer is still answered, so the client stops waiting.
+        BedrockCommandTree.Completion nothing = tree.complete("/gamemode creative ");
+        check(nothing.suggestions().isEmpty(), "a selector has no values to offer");
+        equal(19, nothing.start(), "and the range still names where the word would go");
+
+        check(tree.complete("hello").suggestions().isEmpty(), "ordinary chat completes nothing");
+    }
+
+    private static List<String> texts(BedrockCommandTree.Completion completion) {
+        List<String> texts = new java.util.ArrayList<>();
+        for (Java776ClientboundEncoder.CommandSuggestion suggestion : completion.suggestions()) {
+            texts.add(suggestion.text());
+        }
+        return texts;
+    }
+
+    /**
+     * A backend command list: {@code /gamemode <mode> [target]} and {@code /gamemode <item>}, the
+     * second holding an enum far too large to draw as words.
+     */
+    private static AvailableCommandsPacket commandList() {
+        CommandEnumData modeEnum = new CommandEnumData("GameMode",
+                enumValues(List.of("survival", "creative", "adventure")), false);
+        List<String> itemNames = new java.util.ArrayList<>();
+        for (int index = 0; index <= BedrockCommandTree.MAX_INLINE_ENUM_VALUES; index++) {
+            itemNames.add("item_" + index);
+        }
+        CommandEnumData itemEnum = new CommandEnumData("Item", enumValues(itemNames), false);
+
+        CommandParamData mode = new CommandParamData();
+        mode.setName("mode");
+        mode.setEnumData(modeEnum);
+
+        CommandParamData target = new CommandParamData();
+        target.setName("target");
+        target.setOptional(true);
+        target.setType(CommandParam.TARGET);
+
+        CommandParamData item = new CommandParamData();
+        item.setName("item");
+        item.setEnumData(itemEnum);
+
+        CommandData command = new CommandData(
+                "gamemode",
+                "change the game mode",
+                java.util.Set.of(),
+                CommandPermission.ANY,
+                new CommandEnumData("gamemodeAliases", enumValues(List.of("gm")), false),
+                List.of(),
+                new CommandOverloadData[] {
+                        new CommandOverloadData(false, new CommandParamData[] {mode, target}),
+                        new CommandOverloadData(false, new CommandParamData[] {item})
+                });
+
+        AvailableCommandsPacket packet = new AvailableCommandsPacket();
+        packet.getCommands().add(command);
+        return packet;
+    }
+
+    private static java.util.LinkedHashMap<String, java.util.Set<CommandEnumConstraint>> enumValues(
+            List<String> values) {
+        java.util.LinkedHashMap<String, java.util.Set<CommandEnumConstraint>> map =
+                new java.util.LinkedHashMap<>();
+        for (String value : values) {
+            map.put(value, java.util.Set.of());
+        }
+        return map;
+    }
+
     private static void equal(Object expected, Object actual, String detail) {
         if (!java.util.Objects.equals(expected, actual)) {
             throw new AssertionError(detail + "; expected=" + expected + " actual=" + actual);
         }
+    }
+
+    /** The value as the kind it must be, so a change of the wrong kind fails where it is read. */
+    private static <T> T require(Class<T> kind, Object value, String detail) {
+        if (!kind.isInstance(value)) {
+            throw new AssertionError(detail + "; expected " + kind.getSimpleName()
+                    + " actual=" + value);
+        }
+        return kind.cast(value);
     }
 
     private static void check(boolean condition, String detail) {

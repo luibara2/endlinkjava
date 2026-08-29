@@ -107,16 +107,36 @@ public final class Java776Text {
         return !extra.isEmpty();
     }
 
-    /** The component as an unnamed root compound, the form every 776 packet carries it in. */
+    /**
+     * The component as an unnamed root tag, the form every 776 packet carries it in.
+     *
+     * <p><b>A plain literal is a bare string, not a compound.</b> That is what the game itself
+     * writes - its component codec has a case for a literal with no style and nothing after it, and
+     * writes the text alone - and it was read off the game encoding one rather than assumed. Both
+     * forms decode, so the compound was never wrong; writing what the game writes is what lets a
+     * packet built here be compared byte for byte against a packet built by the game, which is the
+     * only check that says every field of it is right at once.
+     */
     public byte[] toNbt() throws JavaProtocolException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(128);
         try (DataOutputStream output = new DataOutputStream(bytes)) {
-            output.writeByte(10);   // unnamed root compound
-            writeBody(output);
+            if (isPlainLiteral()) {
+                output.writeByte(8);    // unnamed root string
+                output.writeUTF(literal);
+            } else {
+                output.writeByte(10);   // unnamed root compound
+                writeBody(output);
+            }
         } catch (IOException exception) {
             throw new JavaProtocolException("Unable to encode an NBT text component", exception);
         }
         return bytes.toByteArray();
+    }
+
+    /** Whether this is text and nothing else: no style, no arguments and nothing after it. */
+    private boolean isPlainLiteral() {
+        return literal != null && color == null && extra.isEmpty()
+                && !bold && !italic && !underlined && !strikethrough && !obfuscated;
     }
 
     private void writeBody(DataOutputStream output) throws IOException {

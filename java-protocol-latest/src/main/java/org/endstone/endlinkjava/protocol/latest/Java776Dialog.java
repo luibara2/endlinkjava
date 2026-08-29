@@ -152,8 +152,10 @@ public final class Java776Dialog {
      * A text component as a named field.
      *
      * <p>{@link Java776Text#toNbt()} produces the unnamed root a packet carries on its own - a tag
-     * type byte and then the compound - so the compound itself is that with its first byte taken off
-     * and a name put in front.
+     * type byte and then the value - so the named field is that with its own type byte kept and a
+     * name put after it. <b>The type is read from the root rather than assumed</b>: a plain literal
+     * is a string and a styled one is a compound, and writing a string under a compound tag is a
+     * document no client can read.
      */
     private static void writeComponent(DataOutputStream out, String name, Java776Text text)
             throws IOException {
@@ -163,7 +165,7 @@ public final class Java776Dialog {
         } catch (JavaProtocolException exception) {
             throw new IOException(exception);
         }
-        out.writeByte(TAG_COMPOUND);
+        out.writeByte(root[0]);
         out.writeUTF(name);
         out.write(root, 1, root.length - 1);
     }

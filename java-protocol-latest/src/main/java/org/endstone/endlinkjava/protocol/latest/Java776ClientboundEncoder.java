@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -1367,6 +1368,534 @@ public final class Java776ClientboundEncoder {
     private static final int ITEM_STACK_SERIALIZER = 7;
     /** The index that ends an entity data list, which is not an index. */
     private static final int END_OF_ENTITY_DATA = 0xFF;
+
+    /**
+     * Set Title Text {@code 0x72}: the large line across the middle of the screen, and the packet
+     * that makes a title appear.
+     *
+     * <p>The three that follow are one component and nothing else, and each is a different place on
+     * the screen rather than a different kind of message. A subtitle on its own draws nothing - it
+     * is held until a title is set, and both are then drawn with whatever animation was last given.
+     */
+    public byte[] setTitleText(Java776Text title) throws JavaProtocolException {
+        Objects.requireNonNull(title, "title");
+        byte[] component = title.toNbt();
+        return packet(0x72, output -> output.writeBytes(component));
+    }
+
+    /** Set Subtitle Text {@code 0x70}: the smaller line under a title. */
+    public byte[] setSubtitleText(Java776Text subtitle) throws JavaProtocolException {
+        Objects.requireNonNull(subtitle, "subtitle");
+        byte[] component = subtitle.toNbt();
+        return packet(0x70, output -> output.writeBytes(component));
+    }
+
+    /** Set Action Bar Text {@code 0x57}: the line above the hotbar, drawn as soon as it arrives. */
+    public byte[] setActionBarText(Java776Text text) throws JavaProtocolException {
+        Objects.requireNonNull(text, "text");
+        byte[] component = text.toNbt();
+        return packet(0x57, output -> output.writeBytes(component));
+    }
+
+    /**
+     * Set Titles Animation {@code 0x73}: how long a title fades in, stays and fades out, in ticks.
+     *
+     * <p><b>Three plain big-endian ints, not VarInts.</b> Read off the game encoding one; a VarInt
+     * triple is shorter and would have been the natural guess, and would have desynchronised
+     * everything after it in the stream.
+     */
+    public byte[] setTitlesAnimation(int fadeIn, int stay, int fadeOut) throws JavaProtocolException {
+        return packet(0x73, output -> output
+                .writeInt(fadeIn)
+                .writeInt(stay)
+                .writeInt(fadeOut));
+    }
+
+    /**
+     * Clear Titles {@code 0x0e}: takes down whatever title is on screen.
+     *
+     * <p>{@code resetTimes} also puts the animation back to the client's defaults, which is the
+     * difference between the other edition's own clear and its reset.
+     */
+    public byte[] clearTitles(boolean resetTimes) throws JavaProtocolException {
+        return packet(0x0e, output -> output.writeBoolean(resetTimes));
+    }
+
+    /**
+     * The operations of Boss Event {@code 0x09}, in the order the game's own enum declares them,
+     * which is what their numbering means on the wire.
+     */
+    public static final int BOSS_EVENT_ADD = 0;
+    public static final int BOSS_EVENT_REMOVE = 1;
+    public static final int BOSS_EVENT_UPDATE_PROGRESS = 2;
+    public static final int BOSS_EVENT_UPDATE_NAME = 3;
+    public static final int BOSS_EVENT_UPDATE_STYLE = 4;
+    public static final int BOSS_EVENT_UPDATE_PROPERTIES = 5;
+
+    /** Java's bar colours: pink, blue, red, green, yellow, purple, white. Seven of them. */
+    public static final int BOSS_BAR_COLOURS = 7;
+    /** Java's bar overlays: whole, then notched into 6, 10, 12 and 20. */
+    public static final int BOSS_BAR_OVERLAYS = 5;
+
+    /** The property bits of a boss bar, one byte of them. */
+    public static final int BOSS_BAR_DARKEN_SCREEN = 0x01;
+    public static final int BOSS_BAR_PLAY_MUSIC = 0x02;
+    public static final int BOSS_BAR_CREATE_FOG = 0x04;
+
+    /**
+     * Boss Event {@code 0x09}, adding a bar.
+     *
+     * <p>Every operation is the bar's own id and an operation number, and then only the fields that
+     * operation changes - so a bar is created once and then nudged, rather than restated.
+     *
+     * @param progress how full the bar is drawn, {@code 0..1}
+     * @param colour one of {@link #BOSS_BAR_COLOURS}
+     * @param overlay one of {@link #BOSS_BAR_OVERLAYS}
+     * @param properties the darken, music and fog bits
+     */
+    public byte[] bossBarAdd(
+            UUID barId,
+            Java776Text name,
+            float progress,
+            int colour,
+            int overlay,
+            int properties
+    ) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        Objects.requireNonNull(name, "name");
+        byte[] component = name.toNbt();
+        int checkedColour = requireBossBarColour(colour);
+        int checkedOverlay = requireBossBarOverlay(overlay);
+        int checkedProperties = requireBossBarProperties(properties);
+        float checkedProgress = requireProgress(progress);
+        return packet(0x09, output -> output
+                .writeUuid(barId)
+                .writeVarInt(BOSS_EVENT_ADD)
+                .writeBytes(component)
+                .writeFloat(checkedProgress)
+                .writeVarInt(checkedColour)
+                .writeVarInt(checkedOverlay)
+                .writeByte(checkedProperties));
+    }
+
+    /** Boss Event {@code 0x09}, taking a bar down. */
+    public byte[] bossBarRemove(UUID barId) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        return packet(0x09, output -> output.writeUuid(barId).writeVarInt(BOSS_EVENT_REMOVE));
+    }
+
+    /** Boss Event {@code 0x09}, moving how full a bar is drawn. */
+    public byte[] bossBarProgress(UUID barId, float progress) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        float checked = requireProgress(progress);
+        return packet(0x09, output -> output
+                .writeUuid(barId)
+                .writeVarInt(BOSS_EVENT_UPDATE_PROGRESS)
+                .writeFloat(checked));
+    }
+
+    /** Boss Event {@code 0x09}, renaming a bar. */
+    public byte[] bossBarName(UUID barId, Java776Text name) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        Objects.requireNonNull(name, "name");
+        byte[] component = name.toNbt();
+        return packet(0x09, output -> output
+                .writeUuid(barId)
+                .writeVarInt(BOSS_EVENT_UPDATE_NAME)
+                .writeBytes(component));
+    }
+
+    /** Boss Event {@code 0x09}, recolouring a bar or changing how it is notched. */
+    public byte[] bossBarStyle(UUID barId, int colour, int overlay) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        int checkedColour = requireBossBarColour(colour);
+        int checkedOverlay = requireBossBarOverlay(overlay);
+        return packet(0x09, output -> output
+                .writeUuid(barId)
+                .writeVarInt(BOSS_EVENT_UPDATE_STYLE)
+                .writeVarInt(checkedColour)
+                .writeVarInt(checkedOverlay));
+    }
+
+    /** Boss Event {@code 0x09}, changing the sky, the music and the fog a bar brings with it. */
+    public byte[] bossBarProperties(UUID barId, int properties) throws JavaProtocolException {
+        Objects.requireNonNull(barId, "barId");
+        int checked = requireBossBarProperties(properties);
+        return packet(0x09, output -> output
+                .writeUuid(barId)
+                .writeVarInt(BOSS_EVENT_UPDATE_PROPERTIES)
+                .writeByte(checked));
+    }
+
+    private static int requireBossBarColour(int colour) {
+        if (colour < 0 || colour >= BOSS_BAR_COLOURS) {
+            throw new IllegalArgumentException("a bar colour is 0.." + (BOSS_BAR_COLOURS - 1));
+        }
+        return colour;
+    }
+
+    private static int requireBossBarOverlay(int overlay) {
+        if (overlay < 0 || overlay >= BOSS_BAR_OVERLAYS) {
+            throw new IllegalArgumentException("a bar overlay is 0.." + (BOSS_BAR_OVERLAYS - 1));
+        }
+        return overlay;
+    }
+
+    private static int requireBossBarProperties(int properties) {
+        int known = BOSS_BAR_DARKEN_SCREEN | BOSS_BAR_PLAY_MUSIC | BOSS_BAR_CREATE_FOG;
+        if ((properties & ~known) != 0) {
+            throw new IllegalArgumentException("a bar property bit outside the three known ones");
+        }
+        return properties;
+    }
+
+    private static float requireProgress(float progress) {
+        if (!Float.isFinite(progress) || progress < 0f || progress > 1f) {
+            throw new IllegalArgumentException("bar progress is outside 0..1");
+        }
+        return progress;
+    }
+
+    /** The kinds of node a command tree is built from, numbered as the low two bits of its flags. */
+    public static final int COMMAND_NODE_ROOT = 0;
+    public static final int COMMAND_NODE_LITERAL = 1;
+    public static final int COMMAND_NODE_ARGUMENT = 2;
+
+    /** The flag bits above the node kind, each read off the game encoding a tree that has it. */
+    private static final int COMMAND_NODE_EXECUTABLE = 0x04;
+    private static final int COMMAND_NODE_REDIRECT = 0x08;
+    private static final int COMMAND_NODE_SUGGESTIONS = 0x10;
+
+    /** A policy cap on one tree. Vanilla's own is about a thousand nodes with no enums expanded. */
+    public static final int MAX_COMMAND_NODES = 32_768;
+
+    /** The suggestion provider that asks the server what may go here, rather than deciding alone. */
+    public static final String ASK_SERVER = "minecraft:ask_server";
+
+    /** {@code StringArgumentType}'s three kinds, in the order its own enum declares them. */
+    public static final int STRING_WORD = 0;
+    public static final int STRING_QUOTABLE = 1;
+    public static final int STRING_GREEDY = 2;
+
+    /**
+     * One argument parser: which one, and the properties that parser carries.
+     *
+     * <p>Both halves came out of the game encoding a node that uses the parser - the id from its
+     * {@code minecraft:command_argument_type} registry, the properties from the bytes that followed
+     * it - so a parser here is one that was seen written rather than one that was reasoned about.
+     * That matters because the properties are per parser and have no shared shape: an integer
+     * carries a flag byte and its bounds, an entity carries one bit-packed byte, and a message
+     * carries nothing at all.
+     */
+    public record ArgumentParser(int typeId, byte[] properties) {
+        public ArgumentParser {
+            if (typeId < 0) {
+                throw new IllegalArgumentException("typeId cannot be negative");
+            }
+            properties = properties.clone();
+        }
+
+        @Override
+        public byte[] properties() {
+            return properties.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ArgumentParser parser
+                    && typeId == parser.typeId
+                    && Arrays.equals(properties, parser.properties);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * typeId + Arrays.hashCode(properties);
+        }
+
+        @Override
+        public String toString() {
+            return "ArgumentParser[typeId=" + typeId + ", properties="
+                    + properties.length + " bytes]";
+        }
+
+        /** {@code brigadier:bool}, which carries no properties. */
+        public static ArgumentParser bool() {
+            return new ArgumentParser(0, new byte[0]);
+        }
+
+        /** {@code brigadier:float}, unbounded. */
+        public static ArgumentParser floatNumber() {
+            return new ArgumentParser(1, new byte[] {0});
+        }
+
+        /** {@code brigadier:double}, unbounded. */
+        public static ArgumentParser doubleNumber() {
+            return new ArgumentParser(2, new byte[] {0});
+        }
+
+        /** {@code brigadier:integer}, unbounded. */
+        public static ArgumentParser integer() {
+            return new ArgumentParser(3, new byte[] {0});
+        }
+
+        /** {@code brigadier:string}, one of {@link #STRING_WORD}, quotable or greedy. */
+        public static ArgumentParser string(int kind) {
+            if (kind < STRING_WORD || kind > STRING_GREEDY) {
+                throw new IllegalArgumentException("a string kind is 0..2");
+            }
+            return new ArgumentParser(5, new byte[] {(byte) kind});
+        }
+
+        /**
+         * {@code minecraft:entity}: a selector, or a name.
+         *
+         * <p>One byte of two bits: whether it may name only one, and whether it may name only
+         * players.
+         */
+        public static ArgumentParser entity(boolean single, boolean playersOnly) {
+            int flags = (single ? 0x01 : 0) | (playersOnly ? 0x02 : 0);
+            return new ArgumentParser(6, new byte[] {(byte) flags});
+        }
+
+        /** {@code minecraft:block_pos}: three coordinates, each of which may be relative. */
+        public static ArgumentParser blockPosition() {
+            return new ArgumentParser(8, new byte[0]);
+        }
+
+        /** {@code minecraft:vec3}: the same, but not rounded to a block. */
+        public static ArgumentParser position() {
+            return new ArgumentParser(10, new byte[0]);
+        }
+
+        /** {@code minecraft:message}: the rest of the line, with selectors in it resolved. */
+        public static ArgumentParser message() {
+            return new ArgumentParser(20, new byte[0]);
+        }
+
+        /**
+         * Whether this parser eats the rest of the line, and so may have nothing after it.
+         *
+         * <p>A node after a greedy one can never be reached, and a client that meets one draws the
+         * argument help for a command it can never complete.
+         */
+        public boolean isGreedy() {
+            return typeId == 20
+                    || typeId == 5 && properties.length == 1 && properties[0] == STRING_GREEDY;
+        }
+    }
+
+    /**
+     * One node of a Java command tree.
+     *
+     * <p>Java's commands are a graph rather than a list: a root whose children are the command
+     * words, each of those with the arguments that may follow it, and a node may point at another
+     * instead of repeating it. {@code children} and {@code redirect} are indices into the same list
+     * this node is in.
+     *
+     * @param kind root, literal or argument
+     * @param name the word, or the argument's own name; null for the root
+     * @param executable whether the command may be run with nothing after this node
+     * @param redirect the node this one continues at, or {@code -1}
+     * @param parser what an argument node parses; null for the other two kinds
+     * @param suggestions the provider that completes an argument, or null to leave it to the client
+     */
+    public record CommandNode(
+            int kind,
+            String name,
+            boolean executable,
+            int redirect,
+            List<Integer> children,
+            ArgumentParser parser,
+            String suggestions
+    ) {
+        public CommandNode {
+            if (kind < COMMAND_NODE_ROOT || kind > COMMAND_NODE_ARGUMENT) {
+                throw new IllegalArgumentException("a node kind is 0..2");
+            }
+            if (kind == COMMAND_NODE_ROOT) {
+                if (name != null) {
+                    throw new IllegalArgumentException("the root has no name");
+                }
+            } else if (name == null || name.isEmpty()) {
+                throw new IllegalArgumentException("a named node needs a name");
+            }
+            if (kind == COMMAND_NODE_ARGUMENT) {
+                Objects.requireNonNull(parser, "parser");
+            } else if (parser != null) {
+                throw new IllegalArgumentException("only an argument node parses anything");
+            }
+            if (suggestions != null && kind != COMMAND_NODE_ARGUMENT) {
+                throw new IllegalArgumentException("only an argument node is completed");
+            }
+            children = List.copyOf(children);
+        }
+
+        public static CommandNode root(List<Integer> children) {
+            return new CommandNode(COMMAND_NODE_ROOT, null, false, -1, children, null, null);
+        }
+
+        public static CommandNode literal(String word, boolean executable, List<Integer> children) {
+            return new CommandNode(COMMAND_NODE_LITERAL, word, executable, -1, children, null, null);
+        }
+
+        /**
+         * A second word for the same command, which continues at the node it points to rather than
+         * repeating everything under it.
+         */
+        public static CommandNode alias(String word, boolean executable, int target) {
+            if (target < 0) {
+                throw new IllegalArgumentException("an alias points at a node");
+            }
+            return new CommandNode(
+                    COMMAND_NODE_LITERAL, word, executable, target, List.of(), null, null);
+        }
+
+        public static CommandNode argument(
+                String name,
+                boolean executable,
+                List<Integer> children,
+                ArgumentParser parser,
+                String suggestions) {
+            return new CommandNode(
+                    COMMAND_NODE_ARGUMENT, name, executable, -1, children, parser, suggestions);
+        }
+    }
+
+    /**
+     * Commands {@code 0x10}: the whole command tree, sent once per backend.
+     *
+     * <p>The nodes are written in order and then the index of the root, because a node names its
+     * children by index and the root is not required to be the first of them.
+     */
+    public byte[] commands(List<CommandNode> nodes) throws JavaProtocolException {
+        Objects.requireNonNull(nodes, "nodes");
+        List<CommandNode> copy = List.copyOf(nodes);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("a command tree needs at least its root");
+        }
+        if (copy.size() > MAX_COMMAND_NODES) {
+            throw new IllegalArgumentException(
+                    "a command tree cannot hold more than " + MAX_COMMAND_NODES + " nodes");
+        }
+        int rootIndex = -1;
+        for (int index = 0; index < copy.size(); index++) {
+            CommandNode node = copy.get(index);
+            if (node.kind() == COMMAND_NODE_ROOT) {
+                if (rootIndex >= 0) {
+                    throw new IllegalArgumentException("a command tree has one root");
+                }
+                rootIndex = index;
+            }
+            for (int child : node.children()) {
+                requireNodeIndex(child, copy.size(), "child");
+            }
+            if (node.redirect() >= 0) {
+                requireNodeIndex(node.redirect(), copy.size(), "redirect");
+            }
+        }
+        if (rootIndex < 0) {
+            throw new IllegalArgumentException("a command tree has a root");
+        }
+        int root = rootIndex;
+        return packet(0x10, output -> {
+            output.writeVarInt(copy.size());
+            for (CommandNode node : copy) {
+                writeCommandNode(output, node);
+            }
+            output.writeVarInt(root);
+        });
+    }
+
+    private static void writeCommandNode(JavaPacketWriter output, CommandNode node)
+            throws JavaProtocolException {
+        int flags = node.kind();
+        if (node.executable()) {
+            flags |= COMMAND_NODE_EXECUTABLE;
+        }
+        if (node.redirect() >= 0) {
+            flags |= COMMAND_NODE_REDIRECT;
+        }
+        if (node.suggestions() != null) {
+            flags |= COMMAND_NODE_SUGGESTIONS;
+        }
+        output.writeByte(flags);
+        output.writeVarInt(node.children().size());
+        for (int child : node.children()) {
+            output.writeVarInt(child);
+        }
+        // The redirect sits between the children and the name, which is not where reading the
+        // fields off a node in declaration order would put it.
+        if (node.redirect() >= 0) {
+            output.writeVarInt(node.redirect());
+        }
+        if (node.kind() != COMMAND_NODE_ROOT) {
+            output.writeString(node.name(), 32_767);
+        }
+        if (node.kind() == COMMAND_NODE_ARGUMENT) {
+            output.writeVarInt(node.parser().typeId());
+            output.writeBytes(node.parser().properties());
+            if (node.suggestions() != null) {
+                output.writeString(node.suggestions(), MAX_IDENTIFIER_CHARACTERS);
+            }
+        }
+    }
+
+    private static void requireNodeIndex(int index, int size, String what) {
+        if (index < 0 || index >= size) {
+            throw new IllegalArgumentException("a command node " + what + " is outside the tree");
+        }
+    }
+
+    /** A policy cap on one completion answer, well above what a list can usefully draw. */
+    public static final int MAX_COMMAND_SUGGESTIONS = 1024;
+
+    /** One completion: what to put there, and the note drawn beside it. */
+    public record CommandSuggestion(String text, Java776Text tooltip) {
+        public CommandSuggestion {
+            Objects.requireNonNull(text, "text");
+        }
+
+        public CommandSuggestion(String text) {
+            this(text, null);
+        }
+    }
+
+    /**
+     * Command Suggestions {@code 0x0f}: the answer to one completion request.
+     *
+     * <p>{@code transactionId} is the client's own number for the request, and the answer is
+     * discarded if it does not match the request still outstanding. {@code start} and {@code length}
+     * say which characters of what the player typed the suggestions replace.
+     */
+    public byte[] commandSuggestions(
+            int transactionId, int start, int length, List<CommandSuggestion> suggestions)
+            throws JavaProtocolException {
+        Objects.requireNonNull(suggestions, "suggestions");
+        if (start < 0 || length < 0) {
+            throw new IllegalArgumentException("a completion range cannot be negative");
+        }
+        List<CommandSuggestion> copy = List.copyOf(suggestions);
+        if (copy.size() > MAX_COMMAND_SUGGESTIONS) {
+            throw new IllegalArgumentException(
+                    "more than " + MAX_COMMAND_SUGGESTIONS + " completions");
+        }
+        List<byte[]> tooltips = new ArrayList<>(copy.size());
+        for (CommandSuggestion suggestion : copy) {
+            tooltips.add(suggestion.tooltip() == null ? null : suggestion.tooltip().toNbt());
+        }
+        return packet(0x0f, output -> {
+            output.writeVarInt(transactionId).writeVarInt(start).writeVarInt(length)
+                    .writeVarInt(copy.size());
+            for (int index = 0; index < copy.size(); index++) {
+                output.writeString(copy.get(index).text(), 32_767);
+                byte[] tooltip = tooltips.get(index);
+                output.writeBoolean(tooltip != null);
+                if (tooltip != null) {
+                    output.writeBytes(tooltip);
+                }
+            }
+        });
+    }
 
     /** Set Held Slot {@code 0x69}: which of the nine hotbar slots the player is holding. */
     public byte[] setHeldSlot(int slot) throws JavaProtocolException {
