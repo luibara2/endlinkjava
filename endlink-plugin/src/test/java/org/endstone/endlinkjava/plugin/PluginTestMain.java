@@ -6606,8 +6606,21 @@ public final class PluginTestMain {
             // one the *flight* release produces: had the walking release produced one too, that
             // would be read first and the assertion below would fail on it.
 
-            // Now flying, forward, and letting go of it.
-            client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
+            // Now flying - and not by toggling it. This is a player who arrived already flying,
+            // which is what a join or a backend switch produces and what the first version of this
+            // missed entirely: the backend says nothing when a flight starts, but it does carry
+            // FLYING in the abilities of a player who is already in one.
+            acceptor.transport.get().sendToFrontend(abilitiesPacket(77L,
+                    baseLayer(Set.of(Ability.MAY_FLY, Ability.FLYING, Ability.INSTABUILD,
+                                    Ability.FLY_SPEED, Ability.WALK_SPEED),
+                            Set.of(Ability.MAY_FLY, Ability.FLYING, Ability.INSTABUILD),
+                            0.05f, 0.1f)));
+            JavaPacketReader told = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x40, told.readVarInt(), "the client is told it is flying");
+            equal(Java776Packets.ABILITY_FLYING | Java776Packets.ABILITY_MAY_FLY
+                            | Java776Packets.ABILITY_INSTABUILD,
+                    told.readUnsignedByte(), "with the flight among the bits");
+
             client.send(walkingForward(), FRAME_BYTES);
             client.send(positionRotation(8.5, 80, 12.5, 0, 0, false), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);

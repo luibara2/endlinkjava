@@ -478,10 +478,13 @@ final class JavaPlaySession {
      */
     private volatile long bedrockUniqueEntityId;
     /**
-     * Whether the Java client says it is flying, which only the client itself knows.
+     * Whether the Java client is flying, as the last thing either side said about it.
      *
-     * <p>Not read from the abilities: a backend never says a word about a flight, so the only
-     * statement of it on this wire is the client's own toggle.
+     * <p>Both halves are needed and taking only the client's own toggle was wrong. A backend says
+     * nothing when a flight <em>starts</em> - that is the client's toggle and nothing else - but it
+     * does carry {@code FLYING} in the abilities of a player who is <em>already</em> flying, which
+     * is what arrives on a join or a backend switch. A player who came back still flying therefore
+     * never toggled anything, and everything hung off the toggle silently did not happen to them.
      */
     private volatile boolean javaFlying;
     /** Whether a walking key was held on the previous tick, guarded by {@link #positionLock}. */
@@ -2334,6 +2337,9 @@ final class JavaPlaySession {
             }
             state = abilities.state();
         }
+        // What the client is told is what it then believes, a flight included - so this is as much
+        // a statement of the flight as the client's own toggle is, and on a join it is the only one.
+        javaFlying = (state.flags() & Java776Packets.ABILITY_FLYING) != 0;
         logOnce("told abilities " + state.flags(),
                 "told the Java client abilities flags=" + state.flags()
                         + " fly=" + state.flyingSpeed() + " walk=" + state.walkingSpeed());
