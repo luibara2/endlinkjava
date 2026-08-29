@@ -45,6 +45,25 @@ final class BedrockContainerWindow implements JavaWindow {
     /** The largest container a Java generic menu can draw, which is a double chest. */
     static final int MAX_CONTAINER_SLOTS = 54;
 
+    /**
+     * Where a crafting table's 3x3 grid lives inside Bedrock's UI container.
+     *
+     * <p>Read off a real client at a crafting table on this wire, four recipes over, rather than
+     * inferred from where the player's own 2x2 is. A wooden pickaxe consumed {@code CRAFTING_INPUT}
+     * 32, 33, 34, 36 and 39; a wooden axe consumed 32, 33, 35, 36 and 39; a wooden pressure plate
+     * consumed 32 and 33. Laid out three to a row from 32 those are exactly the pickaxe's top row
+     * and centre column, the axe's left-hand corner, and the plate's two side by side - and no other
+     * layout of nine squares fits all three.
+     */
+    static final int BEDROCK_WORKBENCH_START = 32;
+
+    /** A crafting table's own slots: the result and the nine squares of its grid. */
+    static final int WORKBENCH_SLOTS = 10;
+
+    /** Where a crafting table's grid is, said once for everything that has to address it. */
+    static final JavaWindow.CraftingGrid WORKBENCH_GRID =
+            new JavaWindow.CraftingGrid(3, 3, BEDROCK_WORKBENCH_START);
+
     private final int bedrockContainerId;
     private final ContainerType type;
     private final int javaWindowId;
@@ -53,6 +72,7 @@ final class BedrockContainerWindow implements JavaWindow {
     private final int menuId;
     private final Java776Text title;
     private final BedrockInventory player;
+    private final JavaWindow.CraftingGrid grid;
     private final ItemData[] raw;
     private final ItemStack[] slots;
 
@@ -64,7 +84,8 @@ final class BedrockContainerWindow implements JavaWindow {
             ContainerSlotType slotType,
             int menuId,
             Java776Text title,
-            BedrockInventory player
+            BedrockInventory player,
+            JavaWindow.CraftingGrid grid
     ) {
         this.bedrockContainerId = bedrockContainerId;
         this.type = type;
@@ -74,6 +95,7 @@ final class BedrockContainerWindow implements JavaWindow {
         this.menuId = menuId;
         this.title = title;
         this.player = player;
+        this.grid = grid;
         this.raw = new ItemData[size];
         this.slots = new ItemStack[size];
     }
@@ -182,7 +204,45 @@ final class BedrockContainerWindow implements JavaWindow {
                 kind.get().slotType(),
                 menuId.getAsInt(),
                 Java776Text.translatable(kind.get().titleKey(), List.of()),
-                player));
+                player,
+                null));
+    }
+
+    /**
+     * Opens a crafting table, which is a window of a different shape from all of the above.
+     *
+     * <p><b>It is opened without waiting for any contents, and it has to be.</b> Every other
+     * container here is opened by the {@code InventoryContentPacket} that follows the open, because
+     * that packet is the only statement of how big the container is. A crafting table sends no such
+     * packet - its grid lives in the UI container, which a backend never sends the contents of - so
+     * an open that waited for one would wait for ever, which is what a Java player standing in front
+     * of an unresponsive crafting table was seeing.
+     *
+     * <p>Its size is not in question either way: a crafting table is a result and nine squares on
+     * both editions.
+     */
+    static Optional<BedrockContainerWindow> openWorkbench(
+            int bedrockContainerId,
+            int javaWindowId,
+            Java776Facts facts,
+            BedrockInventory player
+    ) {
+        OptionalInt menuId = facts.menuId("minecraft:crafting");
+        if (menuId.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new BedrockContainerWindow(
+                bedrockContainerId,
+                ContainerType.WORKBENCH,
+                javaWindowId,
+                WORKBENCH_SLOTS,
+                // Its grid is the UI container's crafting input, which is also what the backend's
+                // answer to a click in it names - so this is what a response is matched against.
+                ContainerSlotType.CRAFTING_INPUT,
+                menuId.getAsInt(),
+                Java776Text.translatable("container.crafting", List.of()),
+                player,
+                WORKBENCH_GRID));
     }
 
     /** The id the backend addresses this container by, which is what its packets carry. */
@@ -250,8 +310,37 @@ final class BedrockContainerWindow implements JavaWindow {
     /** What {@link #playerSlot(int)} answers for a slot of the container itself. */
     static final int NOT_THE_PLAYERS = -1;
 
+    /** A crafting table draws a grid; a chest draws none. */
+    @Override
+    public Optional<JavaWindow.CraftingGrid> craftingGrid() {
+        return Optional.ofNullable(grid);
+    }
+
+    /**
+     * Which of this window's slots the backend's answer about one of its own slots is about, or
+     * empty when the answer is about a slot this window does not draw.
+     *
+     * <p>For every window but the crafting table the two numbers are the same one: a chest's slots
+     * are addressed by their index and drawn in that order. A crafting table's are not - its grid is
+     * a run of the UI container beginning at {@link #BEDROCK_WORKBENCH_START}, and its first drawn
+     * slot is the result, which is not a slot of that container at all.
+     */
+    OptionalInt windowSlotOfBedrockSlot(ContainerSlotType kind, int index) {
+        if (kind != slotType) {
+            return OptionalInt.empty();
+        }
+        if (grid == null) {
+            return index >= 0 && index < size ? OptionalInt.of(index) : OptionalInt.empty();
+        }
+        int within = index - grid.bedrockStart();
+        return within >= 0 && within < grid.slots()
+                ? OptionalInt.of(JavaWindow.JAVA_GRID_START + within)
+                : OptionalInt.empty();
+    }
+
     /** Where one slot of the player's own window is drawn in this one, or empty for the rest. */
-    OptionalInt windowSlotOfPlayerSlot(int javaSlot) {
+    @Override
+    public OptionalInt windowSlotOfPlayerSlot(int javaSlot) {
         if (javaSlot >= BedrockInventory.JAVA_PACK_START
                 && javaSlot < BedrockInventory.JAVA_HOTBAR_START) {
             return OptionalInt.of(size + (javaSlot - BedrockInventory.JAVA_PACK_START));
@@ -314,9 +403,19 @@ final class BedrockContainerWindow implements JavaWindow {
             return Optional.empty();
         }
         int playerJavaSlot = playerSlot(windowSlot);
-        return playerJavaSlot == NOT_THE_PLAYERS
-                ? Optional.of(new BedrockInventory.BedrockSlot(slotType, windowSlot))
-                : BedrockInventory.bedrockSlot(playerJavaSlot);
+        if (playerJavaSlot != NOT_THE_PLAYERS) {
+            return BedrockInventory.bedrockSlot(playerJavaSlot);
+        }
+        if (grid == null) {
+            return Optional.of(new BedrockInventory.BedrockSlot(slotType, windowSlot));
+        }
+        // A crafting table: the squares of the grid, and a result slot that is no slot at all. What
+        // is in the result was never put there, and taking it is a recipe being crafted rather than
+        // a stack being moved - see BedrockInventory.JAVA_CRAFTING_RESULT.
+        return grid.holds(windowSlot)
+                ? Optional.of(new BedrockInventory.BedrockSlot(
+                        slotType, grid.bedrockStart() + windowSlot - JavaWindow.JAVA_GRID_START))
+                : Optional.empty();
     }
 
     @Override

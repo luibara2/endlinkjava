@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "endlink-plugin-integration-vectors",
   "artifact_path": "endlink-plugin/src/test/java/org/endstone/endlinkjava/plugin/PluginTestMain.java",
-  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, the backend's own corrections and launches coming back the other way, the packets a use, a release, a drop and a slot click become, the scoreboard an objective is declared by being shown, and chunk decoding down to the block entities that follow a sub-chunk section.",
+  "description": "Executable loopback Java login and isolated fake-Endlink integration scenarios, including deadlines, admission, shutdown races, canonical identity, compression, the direct frontend lifecycle, the encrypted configuration-to-play boundary, the join sequence, movement/chat relay in both directions, the backend's own corrections and launches coming back the other way, the packets a use, a release, a drop and a slot click become, the scoreboard an objective is declared by being shown, chunk decoding down to the block entities that follow a sub-chunk section, and the recipe a grid full of items is matched to and the craft that takes its result.",
   "classification": "project-authored-synthetic",
   "distribution": "test-only",
   "contains_third_party_expression": false,
@@ -76,18 +76,19 @@
       "Fold a liquid layer that holds more than the water source: a waterloggable block in water, open water, a block that cannot hold water, a liquid that is not the source, and an empty layer.",
       "Hear a mob: prove a hurt mob is sent its own voice at its own position and through its own volume slider, that a death is too, that the player themself is sent none because their own client makes it from the damage event, and that picking a stack up is announced as the one packet a Java client answers with both the animation and the pop - including that a pickup by or of something this side never drew is dropped rather than aimed at whatever holds that id.",
       "Press respawn in the order a real Bedrock client dying on a real backend was captured using: the button asks with one RespawnPacket CLIENT_READY at the origin rather than at the place they died, PlayerAction RESPAWN answers SERVER_READY rather than preceding it and carries the face a real client sends, nothing answers SERVER_READY with a second CLIENT_READY, and a dead player is drawn dead however much health the backend hands back on the tick it killed them.",
-      "Place a block the way a capture beside a real client shows: the use names the block the ray hit together with the backend's own runtime id for it, because a use naming a block the backend does not agree is there is discarded whole and this side named no block at all; it carries the prediction SUCCESS, names the held item without its stack network id, and - because the backend runs a server authoritative inventory - carries the legacy request id, the one slot list and the one action that every applied place carried and no ignored one did, whose outgoing stack keeps the backend's own network id and whose resulting stack carries none, because only the backend issues one; and prove a use of something that is not a block declares none of the three, because opening a door has always worked and costs the player nothing."
+      "Place a block the way a capture beside a real client shows: the use names the block the ray hit together with the backend's own runtime id for it, because a use naming a block the backend does not agree is there is discarded whole and this side named no block at all; it carries the prediction SUCCESS, names the held item without its stack network id, and - because the backend runs a server authoritative inventory - carries the legacy request id, the one slot list and the one action that every applied place carried and no ignored one did, whose outgoing stack keeps the backend's own network id and whose resulting stack carries none, because only the backend issues one; and prove a use of something that is not a block declares none of the three, because opening a door has always worked and costs the player nothing.",
+      "Craft the way a capture beside a real client at a crafting table shows: the two grids are the UI container's crafting input beginning at 28 for the player's own 2x2 and at 32 for a table's 3x3 - the second read off four crafts that fit no other layout of nine squares - and a grid is matched against the backend's own CraftingDataPacket, which is the only thing carrying the recipe network id a craft is asked by; prove a shape smaller than the grid stands anywhere in it and matches mirrored, that an ingredient standing beside a finished shape refuses the match, that a shapeless recipe pairs in any order, that a recipe naming an ingredient by a tag this wire never sends the membership of is counted and named rather than guessed at, and that taking the result sends the recipe, the deprecated echo, one CONSUME per occupied square carrying that square's own stack network id, and the result taken out of CREATED_OUTPUT[50] under the request's own id."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "149450134bda3a505fa14bc58e1f7e7ea1100b22c5029e24b46f3ad5f7346688",
-    "size_bytes": 299192
+    "sha256": "2111669edffe9144165ff3d44dc16298a92f997d607227e08f74c294a53defb0",
+    "size_bytes": 320679
   },
   "review": {
     "status": "approved",
     "reviewer": "Automated Endlink integration review",
-    "reviewed_on": "2026-08-28",
+    "reviewed_on": "2026-08-29",
     "redistribution_approved": true,
     "notes": "The harness is original project test code. Endlink is loaded only as the separately pinned Apache-2.0 host/test API and is never copied into the artifact."
   }

@@ -13,6 +13,9 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.FullContainerName;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequest;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ConsumeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.DropAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.PlaceAction;
@@ -387,6 +390,59 @@ final class BedrockItemActions {
         return destination.getContainerName().getContainer() == ContainerSlotType.CURSOR
                 ? new TakeAction(count, source, destination)
                 : new PlaceAction(count, source, destination);
+    }
+
+    /**
+     * Where a craft's result stands while it is being taken, which is one slot of a container of its
+     * own.
+     *
+     * <p>Read off a real client crafting at a table on this wire: the result is always
+     * {@code CREATED_OUTPUT[50]} and its stack network id is <em>the request's own id</em> rather
+     * than any id the backend has issued - it names a stack that does not exist until the request
+     * that makes it is answered.
+     */
+    static final int CREATED_OUTPUT_SLOT = 50;
+
+    /**
+     * The result of a craft, addressed the way the request that takes it addresses it.
+     *
+     * @param requestId the id of the very request this slot is named in
+     */
+    static ItemStackRequestSlotData createdOutput(int requestId) {
+        return slot(ContainerSlotType.CREATED_OUTPUT, CREATED_OUTPUT_SLOT, requestId);
+    }
+
+    /**
+     * Asking for a recipe, which is the first action of every craft.
+     *
+     * <p>The recipe is named by the backend's own network id and by nothing else. Nothing a Java
+     * client sends carries it, and nothing here can derive it: it comes out of
+     * {@code CraftingDataPacket}, which is why {@link BedrockRecipes} exists.
+     */
+    static ItemStackRequestAction craftRecipe(int recipeNetworkId, int crafts) {
+        return new CraftRecipeAction(recipeNetworkId, crafts);
+    }
+
+    /**
+     * What the craft is expected to make, which the protocol calls deprecated and a real client
+     * sends anyway.
+     *
+     * <p>It is in the capture on every craft, immediately after the recipe and before the first
+     * ingredient is consumed, so it is sent. A backend that ignores it loses nothing; one that reads
+     * it is being told the same thing it is about to work out.
+     */
+    static ItemStackRequestAction craftResults(ItemData result, int timesCrafted) {
+        return new CraftResultsDeprecatedAction(new ItemData[]{result}, timesCrafted);
+    }
+
+    /**
+     * One square of the grid being spent, which a craft names once per occupied square.
+     *
+     * <p>Not a move: the stack does not arrive anywhere. Each names the stack network id this side
+     * holds for that square, and the backend refuses the whole request if one of them is stale.
+     */
+    static ItemStackRequestAction consume(int count, ItemStackRequestSlotData source) {
+        return new ConsumeAction(count, source);
     }
 
     /** Exchanging two slots' stacks, which is one click on two different items. */

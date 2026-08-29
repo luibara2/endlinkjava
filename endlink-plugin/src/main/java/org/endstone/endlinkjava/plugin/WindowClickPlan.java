@@ -39,6 +39,26 @@ final class WindowClickPlan {
     /** Where a thrown stack goes, which is not a slot either. */
     static final int DROPPED = -2;
 
+    /**
+     * Where a craft's result comes from, which is no slot at all.
+     *
+     * <p>A move out of here is a recipe being made rather than a stack being carried: nothing was
+     * ever in the result slot, and what comes out of it is created by the request that asks for it.
+     * It is never produced by {@link #plan}, which only ever reads what a click moved - a craft is
+     * recognised from the slot that was clicked and planned before the comparison is reached.
+     */
+    static final int CRAFTED = -3;
+
+    /**
+     * Wherever in the player's own slots a craft will fit, decided when the craft is sent rather
+     * than when it is planned.
+     *
+     * <p>Shift-clicking a result crafts several times over, and each craft changes where the next
+     * one can go: the slot the first one filled may be full by the third. So the destination of a
+     * shift-craft is not a number a plan can carry.
+     */
+    static final int ANYWHERE = -4;
+
     private WindowClickPlan() {
     }
 

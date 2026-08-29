@@ -36,6 +36,7 @@ import org.cloudburstmc.protocol.bedrock.data.SubChunkData;
 import org.cloudburstmc.protocol.bedrock.data.SubChunkRequestResult;
 import org.cloudburstmc.protocol.bedrock.packet.ChangeDimensionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
 import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.packet.GameRulesChangedPacket;
@@ -545,6 +546,14 @@ final class JavaPlaySession {
     private PendingContainer pendingContainer;
     /** Clicks the client has made and this side has not finished translating. */
     private final Deque<ContainerClick> queuedClicks = new ArrayDeque<>();
+    /**
+     * What the backend says can be made, which is the only thing that fills a result slot.
+     *
+     * <p>Empty until the backend sends its list, which it does once at join and again on a switch.
+     * A grid matched against an empty list makes nothing, which is what a Java player saw for the
+     * whole time this was not read.
+     */
+    private BedrockRecipes recipes = BedrockRecipes.EMPTY;
     /** The window the current plan is about. */
     private JavaWindow currentWindow;
     /** The moves the current click asked for, and how far through them this side is. */
@@ -1690,6 +1699,10 @@ final class JavaPlaySession {
             onItemStackResponse(response);
             return;
         }
+        if (packet instanceof CraftingDataPacket crafting) {
+            onBackendCraftingData(crafting);
+            return;
+        }
         if (packet instanceof InventoryTransactionPacket transaction) {
             onBackendTransaction(transaction);
             return;
@@ -2761,13 +2774,52 @@ final class JavaPlaySession {
             // The player's own window, which is always open, or an id that names no container.
             return;
         }
+        // One line per kind per session. A container of a kind this side has no case for is drawn
+        // by nothing and refused by nothing - it waits for contents that a crafting table, an anvil
+        // and an enchanting table all never send - so without this the only symptom is a block a
+        // player clicks and nothing happens.
+        logOnce("container kind " + packet.getType(),
+                "was shown a backend container of kind " + packet.getType());
         // Whatever was open has been replaced. The backend opened this one itself, so it is not
         // told about the old one: it is the one that closed it.
         closeContainerWindow(false);
+        if (packet.getType() == ContainerType.WORKBENCH) {
+            openWorkbenchWindow(containerId);
+            return;
+        }
         synchronized (bedrockLock) {
             pendingContainer =
                     new PendingContainer(containerId, packet.getType(), System.nanoTime());
         }
+    }
+
+    /**
+     * A crafting table, which is the one container opened without waiting for its contents.
+     *
+     * <p>Its grid is not a container the backend ever sends the contents of - it lives in the UI
+     * container beside the player's own 2x2 - so there is no packet after the open to wait for, and
+     * waiting for one is a crafting table that never appears. See
+     * {@link BedrockContainerWindow#openWorkbench}.
+     */
+    private void openWorkbenchWindow(int containerId) {
+        BedrockContainerWindow window;
+        synchronized (bedrockLock) {
+            Optional<BedrockContainerWindow> opened = BedrockContainerWindow.openWorkbench(
+                    containerId, javaWindowIdFor(containerId), facts, inventory);
+            if (opened.isEmpty()) {
+                window = null;
+            } else {
+                window = opened.get();
+                openWindow = window;
+                pendingContainer = null;
+            }
+        }
+        if (window == null) {
+            logUnhandled("a crafting table the generated facts name no menu for");
+            refuseBackendContainer(containerId, ContainerType.WORKBENCH);
+            return;
+        }
+        showContainerWindow(window, true);
     }
 
     /**
@@ -2853,6 +2905,7 @@ final class JavaPlaySession {
             if (!joined || openWindow != window) {
                 return;
             }
+            refreshCraftingResultLocked();
             contents = window.contents();
             carried = inventory.cursorStack();
         }
@@ -2955,7 +3008,9 @@ final class JavaPlaySession {
             if (!joined) {
                 return;
             }
-            if (predicted || openWindow != null) {
+            // A square of the grid changing changes the result slot too, and one slot cannot carry
+            // two.
+            if (predicted || openWindow != null || refreshCraftingResultLocked()) {
                 // One slot cannot repair a guess the client made about a different one, and there is
                 // nothing here that says which slot that was. The whole window says all of them -
                 // and while a container is open the same slot has a different number in it.
@@ -3118,6 +3173,7 @@ final class JavaPlaySession {
             if (!joined) {
                 return;
             }
+            refreshCraftingResultLocked();
             contents = inventory.contents();
             carried = inventory.cursorStack();
         }
@@ -3140,6 +3196,9 @@ final class JavaPlaySession {
             if (!joined) {
                 return;
             }
+            // The result slot is not a slot anything is put into: it is worked out from the grid,
+            // and this is the moment before every window is sent.
+            refreshCraftingResultLocked();
             contents = inventory.contents();
             carried = inventory.cursorStack();
             open = openWindow;
@@ -3158,6 +3217,7 @@ final class JavaPlaySession {
         if (!joined) {
             return;
         }
+        refreshCraftingResultLocked();
         ItemStack carried = inventory.cursorStack();
         writeWindow(PLAYER_WINDOW, inventory.contents(), carried);
         BedrockContainerWindow open = openWindow;
@@ -3581,6 +3641,14 @@ final class JavaPlaySession {
             return;
         }
         currentWindow = window;
+        JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
+        if (grid != null && click.slot() == JavaWindow.JAVA_RESULT_SLOT) {
+            // Not a stack moving out of a slot: nothing was ever in that slot, and taking what it
+            // offers is the recipe being made. Read before the comparison below, which would see a
+            // grid emptying into nowhere and refuse the whole click.
+            planCraftLocked(window, grid, click);
+            return;
+        }
         Map<Integer, WindowClickPlan.Stack> before = new LinkedHashMap<>();
         Map<Integer, WindowClickPlan.Stack> after = new LinkedHashMap<>();
         for (Java776Packets.ChangedSlot changed : click.changedSlots()) {
@@ -3665,6 +3733,9 @@ final class JavaPlaySession {
      * @return the request, or null for a move naming a slot Bedrock has no address for
      */
     private BedrockPacket sendMoveLocked(JavaWindow window, WindowClickPlan.Move move) {
+        if (move.from() == WindowClickPlan.CRAFTED) {
+            return sendCraftLocked(window, move);
+        }
         ItemData source = itemAtLocked(window, move.from());
         if (source == null || source.isNull() || source.getCount() <= 0) {
             return null;
@@ -3782,9 +3853,15 @@ final class JavaPlaySession {
             return;
         }
         BedrockContainerWindow open = openWindow;
-        if (open != null && kind == open.slotType()) {
-            open.applyResponse(index, count, netId);
-            return;
+        if (open != null) {
+            // A chest's slots are addressed by the index they are drawn at; a crafting table's grid
+            // is a run of the UI container beginning at 32, and the two have to be told apart here
+            // or a craft's answer would be written nine slots away from the squares it emptied.
+            OptionalInt windowSlot = open.windowSlotOfBedrockSlot(kind, index);
+            if (windowSlot.isPresent()) {
+                open.applyResponse(windowSlot.getAsInt(), count, netId);
+                return;
+            }
         }
         OptionalInt javaSlot = switch (kind) {
             case HOTBAR, INVENTORY, HOTBAR_AND_INVENTORY ->
@@ -3800,6 +3877,302 @@ final class JavaPlaySession {
         if (javaSlot.isPresent()) {
             inventory.applyResponse(javaSlot.getAsInt(), count, netId);
         }
+    }
+
+    /**
+     * The backend's recipe list, which is the only thing that can fill a result slot.
+     *
+     * <p>It arrives once at join and again after a switch, and a backend that has fewer or more
+     * recipes than the last one is answered by its own.
+     */
+    private void onBackendCraftingData(CraftingDataPacket packet) {
+        BedrockRecipes read = BedrockRecipes.read(packet);
+        boolean changed;
+        synchronized (bedrockLock) {
+            recipes = read;
+            changed = refreshCraftingResultLocked();
+        }
+        // Said every time, not only when something looks wrong. A list that arrives empty and a list
+        // that is read and thrown away are the same empty result slot to a player, and this number
+        // is the only thing that tells the two apart.
+        safeLog("EndlinkJava " + read.summary());
+        if (changed) {
+            sendOpenWindows();
+        }
+    }
+
+    /**
+     * Works out what every open grid makes and writes it into that window's result slot.
+     *
+     * <p>Called with {@link #bedrockLock} held, immediately before any window is sent - which is
+     * every point at which the grid can have changed, because a backend says nothing about the UI
+     * container as it changes and the only word about it is the answer to the request that changed
+     * it.
+     *
+     * @return whether a result slot now holds something different
+     */
+    private boolean refreshCraftingResultLocked() {
+        boolean changed = refreshCraftingResultLocked(inventory);
+        BedrockContainerWindow open = openWindow;
+        if (open != null) {
+            changed |= refreshCraftingResultLocked(open);
+        }
+        return changed;
+    }
+
+    private boolean refreshCraftingResultLocked(JavaWindow window) {
+        JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
+        if (grid == null) {
+            return false;
+        }
+        ItemData result = craftedLocked(window, grid)
+                .map(BedrockRecipes.Recipe::result)
+                .map(JavaPlaySession::offered)
+                .orElse(null);
+        return window.set(JavaWindow.JAVA_RESULT_SLOT, result).isPresent();
+    }
+
+    /** What one window's grid makes, matched against the backend's own list. */
+    private Optional<BedrockRecipes.Recipe> craftedLocked(
+            JavaWindow window, JavaWindow.CraftingGrid grid) {
+        ItemData[] squares = new ItemData[grid.slots()];
+        for (int square = 0; square < squares.length; square++) {
+            squares[square] = window.rawItem(JavaWindow.JAVA_GRID_START + square);
+        }
+        return recipes.match(squares, grid.width(), grid.height());
+    }
+
+    /**
+     * The result as it is offered rather than as it is held: the recipe's own item with no stack
+     * network id on it.
+     *
+     * <p>An id would be a lie. Bedrock issues one when it issues a stack, and this stack does not
+     * exist yet - the request that takes it names the request's own id in its place.
+     */
+    private static ItemData offered(ItemData result) {
+        return result == null ? null : result.toBuilder().usingNetId(false).netId(0).build();
+    }
+
+    /**
+     * A click on a result slot, which is a recipe being made rather than a stack being moved.
+     *
+     * <p>One move per craft, each carried out on its own and each matched again as it goes: a
+     * shift-click asks for as many as the grid allows, and every one of them empties the squares the
+     * next one has to be made from.
+     */
+    private void planCraftLocked(
+            JavaWindow window, JavaWindow.CraftingGrid grid, ContainerClick click) {
+        if (craftedLocked(window, grid).isEmpty()) {
+            // The client took something the backend's own list does not agree the grid makes. It
+            // has already drawn that, so the window has to be sent back to undraw it.
+            logOnce("craft of nothing",
+                    "took a crafting result this side could not name a recipe for");
+            itemRequestsMovedSomething = true;
+            return;
+        }
+        int destination = click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
+                ? WindowClickPlan.ANYWHERE
+                : WindowClickPlan.CURSOR;
+        int crafts = craftsAskedForLocked(window, grid, click);
+        List<WindowClickPlan.Move> moves = new ArrayList<>(crafts);
+        for (int craft = 0; craft < crafts; craft++) {
+            moves.add(new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false));
+        }
+        currentMoves = List.copyOf(moves);
+        if (window.javaWindowId() == PLAYER_WINDOW && !moves.isEmpty()) {
+            // As for any other click in the player's own window: a backend validates a request
+            // against a container it believes is open, and Java has no packet that opens one.
+            openBackendInventoryLocked();
+        }
+    }
+
+    /**
+     * How many times the click asks for the recipe to be made.
+     *
+     * <p>Read from the client's own answer rather than worked out here. Shift-clicking a result
+     * crafts until the grid or the player's slots run out, and the client has already run that rule
+     * and sent what it believes every square of the grid will be left holding - so the difference is
+     * the number of crafts, for a plain pick-up as much as for a shift-click.
+     *
+     * <p>Bounded again by what this side believes is in the grid, because the claim is the client's:
+     * a stale or mischievous one cannot ask for more crafts than there are ingredients for.
+     */
+    private int craftsAskedForLocked(
+            JavaWindow window, JavaWindow.CraftingGrid grid, ContainerClick click) {
+        int claimed = 0;
+        for (Java776Packets.ChangedSlot changed : click.changedSlots()) {
+            if (!grid.holds(changed.slot())) {
+                continue;
+            }
+            claimed = Math.max(claimed, stackOfLocked(window, changed.slot()).count()
+                    - stackOf(changed.stack()).count());
+        }
+        int possible = Integer.MAX_VALUE;
+        for (int square = 0; square < grid.slots(); square++) {
+            ItemData held = window.rawItem(JavaWindow.JAVA_GRID_START + square);
+            if (held != null && !held.isNull() && held.getCount() > 0) {
+                possible = Math.min(possible, held.getCount());
+            }
+        }
+        return possible == Integer.MAX_VALUE ? 0 : Math.max(1, Math.min(claimed, possible));
+    }
+
+    /**
+     * One craft, built the way a real Bedrock client builds one.
+     *
+     * <p>Read off a real client making a wooden pickaxe at a table on this wire. Five kinds of
+     * action, in this order, and the order is the packet's own:
+     *
+     * <pre>
+     * CRAFT_RECIPE recipeNetworkId=1593 crafts=1
+     * CRAFT_RESULTS_DEPRECATED timesCrafted=1 results=[minecraft:wooden_pickaxe x1]
+     * CONSUME count=1 from=CRAFTING_INPUT[32] netId=470     (one per occupied square)
+     * ...
+     * PLACE count=1 from=CREATED_OUTPUT[50] netId=-217 to=HOTBAR_AND_INVENTORY[1] netId=0
+     * </pre>
+     *
+     * <p>Two things in that are not guessable and both were read: the result stands in
+     * {@code CREATED_OUTPUT[50]} carrying <em>the request's own id</em> as its stack network id, and
+     * every occupied square is named individually with the id this side holds for it. The last
+     * action is a {@code TAKE} instead when the destination is the cursor, which is the same rule
+     * every other move here follows and is what the capture shows for a result taken by hand.
+     *
+     * @return the request, or null for a craft that can no longer be made
+     */
+    private BedrockPacket sendCraftLocked(JavaWindow window, WindowClickPlan.Move move) {
+        JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
+        if (grid == null) {
+            return null;
+        }
+        // Matched again rather than remembered: the craft before this one spent a square, and a grid
+        // that no longer makes what it made is a request the backend would refuse.
+        BedrockRecipes.Recipe recipe = craftedLocked(window, grid).orElse(null);
+        if (recipe == null) {
+            return null;
+        }
+        ItemData result = offered(recipe.result());
+        int destination = move.to() == WindowClickPlan.ANYWHERE
+                ? whereACraftFitsLocked(window, result)
+                : move.to();
+        if (destination == NOWHERE) {
+            return null;
+        }
+        ItemData landing = itemAtLocked(window, destination);
+        ItemStackRequestSlotData to = addressLocked(window, destination, landing);
+        if (to == null) {
+            return null;
+        }
+        int requestId = nextItemRequestId;
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        List<PositionBefore> undo = new ArrayList<>();
+        actions.add(BedrockItemActions.craftRecipe(recipe.netId(), 1));
+        actions.add(BedrockItemActions.craftResults(result, 1));
+        for (int square = 0; square < grid.slots(); square++) {
+            int windowSlot = JavaWindow.JAVA_GRID_START + square;
+            ItemData held = window.rawItem(windowSlot);
+            if (held == null || held.isNull() || held.getCount() <= 0) {
+                continue;
+            }
+            ItemStackRequestSlotData from = addressLocked(window, windowSlot, held);
+            if (from == null) {
+                return null;
+            }
+            actions.add(BedrockItemActions.consume(1, from));
+            undo.add(new PositionBefore(windowSlot, held));
+            int remaining = held.getCount() - 1;
+            setAtLocked(window, windowSlot,
+                    remaining <= 0 ? null : held.toBuilder().count(remaining).build());
+        }
+        actions.add(BedrockItemActions.transfer(
+                result.getCount(), BedrockItemActions.createdOutput(requestId), to));
+        undo.add(new PositionBefore(destination, landing));
+        boolean landingEmpty = landing == null || landing.isNull() || landing.getCount() <= 0;
+        setAtLocked(window, destination, landingEmpty
+                ? result
+                : landing.toBuilder().count(landing.getCount() + result.getCount()).build());
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(
+                requestId, actions.toArray(new ItemStackRequestAction[0]));
+    }
+
+    /** What {@link #whereACraftFitsLocked} answers when the player has nowhere to put a craft. */
+    private static final int NOWHERE = Integer.MIN_VALUE;
+
+    /**
+     * The tallest stack a craft is merged into.
+     *
+     * <p>Sixty-four is every stackable item's own limit in both editions, and the items whose limit
+     * is lower are exactly the ones {@link #stacksWith} refuses to merge for want of proof.
+     */
+    private static final int MAX_MERGED_STACK = 64;
+
+    /**
+     * The player's own slots in the order Java fills them from a result slot: the hotbar backwards
+     * from its last slot, and then the pack backwards from its bottom row.
+     */
+    private static final int[] PLAYER_SLOTS_FILLED_LAST_FIRST = playerSlotsFilledLastFirst();
+
+    /**
+     * Where a shift-crafted result goes.
+     *
+     * <p>Java fills its own slots from the end backwards when a result is shift-clicked - the hotbar
+     * from its last slot, then the pack from its bottom row - so that is the order tried here, and
+     * it is the order the client has already drawn.
+     *
+     * <p>A stack is only merged into when something proves the item stacks at all: either the slot
+     * already holds more than one of it, or the recipe makes more than one at a time. Nothing on
+     * either wire says how tall a stack of a given item may be, and a second axe put onto the first
+     * is a request the backend refuses - so where there is no proof, an empty slot is used instead.
+     * The window is sent again when the click settles, so the client agrees either way.
+     */
+    private int whereACraftFitsLocked(JavaWindow window, ItemData result) {
+        int empty = NOWHERE;
+        for (int javaSlot : PLAYER_SLOTS_FILLED_LAST_FIRST) {
+            OptionalInt windowSlot = window.windowSlotOfPlayerSlot(javaSlot);
+            if (windowSlot.isEmpty()) {
+                continue;
+            }
+            ItemData held = window.rawItem(windowSlot.getAsInt());
+            if (held == null || held.isNull() || held.getCount() <= 0) {
+                if (empty == NOWHERE) {
+                    empty = windowSlot.getAsInt();
+                }
+                continue;
+            }
+            if (stacksWith(held, result)) {
+                return windowSlot.getAsInt();
+            }
+        }
+        return empty;
+    }
+
+    /** Whether a craft's result can be added to what a slot already holds. */
+    private static boolean stacksWith(ItemData held, ItemData result) {
+        if (held.getDefinition() == null || result.getDefinition() == null
+                || held.getDefinition().getRuntimeId() != result.getDefinition().getRuntimeId()
+                || held.getDamage() != result.getDamage()) {
+            return false;
+        }
+        boolean stackable = held.getCount() > 1 || result.getCount() > 1;
+        return stackable && held.getCount() + result.getCount() <= MAX_MERGED_STACK;
+    }
+
+    private static int[] playerSlotsFilledLastFirst() {
+        int[] order = new int[BedrockContainerWindow.PLAYER_SLOTS];
+        int at = 0;
+        for (int slot = BedrockInventory.JAVA_HOTBAR_START + BedrockInventory.JAVA_HOTBAR_SLOTS - 1;
+                slot >= BedrockInventory.JAVA_HOTBAR_START; slot--) {
+            order[at++] = slot;
+        }
+        for (int slot = BedrockInventory.JAVA_HOTBAR_START - 1;
+                slot >= BedrockInventory.JAVA_PACK_START; slot--) {
+            order[at++] = slot;
+        }
+        return order;
     }
 
     /** Puts back what the refused move moved, in the order that undoes it. */

@@ -40,7 +40,18 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.TakeAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseContainer;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.response.ItemStackResponseSlot;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.RecipeUnlockingRequirement;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.ShapedRecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.ShapelessRecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.DefaultDescriptor;
+import org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemDescriptorWithCount;
+import org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemTagDescriptor;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ConsumeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
 import org.cloudburstmc.protocol.bedrock.packet.ContainerOpenPacket;
+import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
@@ -261,6 +272,12 @@ public final class PluginTestMain {
         test("a mob's voice is named by what it is", this::mobVoices);
         test("one input tick per client tick", this::oneInputTickPerClientTick);
         test("a Bedrock form becomes a menu Java can draw", this::bedrockFormMenus);
+        test("the crafting grids are where a real client put things",
+                this::theCraftingGridsAreWhereARealClientPutThem);
+        test("a grid is matched against the backend's own recipe list",
+                this::gridsAreMatchedAgainstTheBackendsOwnRecipes);
+        test("taking a crafting result asks the backend for the recipe",
+                this::takingACraftingResultAsksForTheRecipe);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -3614,6 +3631,329 @@ public final class PluginTestMain {
         packet.getEntries().add(new ItemStackResponse(
                 ItemStackResponseStatus.OK, requestId, List.of(containers)));
         return packet;
+    }
+
+    /**
+     * The two grids are where a real client was watched putting things, and nowhere else.
+     *
+     * <p>The player's own 2x2 is at {@code CRAFTING_INPUT[28]}; a crafting table's 3x3 is at
+     * {@code [32]}, three to a row. Neither was inferred from the other. The 3x3 comes from four
+     * crafts in one capture: a wooden pickaxe spent 32, 33, 34, 36 and 39, a wooden axe spent 32,
+     * 33, 35, 36 and 39, and a wooden pressure plate spent 32 and 33 - which are the pickaxe's top
+     * row and centre column, the axe's left-hand corner, and the plate's two side by side, and fit
+     * no other layout of nine squares.
+     */
+    private void theCraftingGridsAreWhereARealClientPutThem() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory player = new BedrockInventory(facts);
+        for (int square = 0; square < 4; square++) {
+            BedrockInventory.BedrockSlot slot =
+                    player.slotAddress(JavaWindow.JAVA_GRID_START + square).orElseThrow();
+            equal(ContainerSlotType.CRAFTING_INPUT, slot.container(),
+                    "the player's own grid is the UI container's crafting input");
+            equal(BedrockInventory.BEDROCK_CRAFTING_START + square, slot.slot(),
+                    "and its squares run from 28");
+        }
+        check(player.slotAddress(JavaWindow.JAVA_RESULT_SLOT).isEmpty(),
+                "while the result is no slot at all: nothing was ever put there, and taking it is a"
+                        + " recipe being made rather than a stack being moved");
+
+        BedrockContainerWindow bench =
+                BedrockContainerWindow.openWorkbench(2, 2, facts, player).orElseThrow();
+        equal(facts.menuId("minecraft:crafting").getAsInt(), bench.menuId(),
+                "a crafting table is Java's own crafting menu");
+        equal(10 + 36, bench.slotCount(),
+                "the result, nine squares, and the player's pack and hotbar under them");
+        for (int square = 0; square < 9; square++) {
+            BedrockInventory.BedrockSlot slot =
+                    bench.slotAddress(JavaWindow.JAVA_GRID_START + square).orElseThrow();
+            equal(ContainerSlotType.CRAFTING_INPUT, slot.container(),
+                    "the table's grid is the same container");
+            equal(BedrockContainerWindow.BEDROCK_WORKBENCH_START + square, slot.slot(),
+                    "and its squares run from 32");
+        }
+        check(bench.slotAddress(JavaWindow.JAVA_RESULT_SLOT).isEmpty(),
+                "and its result is no slot either");
+        equal(BedrockInventory.JAVA_PACK_START, bench.playerSlot(10),
+                "the player's pack begins after the table's ten slots");
+
+        // The backend answers a craft by naming the UI slots it emptied, so the mapping has to run
+        // the other way too - and 36 is the centre square, not the twenty-seventh of anything.
+        equal(5, bench.windowSlotOfBedrockSlot(ContainerSlotType.CRAFTING_INPUT, 36).getAsInt(),
+                "CRAFTING_INPUT[36] is the middle square of the table's grid");
+        check(bench.windowSlotOfBedrockSlot(ContainerSlotType.CRAFTING_INPUT, 28).isEmpty(),
+                "while 28 is the player's own grid, which this window does not draw");
+        check(bench.windowSlotOfBedrockSlot(ContainerSlotType.LEVEL_ENTITY, 0).isEmpty(),
+                "and a chest's own slot kind names nothing here");
+    }
+
+    /**
+     * A grid is matched against the backend's own recipe list and against nothing else.
+     *
+     * <p>Java sends no recipes and works out no results, so every one of these answers has to come
+     * out of {@code CraftingDataPacket}. What is checked here is the shape of the matching: a shape
+     * smaller than the grid standing anywhere in it, the same shape mirrored, an extra ingredient
+     * beside a finished shape refusing the match, and a shapeless recipe pairing in any order.
+     */
+    private void gridsAreMatchedAgainstTheBackendsOwnRecipes() {
+        CraftingDataPacket packet = new CraftingDataPacket();
+        packet.getShapedData().add(ShapedRecipeData.shaped(
+                "minecraft:stick", 1, 2,
+                List.of(ingredient("minecraft:planks"), ingredient("minecraft:planks")),
+                List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 1443, false,
+                RecipeUnlockingRequirement.INVALID));
+        packet.getShapedData().add(ShapedRecipeData.shaped(
+                "minecraft:wooden_pickaxe", 3, 3,
+                List.of(ingredient("minecraft:planks"), ingredient("minecraft:planks"),
+                        ingredient("minecraft:planks"),
+                        ItemDescriptorWithCount.EMPTY, ingredient("minecraft:stick"),
+                        ItemDescriptorWithCount.EMPTY,
+                        ItemDescriptorWithCount.EMPTY, ingredient("minecraft:stick"),
+                        ItemDescriptorWithCount.EMPTY),
+                List.of(bedrockItem("minecraft:wooden_pickaxe", 1)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 1593, false,
+                RecipeUnlockingRequirement.INVALID));
+        // Asymmetric on purpose: it is only matched in one hand unless the mirror is tried.
+        packet.getShapedData().add(ShapedRecipeData.shaped(
+                "test:flag", 2, 1,
+                List.of(ingredient("minecraft:stick"), ingredient("minecraft:planks")),
+                List.of(bedrockItem("minecraft:torch", 1)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 4001, false,
+                RecipeUnlockingRequirement.INVALID));
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:mix",
+                List.of(ingredient("minecraft:stick"), ingredient("minecraft:coal")),
+                List.of(bedrockItem("minecraft:torch", 4)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 4002, RecipeUnlockingRequirement.INVALID));
+        // Two that must not be indexed: one for another block, and one whose ingredient is a tag
+        // this wire never says the membership of.
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:cut", List.of(ingredient("minecraft:stone")),
+                List.of(bedrockItem("minecraft:stone_brick", 1)), UUID.randomUUID(),
+                "stonecutter", 0, 4003, RecipeUnlockingRequirement.INVALID));
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:tagged",
+                List.of(new ItemDescriptorWithCount(new ItemTagDescriptor("minecraft:planks"), 1)),
+                List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 4004, RecipeUnlockingRequirement.INVALID));
+
+        BedrockRecipes recipes = BedrockRecipes.read(packet);
+        equal(4, recipes.size(),
+                "four of the six are indexed: the stonecutter's belongs to a window this side does"
+                        + " not draw, and the tagged one names a list nothing on this wire sends");
+        check(recipes.summary().contains("minecraft:planks x1"),
+                "and the tag it could not read is named in the log rather than passed over: "
+                        + recipes.summary());
+
+        ItemData plank = bedrockItem("minecraft:planks", 1);
+        ItemData stick = bedrockItem("minecraft:stick", 1);
+        // Two planks one above the other in the left column of a 2x2, which is the capture's own
+        // arrangement: CRAFTING_INPUT 28 and 30 were consumed for a stick.
+        equal(1443, recipes.match(new ItemData[] {plank, null, plank, null}, 2, 2)
+                .orElseThrow().netId(), "a 1x2 shape stands in the left column of a 2x2");
+        equal(1443, recipes.match(new ItemData[] {null, plank, null, plank}, 2, 2)
+                .orElseThrow().netId(), "and in the right one, because a shape may stand anywhere");
+        check(recipes.match(new ItemData[] {plank, plank, plank, null}, 2, 2).isEmpty(),
+                "a plank standing beside a finished shape is an ingredient no recipe asked for");
+        check(recipes.match(new ItemData[] {null, null, null, null}, 2, 2).isEmpty(),
+                "and an empty grid makes nothing");
+
+        equal(1593, recipes.match(new ItemData[] {plank, plank, plank,
+                null, stick, null,
+                null, stick, null}, 3, 3).orElseThrow().netId(),
+                "the pickaxe is the shape a real client spent 32, 33, 34, 36 and 39 on");
+        check(recipes.match(new ItemData[] {plank, plank, plank,
+                null, stick, null,
+                null, stick, null}, 2, 2).isEmpty(),
+                "and it does not fit in the player's own 2x2 at all");
+
+        equal(4001, recipes.match(new ItemData[] {stick, plank, null, null}, 2, 2)
+                .orElseThrow().netId(), "an asymmetric shape matches the way it was written");
+        equal(4001, recipes.match(new ItemData[] {plank, stick, null, null}, 2, 2)
+                .orElseThrow().netId(),
+                "and mirrored, which is the game's own rule on both editions");
+
+        ItemData coal = bedrockItem("minecraft:coal", 1);
+        equal(4002, recipes.match(new ItemData[] {null, coal, stick, null}, 2, 2)
+                .orElseThrow().netId(), "a shapeless recipe pairs in any order and any square");
+        check(recipes.match(new ItemData[] {coal, coal, stick, null}, 2, 2).isEmpty(),
+                "and refuses a grid holding more than it asked for");
+
+        check(BedrockRecipes.EMPTY.match(new ItemData[] {plank, null, plank, null}, 2, 2).isEmpty(),
+                "a backend whose list has not arrived makes nothing, which is what an unread"
+                        + " CraftingDataPacket looks like from the player's side");
+    }
+
+    /** One ingredient named by an item, which is the only way this side can read one. */
+    private static ItemDescriptorWithCount ingredient(String identifier) {
+        return new ItemDescriptorWithCount(
+                new DefaultDescriptor(new SimpleItemDefinition(identifier, 1, false), 0), 1);
+    }
+
+    /**
+     * Taking a crafting result asks the backend for the recipe by the number the backend gave it.
+     *
+     * <p>The whole of what makes a craft different from every other click: the result slot is not a
+     * slot anything moves out of, and the request that empties it names a recipe rather than a
+     * source. It was read off a real Bedrock client on this wire - the recipe, what it makes, one
+     * {@code CONSUME} per occupied square with that square's own stack network id, and the result
+     * taken out of {@code CREATED_OUTPUT[50]} under the request's own id.
+     */
+    private void takingACraftingResultAsksForTheRecipe() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            CraftingDataPacket recipes = new CraftingDataPacket();
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:stick", 1, 2,
+                    List.of(ingredient("minecraft:oak_planks"), ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1443, false,
+                    RecipeUnlockingRequirement.INVALID));
+            acceptor.transport.get().sendToFrontend(recipes);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:oak_planks", 2, 500));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the window arrives once the backend has said what is in it");
+
+            // A plank into the top left square of the player's own grid and another into the square
+            // below it, which is the only arrangement two planks make a stick in.
+            placeOnePlank(acceptor, client, 1, 500, 501, 1, 28, 601);
+            JavaPacketReader offered = placeOnePlank(acceptor, client, 3, 501, 0, 0, 30, 602);
+
+            equal(0x12, offered.readVarInt(), "the window comes back once the click has settled");
+            equal(0, offered.readVarInt(), "the player's own window");
+            offered.readVarInt();
+            equal(46, offered.readVarInt(), "all 46 slots");
+            for (int slot = 0; slot < 46; slot++) {
+                int count = offered.readVarInt();
+                if (slot == 0) {
+                    equal(4, count,
+                            "and the result slot now offers what the grid makes, which is the whole"
+                                    + " of what a Java client draws there");
+                    equal(974, offered.readVarInt(), "four sticks");
+                    offered.readVarInt();
+                    offered.readVarInt();
+                } else if (slot == 1 || slot == 3) {
+                    equal(1, count, "with a plank in each of the two squares");
+                    offered.readVarInt();
+                    offered.readVarInt();
+                    offered.readVarInt();
+                } else {
+                    equal(0, count, "and nothing anywhere else");
+                }
+            }
+            offered.readVarInt();
+            offered.requireFullyRead();
+
+            // The player takes the sticks. The client has already emptied both squares and put the
+            // sticks on its cursor, which is exactly what a real Java client predicts.
+            client.send(containerClick(0, 0, 0, Java776Packets.ContainerClickKind.PICKUP,
+                    new int[][] {{0, 974, 0}, {1, 63, 0}, {3, 63, 0}}, new int[] {974, 4}),
+                    FRAME_BYTES);
+            ItemStackRequestPacket craft = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "the craft reaches the backend");
+            ItemStackRequestAction[] actions = craft.getRequests().get(0).getActions();
+            int requestId = craft.getRequests().get(0).getRequestId();
+            equal(5, actions.length,
+                    "the recipe, what it makes, one square each, and the result being taken");
+
+            CraftRecipeAction recipe = (CraftRecipeAction) actions[0];
+            equal(1443, recipe.getRecipeNetworkId(),
+                    "asked for by the number the backend gave it, which nothing a Java client sends"
+                            + " carries and nothing here could derive");
+            equal(1, recipe.getNumberOfRequestedCrafts(), "once");
+            CraftResultsDeprecatedAction results = (CraftResultsDeprecatedAction) actions[1];
+            equal(1, results.getTimesCrafted(), "and the deprecated echo a real client still sends");
+            equal(4, results.getResultItems()[0].getCount(), "naming the four sticks");
+
+            ConsumeAction first = (ConsumeAction) actions[2];
+            equal(ContainerSlotType.CRAFTING_INPUT,
+                    first.getSource().getContainerName().getContainer(), "the first square spent");
+            equal(28, first.getSource().getSlot(), "is the top left of the player's own grid");
+            equal(601, first.getSource().getStackNetworkId(),
+                    "named by the id the backend gave that stack in its answer to the move that put"
+                            + " it there");
+            ConsumeAction second = (ConsumeAction) actions[3];
+            equal(30, second.getSource().getSlot(), "and the second is the square below it");
+            equal(602, second.getSource().getStackNetworkId(), "with its own id");
+
+            TakeAction taken = (TakeAction) actions[4];
+            equal(ContainerSlotType.CREATED_OUTPUT,
+                    taken.getSource().getContainerName().getContainer(),
+                    "the result comes out of a container of its own");
+            equal(BedrockItemActions.CREATED_OUTPUT_SLOT, taken.getSource().getSlot(),
+                    "at slot 50");
+            equal(requestId, taken.getSource().getStackNetworkId(),
+                    "carrying the request's own id, because the stack it names does not exist until"
+                            + " this request is answered");
+            equal(4, taken.getCount(), "all four sticks");
+            equal(ContainerSlotType.CURSOR,
+                    taken.getDestination().getContainerName().getContainer(),
+                    "onto the cursor, which is what makes it a TAKE rather than a PLACE");
+        }
+    }
+
+    /**
+     * One plank moved out of the hotbar into one square of the player's own grid, answered.
+     *
+     * <p>The only way to put anything in the grid: a backend sends no contents for the UI container
+     * as it changes, so the answer to the move that filled a square is the whole of what this side
+     * knows about it.
+     *
+     * @return the window the client is sent once the move has settled
+     */
+    private JavaPacketReader placeOnePlank(
+            RecordingAcceptor acceptor,
+            Client client,
+            int javaGridSlot,
+            int heldNetId,
+            int remainingNetId,
+            int remainingCount,
+            int bedrockGridSlot,
+            int placedNetId
+    ) throws Exception {
+        client.send(containerClick(0, javaGridSlot, 0, Java776Packets.ContainerClickKind.PICKUP,
+                new int[][] {{36, 63, remainingCount}, {javaGridSlot, 63, 1}}, null), FRAME_BYTES);
+        ItemStackRequestPacket request = awaitPacket(
+                acceptor, ItemStackRequestPacket.class, "the move reaches the backend");
+        PlaceAction place = (PlaceAction) request.getRequests().get(0).getActions()[0];
+        equal(ContainerSlotType.CRAFTING_INPUT,
+                place.getDestination().getContainerName().getContainer(),
+                "a square of the grid is the UI container's crafting input");
+        equal(bedrockGridSlot, place.getDestination().getSlot(), "at the square the client named");
+        equal(heldNetId, place.getSource().getStackNetworkId(), "out of the stack the backend named");
+        acceptor.transport.get().sendToFrontend(accepted(
+                request.getRequests().get(0).getRequestId(),
+                new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                        List.of(new ItemStackResponseSlot(0, 0, remainingCount, remainingNetId,
+                                "", 0, "")),
+                        new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
+                        List.of(new ItemStackResponseSlot(bedrockGridSlot, bedrockGridSlot, 1,
+                                placedNetId, "", 0, "")),
+                        new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
+        return new JavaPacketReader(client.read(FRAME_BYTES));
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */

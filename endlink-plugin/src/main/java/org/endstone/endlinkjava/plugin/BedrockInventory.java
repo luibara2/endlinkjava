@@ -68,6 +68,14 @@ final class BedrockInventory implements JavaWindow {
      */
     static final int BEDROCK_CRAFTING_START = 28;
 
+    /** The player's own grid is two squares by two. */
+    static final int JAVA_CRAFTING_WIDTH = 2;
+    static final int JAVA_CRAFTING_HEIGHT = 2;
+
+    /** Where the player's own grid is, said once for everything that has to address it. */
+    static final JavaWindow.CraftingGrid PLAYER_GRID = new JavaWindow.CraftingGrid(
+            JAVA_CRAFTING_WIDTH, JAVA_CRAFTING_HEIGHT, BEDROCK_CRAFTING_START);
+
     static final int JAVA_ARMOUR_START = 5;
     static final int JAVA_ARMOUR_SLOTS = 4;
     /** Where the pack begins in the Java window, which is where Bedrock's own slot 9 lands. */
@@ -233,6 +241,20 @@ final class BedrockInventory implements JavaWindow {
     @Override
     public Optional<BedrockSlot> slotAddress(int javaSlot) {
         return bedrockSlot(javaSlot);
+    }
+
+    /** The player's own window draws their own 2x2 grid, which every Java player window has. */
+    @Override
+    public Optional<JavaWindow.CraftingGrid> craftingGrid() {
+        return Optional.of(PLAYER_GRID);
+    }
+
+    /** In the player's own window a slot of the player's own inventory is itself. */
+    @Override
+    public OptionalInt windowSlotOfPlayerSlot(int javaSlot) {
+        boolean carried = (javaSlot >= JAVA_PACK_START && javaSlot < JAVA_HOTBAR_START)
+                || (javaSlot >= JAVA_HOTBAR_START && javaSlot < JAVA_HOTBAR_START + JAVA_HOTBAR_SLOTS);
+        return carried ? OptionalInt.of(javaSlot) : OptionalInt.empty();
     }
 
     /** Container zero: the player's own window, which every Java client has open always. */
