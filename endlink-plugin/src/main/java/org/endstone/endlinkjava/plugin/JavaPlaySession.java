@@ -4204,17 +4204,39 @@ final class JavaPlaySession {
      */
     private void sendRecipeBook() {
         List<BedrockRecipes.Recipe> listed;
-        int stationItemId;
         synchronized (bedrockLock) {
             if (!joined) {
                 return;
             }
             listed = recipes.recipes();
-            stationItemId = facts.itemId("minecraft:crafting_table").orElse(NO_ITEM);
         }
         if (listed.isEmpty()) {
             return;
         }
+        // On a thread of its own, and this is not tidiness. Building two thousand book entries is
+        // the better part of a second of work, and the one moment it is asked for is a backend
+        // switch - which is also when a whole world is arriving. Done on the thread that consumes
+        // the backend's packets, it stops consuming them for that second, the host's queue for this
+        // session fills behind it, and the player is disconnected for falling behind.
+        int generation = recipeBookGeneration.incrementAndGet();
+        Thread builder = new Thread(
+                () -> buildRecipeBook(listed, generation), "endlinkjava-recipe-book");
+        builder.setDaemon(true);
+        builder.start();
+    }
+
+    /**
+     * How many books have been asked for, so a build overtaken by a newer one throws itself away.
+     *
+     * <p>A second switch while the first book is still being built would otherwise finish after it
+     * and leave the player holding the recipes of a backend they have left.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger recipeBookGeneration =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private void buildRecipeBook(List<BedrockRecipes.Recipe> listed, int generation) {
+        long startedAt = System.nanoTime();
+        int stationItemId = facts.itemId("minecraft:crafting_table").orElse(NO_ITEM);
         List<Java776ClientboundEncoder.RecipeBookEntry> drawable = new ArrayList<>();
         Set<String> unnamed = new TreeSet<>();
         int unnameable = 0;
@@ -4230,12 +4252,18 @@ final class JavaPlaySession {
         List<Java776ClientboundEncoder.RecipeBookEntry> kept = withoutNarrowerRepeats(drawable);
         int sent = 0;
         try {
+            if (recipeBookGeneration.get() != generation) {
+                return;
+            }
             channel.write(encoder.recipeBookSettings());
             List<Java776ClientboundEncoder.RecipeBookEntry> batch = new ArrayList<>();
             for (int index = 0; index < kept.size(); index++) {
                 batch.add(kept.get(index));
                 if (batch.size() >= Java776ClientboundEncoder.MAX_RECIPE_BOOK_ENTRIES
                         || index == kept.size() - 1) {
+                    if (recipeBookGeneration.get() != generation) {
+                        return;
+                    }
                     channel.write(encoder.recipeBookAdd(batch, sent == 0));
                     sent += batch.size();
                     batch.clear();
@@ -4245,7 +4273,8 @@ final class JavaPlaySession {
             safeLog("Could not deliver the recipe book: " + exception);
             return;
         }
-        safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book ("
+        safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book in "
+                + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) + "ms ("
                 + unnameable + " left out for naming an item Java has none of, "
                 + (drawable.size() - kept.size())
                 + " for asking for less than another entry already asks for)");
@@ -4272,20 +4301,30 @@ final class JavaPlaySession {
      */
     private static List<Java776ClientboundEncoder.RecipeBookEntry> withoutNarrowerRepeats(
             List<Java776ClientboundEncoder.RecipeBookEntry> entries) {
+        // Read out once. A slot hands back a copy of its items, and a pairwise sweep that asked for
+        // them again on every comparison is most of what this used to cost.
+        int[][][] wanted = new int[entries.size()][][];
         Map<String, List<Integer>> byResult = new LinkedHashMap<>();
         for (int index = 0; index < entries.size(); index++) {
-            byResult.computeIfAbsent(makes(entries.get(index)), key -> new ArrayList<>()).add(index);
+            Java776ClientboundEncoder.RecipeBookEntry entry = entries.get(index);
+            wanted[index] = new int[entry.ingredients().size()][];
+            for (int square = 0; square < wanted[index].length; square++) {
+                wanted[index][square] = entry.ingredients().get(square).itemIds();
+            }
+            byResult.computeIfAbsent(makes(entry), key -> new ArrayList<>()).add(index);
         }
         List<Java776ClientboundEncoder.RecipeBookEntry> kept = new ArrayList<>(entries.size());
         for (int index = 0; index < entries.size(); index++) {
             Java776ClientboundEncoder.RecipeBookEntry entry = entries.get(index);
             boolean redundant = false;
             for (int other : byResult.get(makes(entry))) {
-                if (other == index || !covers(entries.get(other), entry)) {
+                if (other == index
+                        || !sameShape(entries.get(other), entry)
+                        || !covers(wanted[other], wanted[index])) {
                     continue;
                 }
                 // Where the two cover each other they are the same entry, and the first one wins.
-                if (other < index || !covers(entry, entries.get(other))) {
+                if (other < index || !covers(wanted[index], wanted[other])) {
                     redundant = true;
                     break;
                 }
@@ -4302,6 +4341,16 @@ final class JavaPlaySession {
         return Arrays.toString(entry.result().itemIds());
     }
 
+    /** Whether two entries are laid out the same way, which they must be to be compared at all. */
+    private static boolean sameShape(
+            Java776ClientboundEncoder.RecipeBookEntry left,
+            Java776ClientboundEncoder.RecipeBookEntry right) {
+        return left.shaped() == right.shaped()
+                && left.width() == right.width()
+                && left.height() == right.height()
+                && left.ingredients().size() == right.ingredients().size();
+    }
+
     /**
      * Whether everything the second entry accepts, the first accepts too.
      *
@@ -4309,18 +4358,10 @@ final class JavaPlaySession {
      * shapeless recipe whose ingredients the backend happened to list in another order is left
      * alone rather than wrongly merged away.
      */
-    private static boolean covers(
-            Java776ClientboundEncoder.RecipeBookEntry wider,
-            Java776ClientboundEncoder.RecipeBookEntry narrower) {
-        if (wider.shaped() != narrower.shaped()
-                || wider.width() != narrower.width()
-                || wider.height() != narrower.height()
-                || wider.ingredients().size() != narrower.ingredients().size()) {
-            return false;
-        }
-        for (int square = 0; square < wider.ingredients().size(); square++) {
-            int[] accepted = wider.ingredients().get(square).itemIds();
-            int[] wanted = narrower.ingredients().get(square).itemIds();
+    private static boolean covers(int[][] wider, int[][] narrower) {
+        for (int square = 0; square < wider.length; square++) {
+            int[] accepted = wider[square];
+            int[] wanted = narrower[square];
             if (wanted.length == 0 || accepted.length == 0) {
                 if (wanted.length != accepted.length) {
                     return false;
