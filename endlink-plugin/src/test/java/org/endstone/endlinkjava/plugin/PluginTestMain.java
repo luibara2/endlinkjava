@@ -3694,8 +3694,13 @@ public final class PluginTestMain {
      * out of {@code CraftingDataPacket}. What is checked here is the shape of the matching: a shape
      * smaller than the grid standing anywhere in it, the same shape mirrored, an extra ingredient
      * beside a finished shape refusing the match, and a shapeless recipe pairing in any order.
+     *
+     * <p>And the one ingredient Bedrock does not name by an item. A tag is resolved through the
+     * generated Java catalog's tag of the same name, against the real catalog rather than a stub,
+     * because the whole question is whether that name finds anything; a tag it has no list for
+     * leaves the recipe out and is named in the log rather than treated as matching nothing.
      */
-    private void gridsAreMatchedAgainstTheBackendsOwnRecipes() {
+    private void gridsAreMatchedAgainstTheBackendsOwnRecipes() throws Exception {
         CraftingDataPacket packet = new CraftingDataPacket();
         packet.getShapedData().add(ShapedRecipeData.shaped(
                 "minecraft:stick", 1, 2,
@@ -3734,55 +3739,90 @@ public final class PluginTestMain {
                 "stonecutter", 0, 4003, RecipeUnlockingRequirement.INVALID));
         packet.getShapelessData().add(ShapelessRecipeData.shapeless(
                 "test:tagged",
-                List.of(new ItemDescriptorWithCount(new ItemTagDescriptor("minecraft:planks"), 1)),
+                List.of(new ItemDescriptorWithCount(
+                        new ItemTagDescriptor("minecraft:not_a_java_tag"), 1)),
                 List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
                 BedrockRecipes.CRAFTING_TABLE, 0, 4004, RecipeUnlockingRequirement.INVALID));
+        // And the case the whole of this backend's early game turns on: two of anything in the
+        // planks tag, one above the other, which is how a stick is really written on this wire.
+        packet.getShapedData().add(ShapedRecipeData.shaped(
+                "test:tagged_stick", 1, 2,
+                List.of(new ItemDescriptorWithCount(new ItemTagDescriptor("minecraft:planks"), 1),
+                        new ItemDescriptorWithCount(new ItemTagDescriptor("minecraft:planks"), 1)),
+                List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 4005, false, RecipeUnlockingRequirement.INVALID));
 
-        BedrockRecipes recipes = BedrockRecipes.read(packet);
-        equal(4, recipes.size(),
-                "four of the six are indexed: the stonecutter's belongs to a window this side does"
-                        + " not draw, and the tagged one names a list nothing on this wire sends");
-        check(recipes.summary().contains("minecraft:planks x1"),
-                "and the tag it could not read is named in the log rather than passed over: "
+        Java776Facts facts = Java776Facts.load();
+        BedrockRecipes recipes = BedrockRecipes.read(packet, facts::itemTagMembers);
+        equal(5, recipes.size(),
+                "five of the seven are indexed: the stonecutter's belongs to a window this side does"
+                        + " not draw, and one names a tag the catalog has no list for");
+        check(recipes.summary().contains("minecraft:not_a_java_tag x1"),
+                "the tag it could not resolve is named in the log rather than passed over: "
+                        + recipes.summary());
+        check(!recipes.summary().contains("minecraft:planks x"),
+                "while the one it could is not, because that recipe was indexed: "
                         + recipes.summary());
 
         ItemData plank = bedrockItem("minecraft:planks", 1);
         ItemData stick = bedrockItem("minecraft:stick", 1);
         // Two planks one above the other in the left column of a 2x2, which is the capture's own
         // arrangement: CRAFTING_INPUT 28 and 30 were consumed for a stick.
-        equal(1443, recipes.match(new ItemData[] {plank, null, plank, null}, 2, 2)
+        int[] noJavaItems = new int[9];
+        java.util.Arrays.fill(noJavaItems, BedrockRecipes.NO_JAVA_ITEM);
+        equal(1443, recipes.match(new ItemData[] {plank, null, plank, null}, noJavaItems, 2, 2)
                 .orElseThrow().netId(), "a 1x2 shape stands in the left column of a 2x2");
-        equal(1443, recipes.match(new ItemData[] {null, plank, null, plank}, 2, 2)
+        equal(1443, recipes.match(new ItemData[] {null, plank, null, plank}, noJavaItems, 2, 2)
                 .orElseThrow().netId(), "and in the right one, because a shape may stand anywhere");
-        check(recipes.match(new ItemData[] {plank, plank, plank, null}, 2, 2).isEmpty(),
+        check(recipes.match(new ItemData[] {plank, plank, plank, null}, noJavaItems, 2, 2).isEmpty(),
                 "a plank standing beside a finished shape is an ingredient no recipe asked for");
-        check(recipes.match(new ItemData[] {null, null, null, null}, 2, 2).isEmpty(),
+        check(recipes.match(new ItemData[] {null, null, null, null}, noJavaItems, 2, 2).isEmpty(),
                 "and an empty grid makes nothing");
 
         equal(1593, recipes.match(new ItemData[] {plank, plank, plank,
                 null, stick, null,
-                null, stick, null}, 3, 3).orElseThrow().netId(),
+                null, stick, null}, noJavaItems, 3, 3).orElseThrow().netId(),
                 "the pickaxe is the shape a real client spent 32, 33, 34, 36 and 39 on");
         check(recipes.match(new ItemData[] {plank, plank, plank,
                 null, stick, null,
-                null, stick, null}, 2, 2).isEmpty(),
+                null, stick, null}, noJavaItems, 2, 2).isEmpty(),
                 "and it does not fit in the player's own 2x2 at all");
 
-        equal(4001, recipes.match(new ItemData[] {stick, plank, null, null}, 2, 2)
+        equal(4001, recipes.match(new ItemData[] {stick, plank, null, null}, noJavaItems, 2, 2)
                 .orElseThrow().netId(), "an asymmetric shape matches the way it was written");
-        equal(4001, recipes.match(new ItemData[] {plank, stick, null, null}, 2, 2)
+        equal(4001, recipes.match(new ItemData[] {plank, stick, null, null}, noJavaItems, 2, 2)
                 .orElseThrow().netId(),
                 "and mirrored, which is the game's own rule on both editions");
 
         ItemData coal = bedrockItem("minecraft:coal", 1);
-        equal(4002, recipes.match(new ItemData[] {null, coal, stick, null}, 2, 2)
+        equal(4002, recipes.match(new ItemData[] {null, coal, stick, null}, noJavaItems, 2, 2)
                 .orElseThrow().netId(), "a shapeless recipe pairs in any order and any square");
-        check(recipes.match(new ItemData[] {coal, coal, stick, null}, 2, 2).isEmpty(),
+        check(recipes.match(new ItemData[] {coal, coal, stick, null}, noJavaItems, 2, 2).isEmpty(),
                 "and refuses a grid holding more than it asked for");
 
-        check(BedrockRecipes.EMPTY.match(new ItemData[] {plank, null, plank, null}, 2, 2).isEmpty(),
+        check(BedrockRecipes.EMPTY.match(new ItemData[] {plank, null, plank, null},
+                new int[] {0, 0, 0, 0}, 2, 2).isEmpty(),
                 "a backend whose list has not arrived makes nothing, which is what an unread"
                         + " CraftingDataPacket looks like from the player's side");
+
+        // An ingredient named by a tag. The grid holds real oak planks, which the catalog's own
+        // minecraft:planks holds, and the match happens on the Java id rather than the Bedrock name.
+        ItemData oak = bedrockItem("minecraft:oak_planks", 1);
+        int oakId = facts.itemId("minecraft:oak_planks").getAsInt();
+        int stickId = facts.itemId("minecraft:stick").getAsInt();
+        equal(4005, recipes.match(new ItemData[] {oak, null, oak, null},
+                new int[] {oakId, 0, oakId, 0}, 2, 2).orElseThrow().netId(),
+                "two of anything in the planks tag, one above the other, makes what the tagged"
+                        + " recipe makes - which is the stick, and sixty-five others on this"
+                        + " backend that name an ingredient the same way");
+        check(recipes.match(new ItemData[] {stick, null, stick, null},
+                new int[] {stickId, 0, stickId, 0}, 2, 2).isEmpty(),
+                "and something the tag does not hold satisfies it no more than the wrong item would");
+        check(recipes.match(new ItemData[] {oak, null, oak, null},
+                new int[] {BedrockRecipes.NO_JAVA_ITEM, 0, BedrockRecipes.NO_JAVA_ITEM, 0}, 2, 2)
+                        .isEmpty(),
+                "and a square Java has no item for satisfies no tag at all, rather than the first"
+                        + " one that happens to be checked");
     }
 
     /** One ingredient named by an item, which is the only way this side can read one. */

@@ -3886,7 +3886,7 @@ final class JavaPlaySession {
      * recipes than the last one is answered by its own.
      */
     private void onBackendCraftingData(CraftingDataPacket packet) {
-        BedrockRecipes read = BedrockRecipes.read(packet);
+        BedrockRecipes read = BedrockRecipes.read(packet, facts::itemTagMembers);
         boolean changed;
         synchronized (bedrockLock) {
             recipes = read;
@@ -3936,10 +3936,16 @@ final class JavaPlaySession {
     private Optional<BedrockRecipes.Recipe> craftedLocked(
             JavaWindow window, JavaWindow.CraftingGrid grid) {
         ItemData[] squares = new ItemData[grid.slots()];
+        int[] javaItemIds = new int[squares.length];
         for (int square = 0; square < squares.length; square++) {
             squares[square] = window.rawItem(JavaWindow.JAVA_GRID_START + square);
+            // An ingredient named by a tag is a list of Java item ids, so a square that satisfies
+            // one has to be named on that side too. See BedrockRecipes.
+            javaItemIds[square] = inventory.translate(squares[square])
+                    .map(ItemStack::itemId)
+                    .orElse(BedrockRecipes.NO_JAVA_ITEM);
         }
-        return recipes.match(squares, grid.width(), grid.height());
+        return recipes.match(squares, javaItemIds, grid.width(), grid.height());
     }
 
     /**

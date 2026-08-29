@@ -16,6 +16,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.descriptor.ItemTagDescri
 import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,12 +40,19 @@ import java.util.TreeMap;
  * which block each belongs to in its {@code tag} - a furnace's, a stonecutter's, a smithing table's -
  * and those are windows this side does not draw.
  *
- * <p><b>An ingredient named by a tag is not indexed.</b> Bedrock names some ingredients by an item
- * tag rather than by an item, and nothing on this wire says which items are in one: the item
- * definitions the backend sends carry no tags, and reading Java's tags instead would be asserting
- * that the two editions agree about the membership of a list neither of them sends. Those recipes
- * are counted and their tags named in the log rather than guessed at, because a result slot that
- * offers the wrong item is worse than one that offers none.
+ * <p><b>An ingredient named by a tag is answered by Java's tag of the same name.</b> Bedrock names
+ * some ingredients by an item tag and nothing on this wire says what is in one - the item
+ * definitions the backend sends carry no tags, and the backend's own data ships no membership
+ * either - while sixty-six of this backend's recipes name one, among them the stick, every wooden
+ * tool, the crafting table and the chest. So the tag is resolved through the generated Java catalog,
+ * which carries every vanilla tag flattened to numeric item ids.
+ *
+ * <p>That is an assumption and it is worth naming: it says the two editions agree about the
+ * membership of a list neither of them sends. It is the same assumption the item translation
+ * already rests on one item at a time, applied to a set - and it is bounded on both sides. A tag
+ * whose name Java does not carry is left unresolved, counted and named in the log rather than
+ * guessed at; and the backend validates every craft, so a membership that really does differ costs
+ * a refused request that is undone and resent, not an item made out of nothing.
  */
 final class BedrockRecipes {
     /** A recipe list before the backend has sent one, which makes nothing. */
@@ -64,6 +72,36 @@ final class BedrockRecipes {
     /** The largest grid this matches into, which is a crafting table's. */
     static final int MAX_GRID = 3;
 
+    /**
+     * Where the membership of an item tag comes from.
+     *
+     * <p>{@code Java776Facts::itemTagMembers} at runtime. It is passed in rather than reached for so
+     * that what a grid matches can be decided without loading the generated catalog.
+     */
+    @FunctionalInterface
+    interface JavaItemTags {
+        /** The Java item ids one item tag holds, or empty when there is no tag of that name. */
+        Optional<int[]> members(String tagId);
+    }
+
+    /**
+     * One square of a recipe: what may stand in it, and how many of it.
+     *
+     * <p>Two ways of naming what may stand there and they are exclusive. An ingredient named by an
+     * item carries the backend's own {@link ItemDefinition} and the damage value that goes with it;
+     * one named by a tag carries the Java item ids of everything in that tag, sorted, because a tag
+     * is the one case where the Bedrock name alone does not decide it. An ingredient that is neither
+     * is a square the recipe wants empty.
+     */
+    record Ingredient(ItemDefinition item, int damage, int[] javaItemIds, int count) {
+        /** A square the shape leaves empty. */
+        static final Ingredient NONE = new Ingredient(null, 0, null, 0);
+
+        boolean wantsNothing() {
+            return item == null && javaItemIds == null;
+        }
+    }
+
     /** How many distinct ingredient tags the log names before it stops. */
     private static final int MOST_TAGS_NAMED = 12;
 
@@ -78,7 +116,7 @@ final class BedrockRecipes {
             String id,
             int width,
             int height,
-            List<ItemDescriptorWithCount> ingredients,
+            List<Ingredient> ingredients,
             ItemData result,
             int priority,
             boolean shaped
@@ -118,20 +156,20 @@ final class BedrockRecipes {
      * and thrown away are the same empty result slot to a player, and neither says anything anywhere
      * unless the number is written down.
      */
-    static BedrockRecipes read(CraftingDataPacket packet) {
+    static BedrockRecipes read(CraftingDataPacket packet, JavaItemTags tags) {
         Counts counts = new Counts();
-        Map<String, Integer> tags = new TreeMap<>();
+        Map<String, Integer> unresolved = new TreeMap<>();
         List<Recipe> recipes = new ArrayList<>();
         for (ShapedRecipeData shaped : packet.getShapedData()) {
             counts.shaped++;
-            index(recipes, counts, tags, shaped.getTag(), shaped.getNetId(), shaped.getId(),
-                    shaped.getWidth(), shaped.getHeight(), shaped.getIngredients(),
+            index(recipes, counts, tags, unresolved, shaped.getTag(), shaped.getNetId(),
+                    shaped.getId(), shaped.getWidth(), shaped.getHeight(), shaped.getIngredients(),
                     shaped.getResults(), shaped.getPriority(), true);
         }
         for (ShapelessRecipeData shapeless : packet.getShapelessData()) {
             counts.shapeless++;
-            index(recipes, counts, tags, shapeless.getTag(), shapeless.getNetId(), shapeless.getId(),
-                    0, 0, shapeless.getIngredients(), shapeless.getResults(),
+            index(recipes, counts, tags, unresolved, shapeless.getTag(), shapeless.getNetId(),
+                    shapeless.getId(), 0, 0, shapeless.getIngredients(), shapeless.getResults(),
                     shapeless.getPriority(), false);
         }
         // A recipe of lower priority wins, which is the order the backend's own list is graded in,
@@ -140,7 +178,7 @@ final class BedrockRecipes {
                 ? Integer.compare(left.priority(), right.priority())
                 : Integer.compare(left.netId(), right.netId()));
         List<String> names = new ArrayList<>();
-        for (Map.Entry<String, Integer> tag : tags.entrySet()) {
+        for (Map.Entry<String, Integer> tag : unresolved.entrySet()) {
             if (names.size() >= MOST_TAGS_NAMED) {
                 break;
             }
@@ -152,7 +190,8 @@ final class BedrockRecipes {
     private static void index(
             List<Recipe> recipes,
             Counts counts,
-            Map<String, Integer> tags,
+            JavaItemTags tags,
+            Map<String, Integer> unresolved,
             String block,
             int netId,
             String id,
@@ -183,15 +222,27 @@ final class BedrockRecipes {
             counts.noResult++;
             return;
         }
+        List<Ingredient> squares = new ArrayList<>(ingredients.size());
         boolean tagged = false;
         for (ItemDescriptorWithCount ingredient : ingredients) {
             ItemDescriptor descriptor = ingredient == null ? null : ingredient.getDescriptor();
+            int count = ingredient == null ? 0 : ingredient.getCount();
             if (descriptor instanceof ItemTagDescriptor tag) {
-                tags.merge(tag.getItemTag(), 1, Integer::sum);
-                tagged = true;
+                Optional<int[]> members = tags.members(tag.getItemTag());
+                if (members.isEmpty()) {
+                    // A tag Java has no list of. Counted and named rather than treated as matching
+                    // nothing in silence, because the whole recipe goes with it.
+                    unresolved.merge(tag.getItemTag(), 1, Integer::sum);
+                    tagged = true;
+                    continue;
+                }
+                int[] javaItemIds = members.get();
+                Arrays.sort(javaItemIds);
+                squares.add(new Ingredient(null, 0, javaItemIds, count));
                 continue;
             }
             if (descriptor instanceof InvalidDescriptor) {
+                squares.add(Ingredient.NONE);
                 continue;
             }
             if (!(descriptor instanceof DefaultDescriptor named) || named.getItemId() == null) {
@@ -200,12 +251,13 @@ final class BedrockRecipes {
                 counts.unknownIngredients++;
                 return;
             }
+            squares.add(new Ingredient(named.getItemId(), named.getAuxValue(), null, count));
         }
         if (tagged) {
             counts.taggedIngredients++;
             return;
         }
-        recipes.add(new Recipe(netId, id, width, height, List.copyOf(ingredients), result, priority,
+        recipes.add(new Recipe(netId, id, width, height, List.copyOf(squares), result, priority,
                 shaped));
     }
 
@@ -227,11 +279,12 @@ final class BedrockRecipes {
                 .append(counts.shaped).append(" shaped and ")
                 .append(counts.shapeless).append(" shapeless sent, ")
                 .append(counts.otherBlocks).append(" for another block or grid, ")
-                .append(counts.taggedIngredients).append(" named an ingredient by tag, ")
+                .append(counts.taggedIngredients)
+                .append(" named an ingredient by a tag with no membership here, ")
                 .append(counts.unknownIngredients).append(" named one this side cannot read, ")
                 .append(counts.noResult).append(" carried no result)");
         if (!tagsSeen.isEmpty()) {
-            text.append("; ingredient tags: ").append(String.join(", ", tagsSeen));
+            text.append("; unresolved ingredient tags: ").append(String.join(", ", tagsSeen));
         }
         return text.toString();
     }
@@ -240,11 +293,18 @@ final class BedrockRecipes {
      * What a grid makes, or empty for a grid that makes nothing.
      *
      * <p>The grid is read row by row from its top left corner, {@code null} for an empty square, and
-     * holds the backend's own {@link ItemData} rather than a translation of it - the match is
-     * against the backend's item ids, which is the only pair of names known to mean the same thing.
+     * holds the backend's own {@link ItemData} rather than a translation of it - an ingredient named
+     * by an item is matched against the backend's own item ids, which is the only pair of names
+     * known to mean the same thing.
+     *
+     * <p>{@code javaItemIds} is what each square is drawn as on the Java side, in the same order,
+     * and is only read for an ingredient named by a tag: a tag's membership is a list of Java item
+     * ids, so that is the side the comparison has to happen on. A square Java has no item for
+     * carries {@link #NO_JAVA_ITEM} and satisfies no tag.
      */
-    Optional<Recipe> match(ItemData[] grid, int width, int height) {
-        if (grid == null || width <= 0 || height <= 0 || grid.length < width * height) {
+    Optional<Recipe> match(ItemData[] grid, int[] javaItemIds, int width, int height) {
+        if (grid == null || javaItemIds == null || width <= 0 || height <= 0
+                || grid.length < width * height || javaItemIds.length < width * height) {
             return Optional.empty();
         }
         int filled = 0;
@@ -261,9 +321,9 @@ final class BedrockRecipes {
                 continue;
             }
             boolean matched = recipe.shaped()
-                    ? matchesShaped(recipe, grid, width, height)
+                    ? matchesShaped(recipe, grid, javaItemIds, width, height)
                     : recipe.ingredients().size() == filled
-                            && matchesShapeless(recipe, grid, width, height);
+                            && matchesShapeless(recipe, grid, javaItemIds, width, height);
             if (matched) {
                 return Optional.of(recipe);
             }
@@ -279,11 +339,13 @@ final class BedrockRecipes {
      * the same stick - and a shape is matched mirrored as well as straight, which is why a recipe
      * drawn the other way round still makes what it makes.
      */
-    private static boolean matchesShaped(Recipe recipe, ItemData[] grid, int width, int height) {
+    private static boolean matchesShaped(
+            Recipe recipe, ItemData[] grid, int[] javaItemIds, int width, int height) {
         for (int offsetY = 0; offsetY + recipe.height() <= height; offsetY++) {
             for (int offsetX = 0; offsetX + recipe.width() <= width; offsetX++) {
-                if (matchesAt(recipe, grid, width, height, offsetX, offsetY, false)
-                        || matchesAt(recipe, grid, width, height, offsetX, offsetY, true)) {
+                if (matchesAt(recipe, grid, javaItemIds, width, height, offsetX, offsetY, false)
+                        || matchesAt(recipe, grid, javaItemIds, width, height, offsetX, offsetY,
+                                true)) {
                     return true;
                 }
             }
@@ -294,6 +356,7 @@ final class BedrockRecipes {
     private static boolean matchesAt(
             Recipe recipe,
             ItemData[] grid,
+            int[] javaItemIds,
             int width,
             int height,
             int offsetX,
@@ -315,7 +378,8 @@ final class BedrockRecipes {
                     continue;
                 }
                 int column = mirrored ? recipe.width() - 1 - withinX : withinX;
-                if (!matches(recipe.ingredients().get(withinY * recipe.width() + column), item)) {
+                if (!matches(recipe.ingredients().get(withinY * recipe.width() + column), item,
+                        javaItemIds[y * width + x])) {
                     return false;
                 }
             }
@@ -330,34 +394,39 @@ final class BedrockRecipes {
      * square, and taking the first pairing that fits can leave a later ingredient with nothing left,
      * so a pairing that fails is undone and another tried. Nine squares at the very most.
      */
-    private static boolean matchesShapeless(Recipe recipe, ItemData[] grid, int width, int height) {
+    private static boolean matchesShapeless(
+            Recipe recipe, ItemData[] grid, int[] javaItemIds, int width, int height) {
         List<ItemData> present = new ArrayList<>();
+        List<Integer> presentJavaIds = new ArrayList<>();
         for (int index = 0; index < width * height; index++) {
             if (!isEmpty(grid[index])) {
                 present.add(grid[index]);
+                presentJavaIds.add(javaItemIds[index]);
             }
         }
         if (present.size() != recipe.ingredients().size()) {
             return false;
         }
-        return pair(recipe.ingredients(), 0, present, new boolean[present.size()]);
+        return pair(recipe.ingredients(), 0, present, presentJavaIds, new boolean[present.size()]);
     }
 
     private static boolean pair(
-            List<ItemDescriptorWithCount> ingredients,
+            List<Ingredient> ingredients,
             int index,
             List<ItemData> present,
+            List<Integer> presentJavaIds,
             boolean[] taken
     ) {
         if (index == ingredients.size()) {
             return true;
         }
         for (int candidate = 0; candidate < present.size(); candidate++) {
-            if (taken[candidate] || !matches(ingredients.get(index), present.get(candidate))) {
+            if (taken[candidate] || !matches(ingredients.get(index), present.get(candidate),
+                    presentJavaIds.get(candidate))) {
                 continue;
             }
             taken[candidate] = true;
-            if (pair(ingredients, index + 1, present, taken)) {
+            if (pair(ingredients, index + 1, present, presentJavaIds, taken)) {
                 return true;
             }
             taken[candidate] = false;
@@ -366,23 +435,23 @@ final class BedrockRecipes {
     }
 
     /** Whether one square of the grid satisfies one ingredient. */
-    private static boolean matches(ItemDescriptorWithCount ingredient, ItemData item) {
-        ItemDescriptor descriptor = ingredient == null ? null : ingredient.getDescriptor();
-        if (descriptor == null || descriptor instanceof InvalidDescriptor) {
+    private static boolean matches(Ingredient ingredient, ItemData item, int javaItemId) {
+        if (ingredient == null || ingredient.wantsNothing()) {
             return isEmpty(item);
         }
-        if (!(descriptor instanceof DefaultDescriptor named) || isEmpty(item)) {
+        if (isEmpty(item) || item.getCount() < Math.max(1, ingredient.count())) {
             return false;
         }
-        ItemDefinition wanted = named.getItemId();
-        if (wanted == null || !sameItem(wanted, item.getDefinition())) {
-            return false;
+        if (ingredient.javaItemIds() != null) {
+            return javaItemId != NO_JAVA_ITEM
+                    && Arrays.binarySearch(ingredient.javaItemIds(), javaItemId) >= 0;
         }
-        if (named.getAuxValue() != ANY_DAMAGE && named.getAuxValue() != item.getDamage()) {
-            return false;
-        }
-        return item.getCount() >= Math.max(1, ingredient.getCount());
+        return sameItem(ingredient.item(), item.getDefinition())
+                && (ingredient.damage() == ANY_DAMAGE || ingredient.damage() == item.getDamage());
     }
+
+    /** What a square Java has no item for is named by, which satisfies no tag. */
+    static final int NO_JAVA_ITEM = -1;
 
     /**
      * Whether two item definitions name the same item.

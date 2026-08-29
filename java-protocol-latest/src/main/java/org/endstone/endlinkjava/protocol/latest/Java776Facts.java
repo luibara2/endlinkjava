@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
@@ -78,6 +79,50 @@ public final class Java776Facts {
     /** Where the properties Bedrock leaves out live inside a Java state id. */
     public Java776BlockStates blockStates() {
         return blockStates;
+    }
+
+    /** The registry whose tags a recipe ingredient names, which is the only group read below. */
+    private static final String ITEM_REGISTRY = "minecraft:item";
+
+    /** The item tags, indexed on first use rather than at load: most sessions never ask. */
+    private volatile Map<String, int[]> itemTagsByName;
+
+    /**
+     * The numeric item ids one item tag holds, or empty when there is no tag of that name.
+     *
+     * <p>Read out of the same generated catalog as everything else here, which resolves every
+     * vanilla tag to numeric ids at generation time - a tag whose entries are other tags is already
+     * flattened, so nothing here has to follow a reference.
+     *
+     * <p>What asks for one is the Bedrock side. Bedrock names some crafting ingredients by an item
+     * tag and never says what is in one, so the tag of the same name here is the only statement of
+     * its membership either edition makes. That is a real assumption and it is worth naming: it
+     * says the two editions agree about the contents of a list neither of them sends. It is the
+     * same assumption {@link #itemId(String)} already rests on, one item at a time, and a tag whose
+     * name this side does not carry is left unresolved rather than guessed at.
+     */
+    public Optional<int[]> itemTagMembers(String tagId) {
+        Objects.requireNonNull(tagId, "tagId");
+        Map<String, int[]> local = itemTagsByName;
+        if (local == null) {
+            local = indexItemTags();
+            itemTagsByName = local;
+        }
+        int[] members = local.get(tagId);
+        return members == null ? Optional.empty() : Optional.of(members.clone());
+    }
+
+    private Map<String, int[]> indexItemTags() {
+        Map<String, int[]> indexed = new LinkedHashMap<>();
+        for (RegistryTags group : catalog.tags()) {
+            if (!ITEM_REGISTRY.equals(group.registryId())) {
+                continue;
+            }
+            for (RegistryTag tag : group.tags()) {
+                indexed.put(tag.tagId(), tag.entries());
+            }
+        }
+        return Map.copyOf(indexed);
     }
 
     /** {@code count} non-negative integers from one whitespace-separated fact. */
