@@ -282,6 +282,8 @@ public final class PluginTestMain {
                 this::theRecipeBookIsEncodedTheWayTheGameEncodesIt);
         test("a click on a recipe book entry is read", this::aRecipeBookClickIsRead);
         test("a recipe book entry is laid out into the grid", this::aRecipeBookEntryIsLaidOut);
+        test("the recipe book leaves out what it cannot name",
+                this::theRecipeBookLeavesOutWhatItCannotName);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -4161,6 +4163,92 @@ public final class PluginTestMain {
             if (packetId != 0x4a && packetId != 0x4c) {
                 return new JavaPacketReader(frame);
             }
+        }
+    }
+
+    /**
+     * The book lists what can really be made, once, and leaves out what it cannot name.
+     *
+     * <p>Two things the first live run got wrong, and they had the same cause and different
+     * symptoms. A recipe whose ingredient Java has no item for was listed with a <em>shorter</em>
+     * requirement list than the recipe really has - and a one-ingredient recipe became a recipe with
+     * no requirements at all, which every client reads as craftable. The book filled up with things
+     * the player could not make and, when one of them was clicked, nothing could be laid out and
+     * nothing happened.
+     *
+     * <p>The other is that Bedrock's list carries several recipes a Java player would see as one -
+     * two ways of making a crafting table among them - and Java draws every entry it is given, so
+     * the same block appeared twice with nothing to tell the two apart.
+     */
+    private void theRecipeBookLeavesOutWhatItCannotName() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            CraftingDataPacket recipes = new CraftingDataPacket();
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:stick", 1, 2,
+                    List.of(ingredient("minecraft:oak_planks"), ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1443, false,
+                    RecipeUnlockingRequirement.INVALID));
+            // The same thing made the same way, which Bedrock's own list really does carry.
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:stick_again", 1, 2,
+                    List.of(ingredient("minecraft:oak_planks"), ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1444, false,
+                    RecipeUnlockingRequirement.INVALID));
+            // One ingredient, and it is an item this edition names and Java does not. Listed, it
+            // would carry no requirements at all and be drawn as craftable by anyone.
+            recipes.getShapelessData().add(ShapelessRecipeData.shapeless(
+                    "test:from_a_bedrock_only_item",
+                    List.of(ingredient("minecraft:not_a_java_item")),
+                    List.of(bedrockItem("minecraft:stone", 1)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1445,
+                    RecipeUnlockingRequirement.INVALID));
+            acceptor.transport.get().sendToFrontend(recipes);
+
+            JavaPacketReader settings = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x4c, settings.readVarInt(),
+                    "the settings come first, which is what the client wants before it will draw the"
+                            + " book at all");
+
+            JavaPacketReader book = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x4a, book.readVarInt(), "and then the entries");
+            equal(1, book.readVarInt(),
+                    "one of the three: the repeat is not listed again, and the one naming an item"
+                            + " Java has none of is not listed at all");
+            equal(0, book.readVarInt(),
+                    "under the recipe's own place in the backend's list, which is what a click on it"
+                            + " names back");
+            equal(1, book.readVarInt(), "a shaped recipe");
+            equal(1, book.readVarInt(), "one square wide");
+            equal(2, book.readVarInt(), "and two high");
+            equal(2, book.readVarInt(), "with two squares");
+            for (int square = 0; square < 2; square++) {
+                equal(4, book.readVarInt(), "each drawn as one item");
+                equal(63, book.readVarInt(), "which is oak planks");
+            }
+            equal(4, book.readVarInt(), "the result is one item");
+            equal(974, book.readVarInt(), "which is the stick");
+            equal(4, book.readVarInt(), "made at one item");
+            equal(360, book.readVarInt(), "which is the crafting table");
+            equal(0, book.readVarInt(), "in no group");
+            equal(Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC, book.readVarInt(),
+                    "under the miscellaneous crafting tab");
+            equal(1, book.readVarInt(), "carrying its requirements, which is what greys it out");
+            equal(2, book.readVarInt(), "one per square that wants something");
         }
     }
 

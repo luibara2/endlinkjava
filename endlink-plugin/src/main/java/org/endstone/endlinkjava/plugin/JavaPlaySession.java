@@ -135,6 +135,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -4210,13 +4211,23 @@ final class JavaPlaySession {
             return;
         }
         List<Java776ClientboundEncoder.RecipeBookEntry> batch = new ArrayList<>();
+        Set<String> alreadyListed = new HashSet<>();
         int sent = 0;
+        int unnameable = 0;
+        int repeated = 0;
         try {
             channel.write(encoder.recipeBookSettings());
             for (int index = 0; index < listed.size(); index++) {
                 Java776ClientboundEncoder.RecipeBookEntry entry =
                         bookEntry(index, listed.get(index), stationItemId);
-                if (entry != null) {
+                if (entry == null) {
+                    unnameable++;
+                } else if (!alreadyListed.add(shapeOf(entry))) {
+                    // The same thing, made the same way, listed twice. Bedrock's list carries
+                    // several of those - two ways of making a crafting table among them - and Java
+                    // draws each entry separately, so the book showed the same block twice over.
+                    repeated++;
+                } else {
                     batch.add(entry);
                 }
                 boolean full = batch.size() >= Java776ClientboundEncoder.MAX_RECIPE_BOOK_ENTRIES;
@@ -4232,7 +4243,27 @@ final class JavaPlaySession {
             safeLog("Could not deliver the recipe book: " + exception);
             return;
         }
-        safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book");
+        safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book ("
+                + unnameable + " left out for naming an item Java has none of, "
+                + repeated + " for being the same as one already listed)");
+    }
+
+    /**
+     * What makes two book entries the same entry: the same thing, made the same way.
+     *
+     * <p>Not the recipe's own identity. Bedrock's list carries several recipes that a Java player
+     * would see as one - two ways of making a crafting table, among others - and Java draws every
+     * entry it is given, so the book showed the same block twice with nothing to tell them apart.
+     */
+    private static String shapeOf(Java776ClientboundEncoder.RecipeBookEntry entry) {
+        StringBuilder key = new StringBuilder()
+                .append(entry.shaped()).append(':')
+                .append(entry.width()).append('x').append(entry.height()).append(':')
+                .append(Arrays.toString(entry.result().itemIds())).append(':');
+        for (Java776ClientboundEncoder.RecipeSlot ingredient : entry.ingredients()) {
+            key.append(Arrays.toString(ingredient.itemIds())).append(',');
+        }
+        return key.toString();
     }
 
     /** What {@link Java776Facts#itemId} answers with when Java has no item of that name. */
@@ -4256,7 +4287,15 @@ final class JavaPlaySession {
         List<Java776ClientboundEncoder.RecipeSlot> squares =
                 new ArrayList<>(recipe.ingredients().size());
         for (BedrockRecipes.Ingredient ingredient : recipe.ingredients()) {
-            squares.add(new Java776ClientboundEncoder.RecipeSlot(drawnAs(ingredient)));
+            int[] itemIds = drawnAs(ingredient);
+            if (itemIds.length == 0 && !ingredient.wantsNothing()) {
+                // An ingredient that wants something Java has no item for. Listing it would send a
+                // shorter requirement list than the recipe really has, and a requirement list the
+                // player's pack trivially satisfies is an entry the client draws as craftable - so
+                // the book filled up with things that could not be made.
+                return null;
+            }
+            squares.add(new Java776ClientboundEncoder.RecipeSlot(itemIds));
         }
         return new Java776ClientboundEncoder.RecipeBookEntry(
                 displayId,
@@ -4307,6 +4346,7 @@ final class JavaPlaySession {
             return;
         }
         boolean plan = false;
+        String outcome;
         synchronized (bedrockLock) {
             JavaWindow window = windowById(place.containerId());
             JavaWindow.CraftingGrid grid = window == null
@@ -4315,19 +4355,34 @@ final class JavaPlaySession {
             BedrockRecipes.Recipe recipe = place.recipeDisplayId() < recipes.recipes().size()
                     ? recipes.recipes().get(place.recipeDisplayId())
                     : null;
-            if (grid == null || recipe == null || !recipe.fitsIn(grid.width(), grid.height())) {
-                logOnce("place recipe refused",
-                        "asked for a recipe book entry this side could not lay out");
-            } else if (outstandingRequestId == NO_ITEM_REQUEST && currentMoves.isEmpty()) {
+            if (window == null) {
+                outcome = "no window " + place.containerId() + " is open";
+            } else if (grid == null) {
+                outcome = "window " + place.containerId() + " draws no crafting grid";
+            } else if (recipe == null) {
+                outcome = "no recipe is listed under that entry";
+            } else if (!recipe.fitsIn(grid.width(), grid.height())) {
+                outcome = recipe.id() + " does not fit a " + grid.width() + "x" + grid.height()
+                        + " grid";
+            } else if (outstandingRequestId != NO_ITEM_REQUEST || !currentMoves.isEmpty()) {
+                outcome = "a move was already in flight";
+            } else {
                 currentWindow = window;
                 currentMove = 0;
                 currentMoves = layOutLocked(window, grid, recipe, place.useMaxItems());
                 plan = !currentMoves.isEmpty();
+                outcome = plan
+                        ? "laid " + recipe.id() + " out in " + currentMoves.size() + " moves"
+                        : "could not find what " + recipe.id() + " is made of";
                 if (plan && window.javaWindowId() == PLAYER_WINDOW) {
                     openBackendInventoryLocked();
                 }
             }
         }
+        // Every click, not once per session: a book click is a rare and deliberate act, and which
+        // of the ways it can come to nothing it took is the whole diagnosis.
+        safeLog("EndlinkJava was asked to lay out recipe book entry " + place.recipeDisplayId()
+                + (place.useMaxItems() ? " (as many as fit): " : ": ") + outcome);
         // The client has drawn nothing yet, but it is about to be sent a window either way: the one
         // the recipe produced, or the one it already had when nothing could be laid out.
         notePredictedInventoryChange();
