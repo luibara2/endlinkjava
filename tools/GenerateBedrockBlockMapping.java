@@ -146,6 +146,62 @@ public final class GenerateBedrockBlockMapping {
             aliased++;
         }
 
+        // A Bedrock state no Java state resolved to is very often the same block carrying a property
+        // Java has no idea about - a leaf's update_bit, a stem's growth beyond Java's, a hanging
+        // sign's Bedrock-only facings. Java has no state for it and never will, but it has a state
+        // for the block, and the difference between drawing that and drawing nothing is the
+        // difference between a tree and a tree full of holes.
+        //
+        // So an unresolved state falls back to another state of the same block that did resolve:
+        // the one agreeing with it about the most properties, and the lowest palette id among
+        // equals so the choice stays deterministic. A block with no resolved state at all - every
+        // chemistry element, the education blocks, the deprecated ones - keeps nothing, because
+        // there is nothing of it to keep.
+        Map<String, List<Integer>> resolvedByName = new LinkedHashMap<>();
+        for (int index = 0; index < palette.size(); index++) {
+            if (javaForPalette[index] >= 0) {
+                resolvedByName
+                        .computeIfAbsent(palette.get(index).get("name").toString(),
+                                name -> new ArrayList<>())
+                        .add(index);
+            }
+        }
+        int approximated = 0;
+        for (int index = 0; index < palette.size(); index++) {
+            if (javaForPalette[index] >= 0) {
+                continue;
+            }
+            List<Integer> siblings = resolvedByName.get(palette.get(index).get("name").toString());
+            if (siblings == null) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> states =
+                    (Map<String, Object>) palette.get(index).getOrDefault("states", Map.of());
+            int best = -1;
+            int bestAgreement = -1;
+            for (int sibling : siblings) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> theirs =
+                        (Map<String, Object>) palette.get(sibling).getOrDefault("states", Map.of());
+                int agreement = 0;
+                for (Map.Entry<String, Object> state : states.entrySet()) {
+                    if (String.valueOf(theirs.get(state.getKey()))
+                            .equals(String.valueOf(state.getValue()))) {
+                        agreement++;
+                    }
+                }
+                if (agreement > bestAgreement) {
+                    bestAgreement = agreement;
+                    best = sibling;
+                }
+            }
+            javaForPalette[index] = javaForPalette[best];
+            approximated++;
+        }
+        System.out.println("bedrock drawn as a sibling state " + approximated
+                + " (the same block, without the property Java has no idea about)");
+
         // A liquid that is still unresolved means the pairing above stopped being true, and a world
         // with unresolved liquid in it is a world with holes where the water should be. Say so
         // rather than emit it.

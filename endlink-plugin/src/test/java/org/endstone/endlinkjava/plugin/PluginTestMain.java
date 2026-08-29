@@ -4123,43 +4123,37 @@ public final class PluginTestMain {
             client.send(packet.toByteArray(), FRAME_BYTES);
 
             ItemStackRequestPacket first = awaitPacket(
-                    acceptor, ItemStackRequestPacket.class, "the first square reaches the backend");
-            PlaceAction top = (PlaceAction) first.getRequests().get(0).getActions()[0];
+                    acceptor, ItemStackRequestPacket.class, "the lay-out reaches the backend");
+            ItemStackRequestAction[] squares = first.getRequests().get(0).getActions();
+            equal(2, squares.length,
+                    "both squares in one request. A square at a time meant a round trip to the"
+                            + " backend for each, which is what made this visibly slower than the"
+                            + " same click on a real Java server");
+            PlaceAction top = (PlaceAction) squares[0];
             equal(ContainerSlotType.CRAFTING_INPUT,
                     top.getDestination().getContainerName().getContainer(),
                     "a plank goes into the grid");
-            equal(BedrockInventory.BEDROCK_CRAFTING_START,
-                    top.getDestination().getSlot(),
+            equal(BedrockInventory.BEDROCK_CRAFTING_START, top.getDestination().getSlot(),
                     "into the top left square, because a shape smaller than the grid is laid in its"
                             + " corner");
             equal(1, top.getCount(), "one of them, because the click was not a shift-click");
             equal(500, top.getSource().getStackNetworkId(), "out of the stack the backend named");
+            PlaceAction below = (PlaceAction) squares[1];
+            equal(BedrockInventory.BEDROCK_CRAFTING_START + 2, below.getDestination().getSlot(),
+                    "the square below the first, which is where the second row of a 1x2 shape lands"
+                            + " in a 2x2 grid");
+            equal(500, below.getSource().getStackNetworkId(),
+                    "out of the same stack, which the backend has not renumbered yet because it has"
+                            + " not answered anything");
 
             acceptor.transport.get().sendToFrontend(accepted(
                     first.getRequests().get(0).getRequestId(),
                     new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
-                            List.of(new ItemStackResponseSlot(0, 0, 7, 501, "", 0, "")),
-                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
-                    new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
-                            List.of(new ItemStackResponseSlot(28, 28, 1, 601, "", 0, "")),
-                            new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
-
-            ItemStackRequestPacket second = awaitPacket(
-                    acceptor, ItemStackRequestPacket.class, "and the second square follows it");
-            PlaceAction below = (PlaceAction) second.getRequests().get(0).getActions()[0];
-            equal(BedrockInventory.BEDROCK_CRAFTING_START + 2, below.getDestination().getSlot(),
-                    "the square below the first, which is where the second row of a 1x2 shape lands"
-                            + " in a 2x2 grid");
-            equal(501, below.getSource().getStackNetworkId(),
-                    "naming the id the backend gave the stack in its answer to the first move");
-
-            acceptor.transport.get().sendToFrontend(accepted(
-                    second.getRequests().get(0).getRequestId(),
-                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
                             List.of(new ItemStackResponseSlot(0, 0, 6, 502, "", 0, "")),
                             new FullContainerName(ContainerSlotType.HOTBAR, null)),
                     new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
-                            List.of(new ItemStackResponseSlot(30, 30, 1, 602, "", 0, "")),
+                            List.of(new ItemStackResponseSlot(28, 28, 1, 601, "", 0, ""),
+                                    new ItemStackResponseSlot(30, 30, 1, 602, "", 0, "")),
                             new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
 
             // And again. A plan that has run to its end is not a plan in progress, and this is the

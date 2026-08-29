@@ -557,8 +557,16 @@ final class JavaPlaySession {
     private BedrockRecipes recipes = BedrockRecipes.EMPTY;
     /** The window the current plan is about. */
     private JavaWindow currentWindow;
-    /** The moves the current click asked for, and how far through them this side is. */
-    private List<WindowClickPlan.Move> currentMoves = List.of();
+    /**
+     * The moves the current click asked for, grouped into the requests that will carry them.
+     *
+     * <p>A batch is one request. Most are one move - a click moves one stack, and the next move has
+     * to name the stack network ids the backend hands back for this one. Laying a recipe book entry
+     * out is the exception and the reason this is a list of lists: it fills every square of the grid
+     * at once, and doing that a square at a time meant a round trip to the backend for each, which
+     * a player timed against vanilla and found wanting.
+     */
+    private List<List<WindowClickPlan.Move>> currentMoves = List.of();
     private int currentMove;
     /** The request the backend has not answered, or {@link #NO_ITEM_REQUEST}. */
     private int outstandingRequestId = NO_ITEM_REQUEST;
@@ -3742,8 +3750,8 @@ final class JavaPlaySession {
     private BedrockPacket nextItemRequestLocked() {
         while (true) {
             while (currentMove < currentMoves.size()) {
-                WindowClickPlan.Move move = currentMoves.get(currentMove++);
-                BedrockPacket request = sendMoveLocked(currentWindow, move);
+                List<WindowClickPlan.Move> batch = currentMoves.get(currentMove++);
+                BedrockPacket request = sendMovesLocked(currentWindow, batch);
                 if (request != null) {
                     return request;
                 }
@@ -3809,13 +3817,17 @@ final class JavaPlaySession {
             itemRequestsMovedSomething = true;
             return;
         }
+        List<List<WindowClickPlan.Move>> batches = new ArrayList<>(plan.moves().size());
+        for (WindowClickPlan.Move move : plan.moves()) {
+            batches.add(List.of(move));
+        }
         if (window.javaWindowId() == PLAYER_WINDOW && !plan.moves().isEmpty()) {
             // A real client opens its own inventory with an InteractPacket long before it clicks
             // anything in it, and a backend validates a request against a container it believes is
             // open. A chest needs none of this: the backend opened it itself.
             openBackendInventoryLocked();
         }
-        currentMoves = plan.moves();
+        currentMoves = batches;
     }
 
     /** One position of a window as a Java client would draw it, the cursor included. */
@@ -3867,20 +3879,50 @@ final class JavaPlaySession {
      *
      * @return the request, or null for a move naming a slot Bedrock has no address for
      */
-    private BedrockPacket sendMoveLocked(JavaWindow window, WindowClickPlan.Move move) {
-        if (move.from() == WindowClickPlan.CRAFTED) {
-            return sendCraftLocked(window, move);
+    private BedrockPacket sendMovesLocked(JavaWindow window, List<WindowClickPlan.Move> batch) {
+        if (batch.size() == 1 && batch.get(0).from() == WindowClickPlan.CRAFTED) {
+            return sendCraftLocked(window, batch.get(0));
         }
+        List<ItemStackRequestAction> actions = new ArrayList<>(batch.size());
+        List<PositionBefore> undo = new ArrayList<>(batch.size() * 2);
+        for (WindowClickPlan.Move move : batch) {
+            if (!appendMoveLocked(window, move, actions, undo)) {
+                return null;
+            }
+        }
+        if (actions.isEmpty()) {
+            return null;
+        }
+        int requestId = nextItemRequestId;
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(
+                requestId, actions.toArray(new ItemStackRequestAction[0]));
+    }
+
+    /**
+     * Adds one move to a request being built, and applies it to this side's view.
+     *
+     * @return false for a move naming a slot Bedrock has no address for, which abandons the batch
+     */
+    private boolean appendMoveLocked(
+            JavaWindow window,
+            WindowClickPlan.Move move,
+            List<ItemStackRequestAction> actions,
+            List<PositionBefore> undo
+    ) {
         ItemData source = itemAtLocked(window, move.from());
         if (source == null || source.isNull() || source.getCount() <= 0) {
-            return null;
+            return false;
         }
         ItemStackRequestSlotData from = addressLocked(window, move.from(), source);
         if (from == null) {
-            return null;
+            return false;
         }
         int count = Math.max(1, Math.min(move.count(), source.getCount()));
-        List<PositionBefore> undo = new ArrayList<>(2);
         ItemStackRequestAction action;
         if (move.to() == WindowClickPlan.DROPPED) {
             action = BedrockItemActions.drop(count, from);
@@ -3892,7 +3934,7 @@ final class JavaPlaySession {
             ItemData target = itemAtLocked(window, move.to());
             ItemStackRequestSlotData to = addressLocked(window, move.to(), target);
             if (to == null) {
-                return null;
+                return false;
             }
             undo.add(new PositionBefore(move.from(), source));
             undo.add(new PositionBefore(move.to(), target));
@@ -3911,13 +3953,8 @@ final class JavaPlaySession {
                 setAtLocked(window, move.to(), landing.toBuilder().count(landed).build());
             }
         }
-        int requestId = nextItemRequestId;
-        nextItemRequestId -= 2;
-        outstandingRequestId = requestId;
-        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
-        itemRequestSentAt = System.nanoTime();
-        itemRequestsMovedSomething = true;
-        return BedrockItemActions.request(requestId, action);
+        actions.add(action);
+        return true;
     }
 
     /**
@@ -4116,9 +4153,12 @@ final class JavaPlaySession {
                 ? WindowClickPlan.ANYWHERE
                 : WindowClickPlan.CURSOR;
         int crafts = craftsAskedForLocked(window, grid, click);
-        List<WindowClickPlan.Move> moves = new ArrayList<>(crafts);
+        List<List<WindowClickPlan.Move>> moves = new ArrayList<>(crafts);
         for (int craft = 0; craft < crafts; craft++) {
-            moves.add(new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false));
+            // One craft per request: each spends the squares the next is made from, so the backend
+            // has to answer one before the next can name what is left.
+            moves.add(List.of(
+                    new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false)));
         }
         currentMoves = List.copyOf(moves);
         if (window.javaWindowId() == PLAYER_WINDOW && !moves.isEmpty()) {
@@ -4685,9 +4725,13 @@ final class JavaPlaySession {
             } else if (!recipe.fitsIn(grid.width(), grid.height())) {
                 outcome = recipe.id() + " does not fit a " + grid.width() + "x" + grid.height()
                         + " grid";
-            } else if (!itemRequestsIdleLocked()) {
-                outcome = "a move was already in flight";
             } else {
+                // A book click supersedes whatever the last one was still doing, which is what a
+                // Java server does with it. Refusing it instead left a player who clicked twice
+                // quickly with a crafting table that had stopped answering.
+                if (!itemRequestsIdleLocked()) {
+                    abandonItemRequestsLocked();
+                }
                 currentWindow = window;
                 currentMove = 0;
                 LaidOut laidOut = layOutLocked(window, grid, recipe, place.useMaxItems());
@@ -4748,7 +4792,7 @@ final class JavaPlaySession {
      * takes what is in the grid back to the pack - which is what a Java server does, and what makes
      * the grid stop holding the last recipe when the next one cannot be made.
      */
-    private record LaidOut(List<WindowClickPlan.Move> moves, boolean placed) {
+    private record LaidOut(List<List<WindowClickPlan.Move>> moves, boolean placed) {
     }
 
     private LaidOut layOutLocked(
@@ -4761,7 +4805,7 @@ final class JavaPlaySession {
         for (int slot = 0; slot < window.slotCount(); slot++) {
             simulated.put(slot, window.rawItem(slot));
         }
-        List<WindowClickPlan.Move> moves = new ArrayList<>();
+        List<List<WindowClickPlan.Move>> moves = new ArrayList<>();
         // Clear the grid. A square holding the right item is emptied too: what a round draws is
         // decided below, and a square that kept something would be counted twice.
         for (int square = 0; square < grid.slots(); square++) {
@@ -4775,7 +4819,10 @@ final class JavaPlaySession {
                 // Nowhere to put what is already there, so nothing can be laid out.
                 return new LaidOut(List.of(), false);
             }
-            moves.add(new WindowClickPlan.Move(gridSlot, destination, held.getCount(), false));
+            // One at a time: two squares emptying into the same slot need the id the backend gives
+            // the first before the second can name it.
+            moves.add(List.of(
+                    new WindowClickPlan.Move(gridSlot, destination, held.getCount(), false)));
             ItemData landing = simulated.get(destination);
             boolean empty = landing == null || landing.isNull() || landing.getCount() <= 0;
             simulated.put(destination, empty
@@ -4789,7 +4836,10 @@ final class JavaPlaySession {
             if (round.isEmpty()) {
                 break;
             }
-            moves.addAll(round);
+            // The whole round in one request. Every square of it draws on a different stack or a
+            // different part of one, and none of them needs an answer the others produce, so there
+            // is nothing here that has to wait for the backend between them.
+            moves.add(round);
             rounds++;
             if (!useMaxItems) {
                 break;

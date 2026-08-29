@@ -99,13 +99,14 @@
       "Draw a recipe the player has not got the makings of as a ghost rather than doing nothing, and give every entry its own tab: assert the ghost against the official server's own ClientboundPlaceGhostRecipePacket codec, which is the window and then the same recipe display a book entry carries, and assert the tab of a piston, a stair and a pickaxe against the generated table, with an uncategorised recipe falling to the miscellaneous tab.",
       "Prove a recipe that asks for less than another already asks for is not listed as a second entry: the backend carries a general recipe and narrower copies of it - a crafting table from any plank and one from an oak plank - which are not equal and are the same entry to a player, while one asking for something no other entry accepts stays.",
       "Give the book its groups, which is what makes it behave the way a player expects rather than merely work: prove every kind of plank is drawn as one entry and a boat is not a plank, that a recipe Java groups with nothing is drawn on its own, and that an entry's group goes out as the group plus one so that group zero and no group are different bytes.",
-      "Check every Java name written down for a Bedrock one against the generated catalog, which is what can be checked rather than what one would like to: nothing on the wire and nothing in the pinned jar says one edition's name means the other's, so the table is a judgement, and a name that is not a Java item at all must not survive a build. Prove a renamed block, a variant kept in a damage value, a whole family named by the wildcard damage, an out-of-range value naming nothing, and an item Java keeps in a component rather than a name being left alone."
+      "Check every Java name written down for a Bedrock one against the generated catalog, which is what can be checked rather than what one would like to: nothing on the wire and nothing in the pinned jar says one edition's name means the other's, so the table is a judgement, and a name that is not a Java item at all must not survive a build. Prove a renamed block, a variant kept in a damage value, a whole family named by the wildcard damage, an out-of-range value naming nothing, and an item Java keeps in a component rather than a name being left alone.",
+      "Lay a recipe book entry out in one request rather than one per square, which is what made it visibly slower than the same click on a real Java server, and prove a second click supersedes the first rather than being refused as one already in flight."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "27ed7e86acf95a0c729a89595d864946239b5e0b26c7f8968aeea430da62a812",
-    "size_bytes": 352758
+    "sha256": "8e61f2e63f522e3f2c473e851113cf1bc9430b4ac7b71974f054bc1e55dc0b80",
+    "size_bytes": 352405
   },
   "review": {
     "status": "approved",
