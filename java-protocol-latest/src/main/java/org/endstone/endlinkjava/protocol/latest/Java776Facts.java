@@ -112,6 +112,73 @@ public final class Java776Facts {
         return members == null ? Optional.empty() : Optional.of(members.clone());
     }
 
+    /** The generated table of which tab of the recipe book each crafted item is filed under. */
+    static final String RECIPE_TABS_RESOURCE = "java-776-recipe-tabs.txt";
+
+    /** The recipe book tabs, indexed on first use: only a session that draws the book asks. */
+    private volatile Map<Integer, Integer> recipeBookTabs;
+
+    /**
+     * Which tab of the recipe book an item is filed under, or empty for the miscellaneous one.
+     *
+     * <p>Java files every crafting recipe under one of four tabs and keeps that in the recipe's own
+     * definition. Bedrock's recipe list carries nothing of the kind, so a backend cannot say - and
+     * the join is by result: the tab Java's own recipe for the same item is filed under.
+     *
+     * <p>Narrower than it looks. It says nothing about how either edition makes the item - the
+     * shape, the ingredients and the count all stay the backend's - only which of four drawers a
+     * player would look in for it. An item with no answer here falls to the miscellaneous tab, which
+     * is where an uncategorised recipe goes on both editions.
+     *
+     * <p>Produced by {@code tools/GenerateJava776RecipeCategories.java} from the same hash-pinned
+     * official server artifact as everything else here.
+     */
+    public OptionalInt recipeBookTab(int javaItemId) throws JavaProtocolException {
+        Map<Integer, Integer> local = recipeBookTabs;
+        if (local == null) {
+            local = indexRecipeBookTabs();
+            recipeBookTabs = local;
+        }
+        Integer tab = local.get(javaItemId);
+        return tab == null ? OptionalInt.empty() : OptionalInt.of(tab);
+    }
+
+    private Map<Integer, Integer> indexRecipeBookTabs() throws JavaProtocolException {
+        Map<Integer, Integer> indexed = new LinkedHashMap<>();
+        try (InputStream stream = Java776Facts.class.getResourceAsStream(RECIPE_TABS_RESOURCE)) {
+            if (stream == null) {
+                throw new JavaProtocolException("generated recipe tab resource is missing");
+            }
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8));
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                if (++lineNumber > MAX_LINES || line.length() > MAX_LINE_CHARACTERS) {
+                    throw new JavaProtocolException("generated recipe tabs are oversized");
+                }
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] fields = line.split(" ");
+                if (fields.length != 3 || !"recipetab".equals(fields[0])) {
+                    throw new JavaProtocolException(
+                            "malformed generated recipe tab on line " + lineNumber);
+                }
+                // An item this catalog has no id for is skipped rather than refused: the table is
+                // keyed by name and the two files are generated from the same jar, so a miss is a
+                // recipe for something that is not an item here and belongs in no tab.
+                OptionalInt itemId = itemId(fields[1]);
+                if (itemId.isPresent()) {
+                    indexed.put(itemId.getAsInt(), parseNonNegative(fields[2], lineNumber));
+                }
+            }
+        } catch (IOException exception) {
+            throw new JavaProtocolException("generated recipe tabs could not be read", exception);
+        }
+        return Map.copyOf(indexed);
+    }
+
     private Map<String, int[]> indexItemTags() {
         Map<String, int[]> indexed = new LinkedHashMap<>();
         for (RegistryTags group : catalog.tags()) {

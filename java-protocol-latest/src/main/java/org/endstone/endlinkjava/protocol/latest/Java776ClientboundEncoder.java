@@ -1084,21 +1084,33 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Place Ghost Recipe {@code 0x3f}: the recipe drawn faintly in the grid rather than put in it.
+     *
+     * <p>What a Java player sees when they click a recipe they have not got the makings of. The
+     * client draws each square's item faded and marks the ones the player is missing, which is the
+     * whole point of it - and it draws none of that on its own: like everything else about the book,
+     * the ghost is the server's to send.
+     *
+     * <p>It carries the same recipe display a book entry does, and nothing else but the window it is
+     * about.
+     */
+    public byte[] placeGhostRecipe(int containerId, RecipeBookEntry entry)
+            throws JavaProtocolException {
+        Objects.requireNonNull(entry, "entry");
+        if (containerId < 0) {
+            throw new IllegalArgumentException("a container id cannot be negative");
+        }
+        return packet(0x3f, output -> {
+            output.writeVarInt(containerId);
+            writeRecipeDisplay(output, entry);
+        });
+    }
+
     private static void writeRecipeBookEntry(JavaPacketWriter output, RecipeBookEntry entry)
             throws JavaProtocolException {
         output.writeVarInt(entry.displayId());
-        output.writeVarInt(entry.shaped()
-                ? RECIPE_DISPLAY_CRAFTING_SHAPED
-                : RECIPE_DISPLAY_CRAFTING_SHAPELESS);
-        if (entry.shaped()) {
-            output.writeVarInt(entry.width()).writeVarInt(entry.height());
-        }
-        output.writeVarInt(entry.ingredients().size());
-        for (RecipeSlot ingredient : entry.ingredients()) {
-            writeRecipeSlot(output, ingredient);
-        }
-        writeRecipeSlot(output, entry.result());
-        writeRecipeSlot(output, entry.craftingStation());
+        writeRecipeDisplay(output, entry);
         // The recipe group, which puts several entries behind one icon in the book. Written as a
         // varint where zero is no group at all and any other value is the group plus one, so a
         // group of zero and no group are different bytes. Nothing here groups anything.
@@ -1125,6 +1137,23 @@ public final class Java776ClientboundEncoder {
         // Neither a notification nor a highlight: both are for a recipe just unlocked, and every
         // entry here arrives at once at the join.
         output.writeByte(0);
+    }
+
+    /** The recipe itself: what it is made of, what it makes, and where. */
+    private static void writeRecipeDisplay(JavaPacketWriter output, RecipeBookEntry entry)
+            throws JavaProtocolException {
+        output.writeVarInt(entry.shaped()
+                ? RECIPE_DISPLAY_CRAFTING_SHAPED
+                : RECIPE_DISPLAY_CRAFTING_SHAPELESS);
+        if (entry.shaped()) {
+            output.writeVarInt(entry.width()).writeVarInt(entry.height());
+        }
+        output.writeVarInt(entry.ingredients().size());
+        for (RecipeSlot ingredient : entry.ingredients()) {
+            writeRecipeSlot(output, ingredient);
+        }
+        writeRecipeSlot(output, entry.result());
+        writeRecipeSlot(output, entry.craftingStation());
     }
 
     private static void writeRecipeSlot(JavaPacketWriter output, RecipeSlot slot)

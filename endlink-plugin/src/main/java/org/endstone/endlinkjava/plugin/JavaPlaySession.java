@@ -4317,7 +4317,27 @@ final class JavaPlaySession {
                 stationItemId == NO_ITEM
                         ? Java776ClientboundEncoder.RecipeSlot.empty()
                         : Java776ClientboundEncoder.RecipeSlot.of(stationItemId),
-                Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC);
+                tabOf(resultItemId));
+    }
+
+    /**
+     * Which tab of the book an entry appears under, decided by what it makes.
+     *
+     * <p>Java keeps the tab in each recipe's own definition and Bedrock's list carries nothing of
+     * the kind, so the join is by result: the tab Java's own recipe for the same item is filed
+     * under. Anything with no answer falls to the miscellaneous tab, which is where an uncategorised
+     * recipe goes on both editions - and is where every entry used to go, which left the book with
+     * one drawer and three empty ones.
+     */
+    private int tabOf(int resultItemId) {
+        try {
+            return facts.recipeBookTab(resultItemId)
+                    .orElse(Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC);
+        } catch (JavaProtocolException exception) {
+            logOnce("recipe tabs unreadable",
+                    "could not read the recipe book tabs: " + exception.getMessage());
+            return Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC;
+        }
     }
 
     /**
@@ -4357,6 +4377,7 @@ final class JavaPlaySession {
         }
         boolean plan = false;
         String outcome;
+        Java776ClientboundEncoder.RecipeBookEntry ghost = null;
         synchronized (bedrockLock) {
             JavaWindow window = windowById(place.containerId());
             JavaWindow.CraftingGrid grid = window == null
@@ -4383,9 +4404,13 @@ final class JavaPlaySession {
                 plan = !currentMoves.isEmpty();
                 outcome = plan
                         ? "laid " + recipe.id() + " out in " + currentMoves.size() + " moves"
-                        : "could not find what " + recipe.id() + " is made of";
+                        : "could not find what " + recipe.id() + " is made of, so it is drawn as a"
+                                + " ghost";
                 if (plan && window.javaWindowId() == PLAYER_WINDOW) {
                     openBackendInventoryLocked();
+                } else if (!plan) {
+                    ghost = bookEntry(place.recipeDisplayId(), recipe,
+                            facts.itemId("minecraft:crafting_table").orElse(NO_ITEM));
                 }
             }
         }
@@ -4398,9 +4423,19 @@ final class JavaPlaySession {
         notePredictedInventoryChange();
         if (plan) {
             driveItemRequests();
-        } else {
-            sendOpenWindows();
+            return;
         }
+        if (ghost != null) {
+            // What a Java player expects of a recipe they have not got the makings of: the squares
+            // drawn faintly, with the ones they are missing marked. The client draws none of that
+            // on its own - like the rest of the book, the ghost is the server's to send.
+            try {
+                channel.write(encoder.placeGhostRecipe(place.containerId(), ghost));
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not draw a ghost recipe: " + exception);
+            }
+        }
+        sendOpenWindows();
     }
 
     /**

@@ -284,6 +284,8 @@ public final class PluginTestMain {
         test("a recipe book entry is laid out into the grid", this::aRecipeBookEntryIsLaidOut);
         test("the recipe book leaves out what it cannot name",
                 this::theRecipeBookLeavesOutWhatItCannotName);
+        test("a recipe with no makings is drawn as a ghost, under its own tab",
+                this::aRecipeWithNoMakingsIsDrawnAsAGhost);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -4275,6 +4277,48 @@ public final class PluginTestMain {
             equal(1, book.readVarInt(), "carrying its requirements, which is what greys it out");
             equal(2, book.readVarInt(), "one per square that wants something");
         }
+    }
+
+    /**
+     * A recipe the player has not got the makings of is drawn faintly, and every entry has a tab.
+     *
+     * <p>Two things a player asked for after the book first worked. Clicking a recipe you cannot
+     * make did nothing at all, where Java draws each square faintly and marks what is missing - and
+     * the client draws none of that itself, so the ghost is the server's to send. And every entry
+     * was filed under the miscellaneous tab, which left the book with one drawer and three empty
+     * ones.
+     *
+     * <p>The ghost's expected bytes are what the official 26.2 server's own
+     * {@code ClientboundPlaceGhostRecipePacket.STREAM_CODEC} wrote for the same recipe: the window,
+     * and then the very same recipe display a book entry carries.
+     */
+    private void aRecipeWithNoMakingsIsDrawnAsAGhost() throws Exception {
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
+        byte[] ghost = encoder.placeGhostRecipe(2,
+                new Java776ClientboundEncoder.RecipeBookEntry(
+                        7, true, 1, 2,
+                        List.of(Java776ClientboundEncoder.RecipeSlot.of(63),
+                                new Java776ClientboundEncoder.RecipeSlot(new int[] {63, 65})),
+                        Java776ClientboundEncoder.RecipeSlot.of(974),
+                        Java776ClientboundEncoder.RecipeSlot.of(360),
+                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC));
+        equal("3f" + "02" + "01010202043f0a02043f044104ce0704e802",
+                java.util.HexFormat.of().formatHex(ghost),
+                "the ghost matches what the official server's own codec wrote: the window, and the"
+                        + " same recipe display a book entry carries");
+
+        // The tab comes from Java's own recipe for the same item, which is the only statement of it
+        // either edition makes - Bedrock's recipe list carries no category at all.
+        Java776Facts facts = Java776Facts.load();
+        equal(1, facts.recipeBookTab(facts.itemId("minecraft:piston").getAsInt()).getAsInt(),
+                "a piston is redstone");
+        equal(0, facts.recipeBookTab(facts.itemId("minecraft:oak_stairs").getAsInt()).getAsInt(),
+                "stairs are building blocks");
+        equal(2, facts.recipeBookTab(facts.itemId("minecraft:wooden_pickaxe").getAsInt()).getAsInt(),
+                "a pickaxe is equipment");
+        check(facts.recipeBookTab(facts.itemId("minecraft:crafting_table").getAsInt()).isEmpty(),
+                "and an uncategorised recipe has no tab of its own, which is the miscellaneous one"
+                        + " on both editions");
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */
