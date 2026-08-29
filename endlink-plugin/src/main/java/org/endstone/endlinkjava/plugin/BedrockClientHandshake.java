@@ -109,6 +109,7 @@ final class BedrockClientHandshake {
     private volatile Vector2f spawnRotation = Vector2f.ZERO;
     private volatile int dimension;
     private volatile GameType playerGameType = GameType.SURVIVAL;
+    private volatile GameType levelGameType = GameType.SURVIVAL;
     private final BedrockMovementInput movement = new BedrockMovementInput();
     private long tick;
     /**
@@ -205,6 +206,17 @@ final class BedrockClientHandshake {
         return playerGameType;
     }
 
+    /**
+     * The mode the world itself is in, which is the only thing that resolves a player whose own mode
+     * is {@code DEFAULT}.
+     *
+     * <p>Not hypothetical: {@code survival} states exactly that pair - {@code gameType=DEFAULT
+     * levelGameType=SURVIVAL} - so the answer to what DEFAULT means is in the same packet.
+     */
+    GameType levelGameType() {
+        return levelGameType;
+    }
+
     /** Whether the backend's chunk block ids are hashes rather than palette indices. */
     boolean blockNetworkIdsHashed() {
         return blockNetworkIdsHashed;
@@ -242,6 +254,9 @@ final class BedrockClientHandshake {
             if (start.getPlayerGameType() != null) {
                 playerGameType = start.getPlayerGameType();
             }
+            if (start.getLevelGameType() != null) {
+                levelGameType = start.getLevelGameType();
+            }
             if (start.getPlayerPosition() != null) {
                 spawnPosition = start.getPlayerPosition();
             }
@@ -259,7 +274,7 @@ final class BedrockClientHandshake {
             loadingScreenOutstanding = true;
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
                     + " dimension=" + dimension + " gameType=" + playerGameType
-                    + " levelGameType=" + start.getLevelGameType()
+                    + " levelGameType=" + levelGameType
                     + " hashedBlockIds=" + blockNetworkIdsHashed
                     + " movement=" + start.getAuthoritativeMovementMode()
                     + " movementRewindSize=" + start.getRewindHistorySize());

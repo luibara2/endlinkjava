@@ -25,8 +25,11 @@ import java.util.Set;
  * handing it a game mode it has no entry for, which is a packet it cannot decode rather than a
  * player drawn oddly, so nothing is passed through and every mode is named.
  *
- * <p><b>Bedrock's DEFAULT means the world's mode, which this side is never told.</b> It is mapped to
- * survival because that is the same answer the Java game gives when it has to pick one: its own
+ * <p><b>Bedrock's DEFAULT means the world's own mode, and Start Game states that too.</b> It is not
+ * hypothetical and it is not rare: {@code survival} says {@code playerGameType=DEFAULT} and
+ * {@code levelGameType=SURVIVAL} in the same packet, so a player whose own mode is DEFAULT is
+ * resolved against the level's rather than guessed at. Only a level that is itself DEFAULT falls
+ * back to survival, which is the answer the Java game gives when it has to pick one - its own
  * {@code GameType.DEFAULT_MODE} is survival, asked of the pinned 26.2 jar rather than assumed. The
  * two deprecated viewer modes are the spectator Bedrock had before it had a spectator, and are
  * mapped to it.
@@ -59,6 +62,7 @@ final class BedrockAbilities {
     }
 
     private GameType gameType = GameType.SURVIVAL;
+    private GameType levelGameType = GameType.SURVIVAL;
     private boolean abilitiesKnown;
     private boolean invulnerable;
     private boolean flying;
@@ -68,33 +72,35 @@ final class BedrockAbilities {
     private float walkingSpeed = Java776Packets.DEFAULT_WALKING_SPEED;
 
     /**
-     * The mode Start Game says the player is in.
+     * The two modes Start Game states: the player's own, and the world's behind it.
      *
-     * <p>This is the one the join itself carries, and dropping it is why a hub in adventure mode was
-     * drawn as survival: the packet was read and this field of it was thrown away.
+     * <p>The player's own is what the join carries, and dropping it is why a hub in adventure mode
+     * was drawn as survival: the packet was read and this field of it was thrown away. The world's
+     * is what a player whose own mode is {@code DEFAULT} means.
      *
-     * @return true when the mode changed
+     * @return true when the mode the Java client would be told changed
      */
-    boolean applyStartGame(GameType type) {
-        return setGameType(type);
+    boolean applyStartGame(GameType playerType, GameType levelType) {
+        int before = javaGameMode();
+        levelGameType = levelType == null ? GameType.SURVIVAL : levelType;
+        gameType = playerType == null ? GameType.SURVIVAL : playerType;
+        return javaGameMode() != before;
     }
 
     /**
      * The backend putting the player in another mode, which is what {@code /gamemode} becomes.
      *
-     * @return true when the mode changed
+     * @return true when the mode the Java client would be told changed
      */
-    boolean applyGameType(int gamemode) {
-        return setGameType(gameTypeOf(gamemode));
+    boolean applyGameType(GameType type) {
+        int before = javaGameMode();
+        gameType = type == null ? GameType.SURVIVAL : type;
+        return javaGameMode() != before;
     }
 
-    private boolean setGameType(GameType type) {
-        GameType resolved = type == null ? GameType.SURVIVAL : type;
-        if (resolved == gameType) {
-            return false;
-        }
-        gameType = resolved;
-        return true;
+    /** The same, for the older packet that names the mode by its ordinal rather than by name. */
+    boolean applyGameType(int gamemode) {
+        return applyGameType(gameTypeOf(gamemode));
     }
 
     /**
@@ -201,7 +207,7 @@ final class BedrockAbilities {
 
     /** The Java game mode the player is in, which the join and every respawn carry. */
     int javaGameMode() {
-        return javaGameMode(gameType);
+        return javaGameMode(gameType == GameType.DEFAULT ? levelGameType : gameType);
     }
 
     /** Everything a Java client has to be told, as one reading. */
@@ -219,7 +225,7 @@ final class BedrockAbilities {
         if (instabuild) {
             flags |= Java776Packets.ABILITY_INSTABUILD;
         }
-        return new State(javaGameMode(gameType), flags, flyingSpeed, walkingSpeed);
+        return new State(javaGameMode(), flags, flyingSpeed, walkingSpeed);
     }
 
     /**
@@ -275,8 +281,8 @@ final class BedrockAbilities {
             case CREATIVE -> Java776Packets.GAME_MODE_CREATIVE;
             case ADVENTURE -> Java776Packets.GAME_MODE_ADVENTURE;
             case SPECTATOR, SURVIVAL_VIEWER, CREATIVE_VIEWER -> Java776Packets.GAME_MODE_SPECTATOR;
-            // SURVIVAL, and DEFAULT, which means the world's own mode and reaches this side as
-            // nothing else: the Java game answers the same question with survival.
+            // SURVIVAL, and a DEFAULT that even the level did not resolve: the Java game answers
+            // the same question with survival.
             default -> Java776Packets.GAME_MODE_SURVIVAL;
         };
     }

@@ -12,6 +12,7 @@ import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.Ability;
+import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
@@ -22,6 +23,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAdventureSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdatePlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
@@ -1805,7 +1807,7 @@ final class JavaPlaySession {
                 // by the server being left is not a flight the next one agreed to. The client keeps
                 // the new mode's own defaults until that backend says otherwise.
                 abilities.forgetAbilities();
-                abilities.applyStartGame(handshake.playerGameType());
+                abilities.applyStartGame(handshake.playerGameType(), handshake.levelGameType());
                 // A switch sends Start Game again, and by then the client is already in a world:
                 // the mode it arrives in is its own packet rather than a field of a join.
                 announceMode = joined;
@@ -2027,8 +2029,20 @@ final class JavaPlaySession {
             // tree it is part of is still the tree the client holds.
             return;
         }
+        if (packet instanceof UpdatePlayerGameTypePacket gameType) {
+            // This is the one a 1.26 backend really sends; the older packet below is kept because
+            // it means the same thing and costs nothing to answer.
+            if (gameType.getEntityId() == bedrockUniqueEntityId) {
+                onBackendGameType(gameType.getGameType());
+            } else {
+                logOnce("backend game mode for another player",
+                        "ignored a backend game mode for another player: " + gameType.getGameType()
+                                + " for " + gameType.getEntityId());
+            }
+            return;
+        }
         if (packet instanceof SetPlayerGameTypePacket gameType) {
-            onBackendGameType(gameType);
+            onBackendGameType(BedrockAbilities.gameTypeOf(gameType.getGamemode()));
             return;
         }
         if (packet instanceof UpdateAbilitiesPacket abilitiesPacket) {
@@ -2166,17 +2180,15 @@ final class JavaPlaySession {
      * client keeps the defaults it has just derived, which is a better answer than a stale reading
      * of the mode before this one.
      */
-    private void onBackendGameType(SetPlayerGameTypePacket packet) {
+    private void onBackendGameType(GameType type) {
         boolean ready;
         boolean changed;
         synchronized (bedrockLock) {
-            changed = abilities.applyGameType(packet.getGamemode());
+            changed = abilities.applyGameType(type);
             ready = joined;
         }
         if (changed) {
-            logOnce("backend game mode " + packet.getGamemode(),
-                    "was put in game mode " + BedrockAbilities.gameTypeOf(packet.getGamemode())
-                            + " by the backend");
+            logOnce("backend game mode " + type, "was put in game mode " + type + " by the backend");
         }
         if (ready) {
             writeGameMode();
@@ -2196,15 +2208,19 @@ final class JavaPlaySession {
                     "ignored backend abilities for another player: " + BedrockAbilities.describe(packet));
             return;
         }
-        // Said once, and said in full. What a real backend puts in which layer, and whether its two
-        // speeds are the numbers the other edition uses, is the part of this a capture settles.
-        logOnce("backend abilities", "was sent abilities: " + BedrockAbilities.describe(packet));
         boolean ready;
         boolean changed;
+        int flags;
         synchronized (bedrockLock) {
             changed = abilities.applyAbilities(packet);
             ready = joined;
+            flags = abilities.state().flags();
         }
+        // Said in full, once for each distinct set of abilities this session reaches - at most
+        // sixteen lines, and never the same line twice. Once per session was not enough: the first
+        // is always the join, and the interesting one is whatever a /gamemode produces after it.
+        logOnce("backend abilities " + flags,
+                "was sent abilities: " + BedrockAbilities.describe(packet));
         if (ready && changed) {
             writePlayerAbilities();
         }

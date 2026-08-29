@@ -15,6 +15,7 @@ import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
 import org.cloudburstmc.protocol.bedrock.packet.RequestAbilityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdatePlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
@@ -6156,9 +6157,9 @@ public final class PluginTestMain {
                 "the survival viewer is a spectator");
         equal(3, BedrockAbilities.javaGameMode(GameType.CREATIVE_VIEWER),
                 "the creative viewer is a spectator");
-        // The Java game's own DEFAULT_MODE is survival, which is the same answer given here.
+        // The Java game's own DEFAULT_MODE is survival, which is the answer of last resort here.
         equal(0, BedrockAbilities.javaGameMode(GameType.DEFAULT),
-                "the world's own mode, which this side is never told, is survival");
+                "a DEFAULT nothing resolved is survival");
         equal(0, BedrockAbilities.javaGameMode(null), "and so is nothing at all");
 
         // Every mode this maps to is one the Java packets will accept, which is the property that
@@ -6175,12 +6176,28 @@ public final class PluginTestMain {
 
         BedrockAbilities abilities = new BedrockAbilities();
         equal(0, abilities.javaGameMode(), "a session starts in survival");
-        check(abilities.applyStartGame(GameType.ADVENTURE), "Start Game changes the mode");
+        check(abilities.applyStartGame(GameType.ADVENTURE, GameType.ADVENTURE),
+                "Start Game changes the mode");
         equal(2, abilities.javaGameMode(), "the hub's adventure mode is carried, not dropped");
-        check(!abilities.applyStartGame(GameType.ADVENTURE), "the same mode again changes nothing");
-        check(abilities.applyGameType(GameType.SPECTATOR.ordinal()),
+        check(!abilities.applyStartGame(GameType.ADVENTURE, GameType.ADVENTURE),
+                "the same mode again changes nothing");
+        check(abilities.applyGameType(GameType.SPECTATOR),
                 "a game type packet changes the mode");
         equal(3, abilities.javaGameMode(), "and it is the Java number that comes out");
+        // The older packet names the mode by its ordinal instead; both reach the same place.
+        check(abilities.applyGameType(GameType.CREATIVE.ordinal()), "and so does the older one");
+        equal(1, abilities.javaGameMode(), "by ordinal rather than by name");
+
+        // A player whose own mode is DEFAULT is resolved against the world's, which Start Game
+        // states in the same breath. survival really does say exactly this pair.
+        BedrockAbilities defaulted = new BedrockAbilities();
+        defaulted.applyStartGame(GameType.DEFAULT, GameType.SURVIVAL);
+        equal(0, defaulted.javaGameMode(), "a DEFAULT player in a survival world is survival");
+        check(defaulted.applyStartGame(GameType.DEFAULT, GameType.CREATIVE),
+                "the same DEFAULT in a creative world is a different answer");
+        equal(1, defaulted.javaGameMode(), "and it is the world's mode that decides it");
+        defaulted.applyStartGame(GameType.DEFAULT, GameType.DEFAULT);
+        equal(0, defaulted.javaGameMode(), "only a world that resolves nothing falls back");
     }
 
     /**
@@ -6255,13 +6272,28 @@ public final class PluginTestMain {
 
         // What a backend granted belongs to that backend. Arriving at the next one, the player is
         // not still flying because the server they left let them.
-        abilities.applyStartGame(GameType.CREATIVE);
+        abilities.applyStartGame(GameType.CREATIVE, GameType.SURVIVAL);
         abilities.forgetAbilities();
         check(!abilities.abilitiesKnown(), "the next backend has said nothing yet");
         equal(0, abilities.state().flags(), "and nothing is claimed on its behalf");
         equal(0.05f, abilities.state().flyingSpeed(), "the speeds go back to what both editions start at");
         equal(1, abilities.javaGameMode(),
                 "but the mode is not forgotten, because Start Game states it in the same breath");
+    }
+
+    /**
+     * A game mode change as a 1.26 backend states one: by unique entity id, not by runtime id.
+     *
+     * <p>The id is written as a signed VarInt on the wire, which is the unique-id convention, and a
+     * real one is negative - {@code uniqueEntityId=-493921238969} in the capture this was built
+     * from.
+     */
+    private static UpdatePlayerGameTypePacket updateGameType(GameType type, long uniqueEntityId) {
+        UpdatePlayerGameTypePacket packet = new UpdatePlayerGameTypePacket();
+        packet.setGameType(type);
+        packet.setEntityId(uniqueEntityId);
+        packet.setTick(0L);
+        return packet;
     }
 
     private static UpdateAbilitiesPacket abilitiesPacket(long uniqueEntityId, AbilityLayer... layers) {
@@ -6322,10 +6354,14 @@ public final class PluginTestMain {
             acceptor.transport.get().sendToFrontend(abilitiesPacket(78L,
                     baseLayer(Set.of(Ability.INSTABUILD), Set.of(Ability.INSTABUILD), 0.05f, 0.1f)));
 
-            // The backend putting them in creative, which is what a /gamemode becomes.
-            SetPlayerGameTypePacket creative = new SetPlayerGameTypePacket();
-            creative.setGamemode(GameType.CREATIVE.ordinal());
-            acceptor.transport.get().sendToFrontend(creative);
+            // A game mode change for somebody else is not the player's own and changes nothing.
+            acceptor.transport.get().sendToFrontend(updateGameType(GameType.SPECTATOR, 78L));
+
+            // The backend putting them in creative, which is what a /gamemode becomes. This is the
+            // packet a 1.26 backend really sends - read off the test proxy's own log, where
+            // SetPlayerGameTypePacket never appeared once and UpdatePlayerGameTypePacket sat on the
+            // untranslated list.
+            acceptor.transport.get().sendToFrontend(updateGameType(GameType.CREATIVE, 77L));
 
             JavaPacketReader event = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x26, event.readVarInt(), "game_event reaches the client");
@@ -6358,6 +6394,18 @@ public final class PluginTestMain {
             RequestAbilityPacket stopped = awaitPacket(acceptor, RequestAbilityPacket.class,
                     "a request to stop flying");
             check(!stopped.isBoolValue(), "landing is the same request the other way round");
+
+            // The older packet means the same thing and is answered the same way.
+            SetPlayerGameTypePacket older = new SetPlayerGameTypePacket();
+            older.setGamemode(GameType.ADVENTURE.ordinal());
+            acceptor.transport.get().sendToFrontend(older);
+            JavaPacketReader back = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x26, back.readVarInt(), "the older game type packet reaches the client too");
+            equal(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, back.readUnsignedByte(),
+                    "as the same event");
+            equal((float) Java776Packets.GAME_MODE_ADVENTURE, back.readFloat(), "naming adventure");
+            back.requireFullyRead();
+            expectPacketId(client, 0x40, "and the abilities behind it");
 
             // Nothing was applied on this side by either request: what the client is told is what
             // the backend answers with, which here is the backend agreeing.
