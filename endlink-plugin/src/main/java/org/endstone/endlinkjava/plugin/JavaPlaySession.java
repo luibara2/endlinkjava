@@ -136,6 +136,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -3631,6 +3632,11 @@ final class JavaPlaySession {
             }
             ContainerClick click = queuedClicks.poll();
             if (click == null) {
+                // Spent. Cleared rather than left at its end, because what is left otherwise is a
+                // plan that is over and still looks like one in progress - which is what refused
+                // every recipe book click after the first one that worked.
+                currentMoves = List.of();
+                currentMove = 0;
                 return null;
             }
             planClickLocked(click);
@@ -4222,7 +4228,7 @@ final class JavaPlaySession {
                         bookEntry(index, listed.get(index), stationItemId);
                 if (entry == null) {
                     unnameable++;
-                } else if (!alreadyListed.add(shapeOf(entry))) {
+                } else if (!alreadyListed.add(madeOf(entry))) {
                     // The same thing, made the same way, listed twice. Bedrock's list carries
                     // several of those - two ways of making a crafting table among them - and Java
                     // draws each entry separately, so the book showed the same block twice over.
@@ -4249,21 +4255,25 @@ final class JavaPlaySession {
     }
 
     /**
-     * What makes two book entries the same entry: the same thing, made the same way.
+     * What makes two book entries the same entry: the same thing, out of the same items.
      *
-     * <p>Not the recipe's own identity. Bedrock's list carries several recipes that a Java player
-     * would see as one - two ways of making a crafting table, among others - and Java draws every
-     * entry it is given, so the book showed the same block twice with nothing to tell them apart.
+     * <p>Not the recipe's own identity, and deliberately not its shape either. Bedrock's list
+     * carries the crafting table twice over, written two ways, and Java draws every entry it is
+     * given - so the book showed the same block twice with nothing to tell them apart. Two recipes
+     * that make the same thing out of the same items are one entry to a player whichever way round
+     * the backend wrote them, and where the arrangement really does matter the result differs, which
+     * this key carries.
      */
-    private static String shapeOf(Java776ClientboundEncoder.RecipeBookEntry entry) {
-        StringBuilder key = new StringBuilder()
-                .append(entry.shaped()).append(':')
-                .append(entry.width()).append('x').append(entry.height()).append(':')
-                .append(Arrays.toString(entry.result().itemIds())).append(':');
+    private static String madeOf(Java776ClientboundEncoder.RecipeBookEntry entry) {
+        List<String> wanted = new ArrayList<>(entry.ingredients().size());
         for (Java776ClientboundEncoder.RecipeSlot ingredient : entry.ingredients()) {
-            key.append(Arrays.toString(ingredient.itemIds())).append(',');
+            if (ingredient.itemIds().length > 0) {
+                wanted.add(Arrays.toString(ingredient.itemIds()));
+            }
         }
-        return key.toString();
+        // Sorted, because the same ingredients in a different order are the same ingredients.
+        Collections.sort(wanted);
+        return Arrays.toString(entry.result().itemIds()) + wanted;
     }
 
     /** What {@link Java776Facts#itemId} answers with when Java has no item of that name. */
@@ -4364,7 +4374,7 @@ final class JavaPlaySession {
             } else if (!recipe.fitsIn(grid.width(), grid.height())) {
                 outcome = recipe.id() + " does not fit a " + grid.width() + "x" + grid.height()
                         + " grid";
-            } else if (outstandingRequestId != NO_ITEM_REQUEST || !currentMoves.isEmpty()) {
+            } else if (!itemRequestsIdleLocked()) {
                 outcome = "a move was already in flight";
             } else {
                 currentWindow = window;
@@ -4583,6 +4593,19 @@ final class JavaPlaySession {
         for (int index = positions.size() - 1; index >= 0; index--) {
             setAtLocked(undo.window(), positions.get(index).position(), positions.get(index).item());
         }
+    }
+
+    /**
+     * Whether nothing is in flight and nothing is still to be done.
+     *
+     * <p>All three have to be quiet. A plan that has run to its end is not the same as no plan: the
+     * moves it made stay in the list until the next one replaces them, so asking whether the list is
+     * empty answers whether one was ever made rather than whether one is running.
+     */
+    private boolean itemRequestsIdleLocked() {
+        return outstandingRequestId == NO_ITEM_REQUEST
+                && currentMove >= currentMoves.size()
+                && queuedClicks.isEmpty();
     }
 
     /** Throws away every move still to be made, which a refusal and a stall both call for. */

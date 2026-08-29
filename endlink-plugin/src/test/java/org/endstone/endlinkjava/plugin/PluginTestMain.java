@@ -4145,6 +4145,31 @@ public final class PluginTestMain {
                             + " in a 2x2 grid");
             equal(501, below.getSource().getStackNetworkId(),
                     "naming the id the backend gave the stack in its answer to the first move");
+
+            acceptor.transport.get().sendToFrontend(accepted(
+                    second.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                            List.of(new ItemStackResponseSlot(0, 0, 6, 502, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                    new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
+                            List.of(new ItemStackResponseSlot(30, 30, 1, 602, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
+
+            // And again. A plan that has run to its end is not a plan in progress, and this is the
+            // whole of what made the book work exactly once per session: the first entry laid
+            // itself out and every entry after it was answered by silence.
+            client.send(packet.toByteArray(), FRAME_BYTES);
+            ItemStackRequestPacket again = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "a second book click is laid out rather than refused as one already in flight");
+            PlaceAction cleared = (PlaceAction) again.getRequests().get(0).getActions()[0];
+            equal(ContainerSlotType.CRAFTING_INPUT,
+                    cleared.getSource().getContainerName().getContainer(),
+                    "beginning by taking back what the first lay-out put in the grid, because a"
+                            + " square that holds something is a square nothing can go into");
+            equal(BedrockInventory.BEDROCK_CRAFTING_START, cleared.getSource().getSlot(),
+                    "the top left square first, which is the order they were filled in");
+            equal(601, cleared.getSource().getStackNetworkId(),
+                    "naming what the backend last called that stack");
         }
     }
 
