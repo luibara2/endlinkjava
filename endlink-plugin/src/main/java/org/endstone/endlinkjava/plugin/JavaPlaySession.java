@@ -314,6 +314,13 @@ final class JavaPlaySession {
     /** How often the reposition log may repeat, so a persistent disagreement is visible but bounded. */
     private static final long REPOSITION_LOG_INTERVAL_MILLIS = 5_000L;
     /**
+     * How often the movement summary is written, in milliseconds.
+     *
+     * <p>Long enough that the input rate it prints is a rate rather than a sample - a hundred ticks
+     * go into each line - and short enough that one lap of a hub is several of them.
+     */
+    private static final long MOVEMENT_REPORT_INTERVAL_MILLIS = 5_000L;
+    /**
      * How many teleports are traced by id, sent and confirmed.
      *
      * <p>A teleport the client never confirms is invisible without this, and it is worth naming: it
@@ -705,6 +712,33 @@ final class JavaPlaySession {
     private long lastRepositionLoggedAt;
     private int teleportTraces;
 
+    /**
+     * What the last few seconds of the player's own movement looked like, from both directions.
+     *
+     * <p>The rate of these packets is the clock a backend runs the player's physics on and the
+     * corrections are what that clock being wrong looks like, so the two belong in one line: an
+     * input rate that is not twenty a second, or a stream of corrections while the player is doing
+     * nothing unusual, is the difference between "it feels laggy" and a number. Every one of them is
+     * written under {@link #positionLock} by whichever side is reporting, and the line is built
+     * under it and said outside it.
+     *
+     * <p>It exists because the last three faults here - forty ticks a second, a correction measured
+     * against the wrong tick, and a placement waiting a second on the host's executor - were all
+     * invisible until something counted them, and all three were found by comparing this side
+     * against a real Bedrock client rather than by reading either.
+     */
+    private long movementWindowStartedNanos;
+    private long lastInputTickNanos;
+    private int inputTicksSent;
+    private long tickGapTotalNanos;
+    private long tickGapWorstNanos;
+    private int correctionsSeen;
+    private int correctionsObeyed;
+    private int correctionsInsideTolerance;
+    private int correctionsTooSoon;
+    private double correctionWorstApart;
+    private int launchesForwarded;
+
     private long keepAliveId;
     private long keepAliveSentAt;
     private boolean keepAliveOutstanding;
@@ -783,6 +817,13 @@ final class JavaPlaySession {
 
         int javaGameMode;
         synchronized (bedrockLock) {
+            // Taken from the handshake rather than waited for. Start Game releases the latch above
+            // before the packet's own translation has put its two game types into the abilities, and
+            // those are two different threads - so a join that won that race read the default and
+            // drew a creative or adventure backend as survival, intermittently and for no visible
+            // reason. Applying it here is idempotent: whichever side gets to it first, the other
+            // finds nothing to change and announces nothing.
+            abilities.applyStartGame(handshake.playerGameType(), handshake.levelGameType());
             javaGameMode = abilities.javaGameMode();
         }
         channel.write(encoder.joinGame(new JoinGame(
@@ -1494,6 +1535,11 @@ final class JavaPlaySession {
             // What the player is actually holding, which is the very thing a Bedrock backend
             // simulates from. Inferring it from how far they had moved could see neither sprint nor
             // the difference between walking and being launched.
+            //
+            // Every bit of it is a key rather than a state - read off KeyboardInput.tick in the
+            // pinned 26.2 client, which builds this packet out of seven isDown() calls and nothing
+            // else. That is exactly right for six of them and wrong for sprint; see
+            // onJavaPlayerCommand.
             synchronized (positionLock) {
                 heldKeys = BedrockMovementInput.Keys.of(input.flags());
             }
@@ -1539,11 +1585,12 @@ final class JavaPlaySession {
             onJavaPickBlock(pick);
         } else if (packet instanceof Java776Packets.PickItemFromEntity pick) {
             onJavaPickEntity(pick);
+        } else if (packet instanceof EntityAction action) {
+            onJavaPlayerCommand(action);
         } else if (packet instanceof PlayerLoaded
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
                 || packet instanceof ChatSessionUpdate
-                || packet instanceof EntityAction
                 || packet instanceof ClientSettings) {
             // Accepted, bounded, and not yet translated. They are parsed so hostile values still fail.
             return;
@@ -1672,20 +1719,147 @@ final class JavaPlaySession {
             return;
         }
         boolean letGo;
+        String report;
         synchronized (positionLock) {
             if (!movementAccepted()) {
                 return;
             }
             // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
             handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
-                    horizontalCollision, heldKeys);
+                    horizontalCollision, reportedKeys());
             boolean holding = heldKeys != null && heldKeys.anyDirection();
             letGo = javaFlying && wasHoldingDirection && !holding;
             wasHoldingDirection = holding;
+            report = noteInputTick();
+        }
+        if (report != null) {
+            safeLog(report);
         }
         if (letGo) {
             stopTheFlightGlide();
         }
+    }
+
+    /**
+     * The Java client stating whether it is sprinting, which is not the same thing as its sprint key.
+     *
+     * <p>{@code player_input}'s seventh bit is {@code options.keySprint.isDown()} and nothing else -
+     * that is what {@code KeyboardInput.tick} in the pinned 26.2 client builds the packet out of.
+     * The player's <em>sprint</em> is a different thing, and the client says it separately:
+     * {@code LocalPlayer.sendIsSprintingIfNeeded} sends {@code player_command START_SPRINTING} or
+     * {@code STOP_SPRINTING} whenever {@code isSprinting()} changes. That packet was on the accepted-
+     * but-untranslated list, so what reached the backend was the key.
+     *
+     * <p>The two disagree in <b>both</b> directions, and each way is a backend simulating a
+     * different speed from the one the client is really moving at, for as long as it lasts:
+     *
+     * <ul>
+     *   <li>Sprinting by double-tapping forward holds no sprint key at all. The client runs at
+     *       5.6 m/s and the backend was told to walk the player at 4.3 - about a block and a third
+     *       of drift a second, all of it forward, which the backend then corrects.</li>
+     *   <li>Holding the key while sprinting is not possible - too hungry, sneaking, in a gap too
+     *       narrow, using an item - is the same error the other way: the backend runs the player
+     *       faster than the client does and pulls them back.</li>
+     * </ul>
+     *
+     * <p>Null until the client has said, which is a client that has not sprinted yet and is
+     * therefore not sprinting; a client that never sends it at all keeps the key, because a
+     * non-vanilla client that only fills in {@code player_input} is better served by the key than by
+     * nothing.
+     */
+    private Boolean javaSprinting;
+
+    /**
+     * The Java client saying something about itself that its keys do not carry.
+     *
+     * <p>Only sprint is acted on. The rest of this packet is a horse's jump, an elytra launch and
+     * leaving a bed, none of which crosses yet - and each is named once rather than dropped in
+     * silence, so a session says which of them a real player actually sends.
+     */
+    private void onJavaPlayerCommand(EntityAction action) {
+        switch (action.action()) {
+            case START_SPRINTING, STOP_SPRINTING -> {
+                boolean sprinting = action.action() == Java776Packets.EntityActionType.START_SPRINTING;
+                synchronized (positionLock) {
+                    javaSprinting = sprinting;
+                }
+                logOnce("player sprint", "is reading the Java client's own sprint, not its key");
+            }
+            default -> logUnhandled("player command " + action.action());
+        }
+    }
+
+    /**
+     * What the client is holding, with sprint taken from what it says rather than from its key.
+     *
+     * <p>Called under {@link #positionLock}. See {@link #javaSprinting}.
+     */
+    private BedrockMovementInput.Keys reportedKeys() {
+        BedrockMovementInput.Keys keys = heldKeys;
+        if (keys == null || javaSprinting == null || keys.sprint() == javaSprinting) {
+            return keys;
+        }
+        return new BedrockMovementInput.Keys(
+                keys.forward(),
+                keys.backward(),
+                keys.left(),
+                keys.right(),
+                keys.jump(),
+                keys.sneak(),
+                javaSprinting);
+    }
+
+    /**
+     * Counts one input tick and, every so often, says what the last few seconds looked like.
+     *
+     * <p>Called under {@link #positionLock}; returns the line to say, or null. The line is not said
+     * here because saying it holds the lock across a log write, and the backend's own corrections
+     * take the same lock.
+     */
+    private String noteInputTick() {
+        long now = System.nanoTime();
+        if (lastInputTickNanos != 0) {
+            long gap = now - lastInputTickNanos;
+            tickGapTotalNanos += gap;
+            tickGapWorstNanos = Math.max(tickGapWorstNanos, gap);
+        }
+        lastInputTickNanos = now;
+        inputTicksSent++;
+        if (movementWindowStartedNanos == 0) {
+            movementWindowStartedNanos = now;
+            return null;
+        }
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(now - movementWindowStartedNanos);
+        if (elapsedMillis < MOVEMENT_REPORT_INTERVAL_MILLIS) {
+            return null;
+        }
+        String line = String.format(
+                "EndlinkJava movement over %.1fs: %d input ticks (%.1f/s, a real Bedrock client sends"
+                        + " 20.0), tick gap mean %.1fms worst %.1fms; corrections %d seen, %d obeyed,"
+                        + " %d inside %.1f blocks, %d too soon, worst %.2f blocks; %d launches",
+                elapsedMillis / 1000.0,
+                inputTicksSent,
+                inputTicksSent * 1000.0 / elapsedMillis,
+                inputTicksSent > 1 ? tickGapTotalNanos / 1e6 / (inputTicksSent - 1) : 0.0,
+                tickGapWorstNanos / 1e6,
+                correctionsSeen,
+                correctionsObeyed,
+                correctionsInsideTolerance,
+                MOVEMENT_CORRECTION_TOLERANCE,
+                correctionsTooSoon,
+                correctionWorstApart,
+                launchesForwarded);
+        movementWindowStartedNanos = now;
+        inputTicksSent = 0;
+        tickGapTotalNanos = 0;
+        tickGapWorstNanos = 0;
+        correctionsSeen = 0;
+        correctionsObeyed = 0;
+        correctionsInsideTolerance = 0;
+        correctionsTooSoon = 0;
+        correctionWorstApart = 0;
+        launchesForwarded = 0;
+        return line;
     }
 
     /**
@@ -3230,6 +3404,7 @@ final class JavaPlaySession {
             if (!teleportAcknowledged) {
                 return;
             }
+            launchesForwarded++;
             int teleportId = nextTeleportId();
             try {
                 // Every position bit relative and the deltas absolute: the player does not move, and
@@ -3307,13 +3482,18 @@ final class JavaPlaySession {
                 return;
             }
             if (!unconditional) {
+                correctionsSeen++;
+                correctionWorstApart = Math.max(correctionWorstApart, apart);
                 if (apart <= MOVEMENT_CORRECTION_TOLERANCE) {
+                    correctionsInsideTolerance++;
                     return;
                 }
                 long since = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastCorrectionAt);
                 if (lastCorrectionAt != 0 && since < MIN_CORRECTION_INTERVAL_MILLIS) {
+                    correctionsTooSoon++;
                     return;
                 }
+                correctionsObeyed++;
             }
             lastCorrectionAt = System.nanoTime();
             detail = String.format(
@@ -3343,9 +3523,17 @@ final class JavaPlaySession {
             traceTeleport("sent " + teleportId + " (" + why + ")");
             // The next input tick is measured from here, not from where the client used to be, and
             // it tells the backend the teleport landed rather than that the player leapt.
+            //
+            // And that is the *next* tick, not an extra one sent now. The count of these packets is
+            // the clock the backend runs the player's physics on, so an input tick sent outside the
+            // client's own tick runs that clock fast - and it does so precisely when corrections are
+            // firing, which is exactly when the two simulations most need to agree about how much
+            // time has passed. A launch plate that produced four corrections in a second was a
+            // second in which the backend was handed twenty-four ticks. A real Bedrock client
+            // answers a correction on its next ordinary tick and sends nothing in between, which is
+            // what the latched HANDLE_TELEPORT now does: it rides the next tick_end, at most fifty
+            // milliseconds away.
             handshake.resettle(x, y + BEDROCK_EYE_HEIGHT, z);
-            handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
-                    horizontalCollision, heldKeys);
         }
         // The backend sends the new place's columns within a tick or two of a teleport like this
         // one, so the centre has to be there before they are. A 2,900-block teleport into TNT Run's

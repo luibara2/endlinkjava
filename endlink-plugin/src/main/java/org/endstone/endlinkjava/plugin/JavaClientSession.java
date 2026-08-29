@@ -116,6 +116,13 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
     private volatile JavaPacketStream packets;
     private volatile JavaPlaySession playSession;
+    /**
+     * The thread backend packets are translated on, or null until the play state exists.
+     *
+     * <p>Published under {@code lifecycleLock} before {@link #playSession} is, so anything that has
+     * seen a play state has seen the pump that serves it.
+     */
+    private volatile TranslationPump translation;
     private FrontendConnection frontendConnection;
     private ScheduledFuture<?> deadlineTask;
     private long deadlineGeneration;
@@ -384,17 +391,20 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 config.namePrefix(),
                 logger
         );
-        java.util.List<BedrockPacket> queued;
         synchronized (lifecycleLock) {
             if (closed.get()) {
                 throw new IOException("Java connection closed before its play state started");
             }
-            playSession = play;
-            queued = java.util.List.copyOf(pendingBackendPackets);
+            // Everything the backend said before there was anywhere to say it becomes the head of
+            // the translation queue, and only then is the play state published - so nothing the
+            // transport delivers afterwards can jump ahead of Start Game.
+            TranslationPump pump = new TranslationPump(play);
+            for (BedrockPacket packet : pendingBackendPackets) {
+                pump.submit(packet);
+            }
             pendingBackendPackets.clear();
-        }
-        for (BedrockPacket packet : queued) {
-            deliverToPlay(play, packet);
+            translation = pump;
+            playSession = play;
         }
         // Waiting for the backend is no longer a configuration stage, and it carries its own bounded
         // deadline. Leaving the configuration deadline armed would let a short configured timeout
@@ -404,8 +414,23 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         play.run();
     }
 
-    /** Hands one owned backend packet to the play state and always releases it afterwards. */
+    /**
+     * Hands one owned backend packet to the translation thread, or translates it here if there is
+     * not one yet.
+     *
+     * <p>The hand-off is the point. See {@link TranslationPump}.
+     */
     private void deliverToPlay(JavaPlaySession play, BedrockPacket packet) {
+        TranslationPump pump = translation;
+        if (pump != null) {
+            pump.submit(packet);
+            return;
+        }
+        translateNow(play, packet);
+    }
+
+    /** Translates one owned backend packet on the calling thread and always releases it afterwards. */
+    private void translateNow(JavaPlaySession play, BedrockPacket packet) {
         try {
             if (!closed.get()) {
                 play.onBedrockPacket(packet);
@@ -414,6 +439,101 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             safeLog("Dropped one backend packet the Java relay could not handle: " + concise(exception));
         } finally {
             ReferenceCountUtil.release(packet);
+        }
+    }
+
+    /**
+     * How many backend packets may be waiting to be translated before the session is given up on.
+     *
+     * <p>Smaller than the socket queue below it, and deliberately: these are packets rather than
+     * finished bytes, and a column still holds the buffer the backend sent it in. The bursts this
+     * has to absorb are a world arriving column by column and a backend switch sending a hundred of
+     * them; a session further behind than this is not going to catch up, and saying so by name is
+     * worth more than growing until something else fails.
+     */
+    private static final int MAX_QUEUED_TRANSLATION = 2_048;
+
+    /**
+     * Translates backend packets on a thread of its own, in the order they arrived.
+     *
+     * <p><b>Nothing that translates a packet may run on the host's executor.</b> Endlink hands this
+     * plugin every backend packet on one {@code EventExecutor}, and it dispatches the player's own
+     * input to the backend on that same executor - so translation and the player's movement are one
+     * queue, and the translation is always first. A column costs about thirty milliseconds to
+     * assemble; a player sprinting into new terrain is asking for a steady stream of them; and every
+     * input tick they send in the meantime waits behind the lot. Measured while chasing the placing
+     * bug on the executor: one placement took <b>1.26 s</b> to get from the Java socket to the
+     * backend, and eighteen input ticks then drained in 0.58 s behind it. A backend that simulates
+     * the player from those ticks is being told, in a burst, about a second of movement that
+     * happened smoothly - which is a disagreement it then corrects, and a correction is a hard
+     * teleport on this side.
+     *
+     * <p>So translation is a hand-off, the same shape {@link SessionChannel} already uses for the
+     * socket: one queue, one thread. The executor's only work becomes putting a packet on this
+     * queue, which leaves it free for the input tick arriving behind it. Order is what a protocol
+     * needs and a single queue keeps it - and it keeps it better than before, because the packets
+     * that arrived before the play state existed used to be replayed on the Java reader thread while
+     * the executor was already delivering new ones.
+     */
+    private final class TranslationPump {
+        private final JavaPlaySession play;
+        private final java.util.concurrent.BlockingQueue<BedrockPacket> inbound =
+                new java.util.concurrent.ArrayBlockingQueue<>(MAX_QUEUED_TRANSLATION);
+        private final Thread worker;
+
+        private TranslationPump(JavaPlaySession play) {
+            this.play = play;
+            this.worker = new Thread(this::drain, "endlinkjava-java-translator");
+            this.worker.setDaemon(true);
+            this.worker.start();
+        }
+
+        /** Takes ownership of one backend packet. Never blocks, so the host's executor never does. */
+        private void submit(BedrockPacket packet) {
+            if (closed.get()) {
+                ReferenceCountUtil.release(packet);
+                return;
+            }
+            if (!inbound.offer(packet)) {
+                ReferenceCountUtil.release(packet);
+                safeLog("Java client fell " + MAX_QUEUED_TRANSLATION
+                        + " backend packets behind translation; closing it");
+                close("Java translation queue overflow");
+                return;
+            }
+            if (closed.get()) {
+                // The session ended between the check above and the offer, which may have been after
+                // both drains had already run. Whoever polls it now owns it, and both drains poll.
+                discard();
+            }
+        }
+
+        /** Translates what is queued, in the order it was queued, until the session ends. */
+        private void drain() {
+            try {
+                while (!closed.get()) {
+                    BedrockPacket packet =
+                            inbound.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (packet != null) {
+                        translateNow(play, packet);
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                BedrockPacket packet;
+                while ((packet = inbound.poll()) != null) {
+                    ReferenceCountUtil.release(packet);
+                }
+            }
+        }
+
+        /** Releases anything still waiting when the session ends before the thread notices. */
+        private void discard() {
+            BedrockPacket packet;
+            while ((packet = inbound.poll()) != null) {
+                ReferenceCountUtil.release(packet);
+            }
         }
     }
 
@@ -598,6 +718,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         FrontendConnection connection;
         ScheduledFuture<?> deadline;
         java.util.List<BedrockPacket> abandoned;
+        TranslationPump pump;
         synchronized (lifecycleLock) {
             connection = frontendConnection;
             frontendConnection = null;
@@ -606,9 +727,16 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             deadlineGeneration++;
             abandoned = java.util.List.copyOf(pendingBackendPackets);
             pendingBackendPackets.clear();
+            pump = translation;
         }
         for (BedrockPacket packet : abandoned) {
             ReferenceCountUtil.release(packet);
+        }
+        if (pump != null) {
+            // The pump's own thread releases what it holds when it notices the session closed, but
+            // it may be a fifth of a second away from noticing and the buffers are the backend's.
+            // Draining here is safe either way: both sides only ever poll.
+            pump.discard();
         }
         if (deadline != null) {
             deadline.cancel(false);

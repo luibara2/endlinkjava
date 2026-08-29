@@ -254,6 +254,8 @@ public final class PluginTestMain {
                 this::bedrockMovementInputFromKeys);
         test("the backend's corrections and launches reach the Java client",
                 this::backendMovementCorrections);
+        test("the sprint a Java client states beats the sprint key it is holding",
+                this::statedSprintBeatsTheSprintKey);
         test("a Bedrock inventory becomes a Java one, hotbar and all", this::bedrockInventoryLayout);
         test("the inventory, the held slot and the time relay to the Java client",
                 this::inventoryAndClockRelay);
@@ -2546,8 +2548,22 @@ public final class PluginTestMain {
                         .contains(PlayerAuthInputData.HORIZONTAL_COLLISION),
                 "a horizontal collision reaches the backend");
 
-        // Nothing a Java client sends arrives exactly once a tick, so the movement between two calls
-        // is divided by the time that actually passed rather than assumed to be one tick's worth.
+        // A tick_end that arrived late is still one tick of movement. Dividing by the milliseconds
+        // that were measured instead makes the velocity reported to a backend a function of network
+        // jitter, and only ever downwards - a client that is early is clamped back to one tick and a
+        // client that is 10ms late has its velocity divided by 1.2 - so a backend simulating from it
+        // walks a slower player than the one walking about, falls behind, and corrects.
+        BedrockMovementInput jittered = new BedrockMovementInput();
+        jittered.next(0, 64, 0, 0F, true, false, null, 1_000L);
+        BedrockMovementInput.Tick late = jittered.next(0, 64, 0.28, 0F, true, false, null, 1_069L);
+        check(Math.abs(late.delta().getZ() - 0.28F) < 1e-4F,
+                "a tick that arrived 19ms late is still one tick of movement, not 1.4 of one");
+        BedrockMovementInput.Tick early = jittered.next(0, 64, 0.56, 0F, true, false, null, 1_100L);
+        check(Math.abs(early.delta().getZ() - 0.28F) < 1e-4F, "and so is one that arrived early");
+
+        // A gap that is genuinely several ticks long - a pause, or a client that was not being
+        // reported at all - is still credited as several, which is the only thing the division was
+        // ever needed for.
         BedrockMovementInput paced = new BedrockMovementInput();
         paced.next(0, 64, 0, 0F, true, false, null, 1_000L);
         BedrockMovementInput.Tick fourTicks = paced.next(0, 64, 0.52, 0F, true, false, null, 1_200L);
@@ -2699,6 +2715,14 @@ public final class PluginTestMain {
             equal(0, pulled.relativeFlags(), "a correction is absolute");
             check(Math.abs(pulled.z() + 40) < 1e-3, "and puts the client where the backend has them");
             check(Math.abs(pulled.y() - 64) < 1e-3, "with Bedrock's eye anchor taken back off");
+            // And that is the whole of it: a correction sends no input tick of its own. The number
+            // of those packets is the clock the backend runs the player's physics on, so one sent
+            // outside the client's own tick runs it fast, and it would do so exactly while
+            // corrections are firing. The client's next tick is what takes the correction up.
+            check(drain(acceptor, 100).stream().noneMatch(sent -> sent instanceof PlayerAuthInputPacket),
+                    "a correction sends no input tick of its own");
+            client.send(positionRotation(8.5, 64, -40, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
             PlayerAuthInputPacket landed = awaitPacket(
                     acceptor, PlayerAuthInputPacket.class, "the tick that takes the correction up");
             check(landed.getInputData().contains(PlayerAuthInputData.HANDLE_TELEPORT),
@@ -6650,6 +6674,70 @@ public final class PluginTestMain {
     /** Player Input {@code 0x2b} with the forward key held. */
     private static byte[] walkingForward() {
         return new byte[] {0x2b, 0x01};
+    }
+
+    /** {@code player_command}, which is how a Java client states its own sprint. */
+    private static byte[] playerCommand(int action) throws Exception {
+        JavaPacketWriter packet = new JavaPacketWriter(16);
+        packet.writeVarInt(0x2a).writeVarInt(1).writeVarInt(action).writeVarInt(0);
+        return packet.toByteArray();
+    }
+
+    /**
+     * A Java client's sprint is not its sprint key, and the backend simulates the player from
+     * whichever of the two it is told.
+     *
+     * <p>{@code player_input} carries {@code options.keySprint.isDown()} and nothing else -
+     * {@code KeyboardInput.tick} in the pinned 26.2 client is seven {@code isDown()} calls. Sprinting
+     * by double-tapping forward holds that key not at all, and holding it while sprinting is
+     * impossible sets it for a player who is walking. Either way the backend runs the player at a
+     * speed the client is not moving at, and it corrects the difference: over a block a second, all
+     * of it in the direction of travel. {@code LocalPlayer.sendIsSprintingIfNeeded} states the real
+     * thing in {@code player_command}, and that is what is now read.
+     */
+    private void statedSprintBeatsTheSprintKey() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // Forward with no sprint key held at all, which is what double-tapping forward looks
+            // like on the wire, and the client saying it is sprinting.
+            client.send(walkingForward(), FRAME_BYTES);
+            client.send(playerCommand(1), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 9.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket running = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "the sprinting tick");
+            check(running.getInputData().contains(PlayerAuthInputData.SPRINTING),
+                    "a player sprinting with no sprint key held is sprinting to the backend");
+            check(running.getInputData().contains(PlayerAuthInputData.START_SPRINTING),
+                    "and the moment it started is named");
+
+            // The sprint key held by a player who has stopped sprinting - too hungry, sneaking, in a
+            // gap too narrow - is the same error the other way round.
+            client.send(playerCommand(2), FRAME_BYTES);
+            client.send(new byte[] {0x2b, 0x41}, FRAME_BYTES);       // forward and the sprint key
+            client.send(positionRotation(8.5, 64, 10.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket walking = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "the tick after they stopped");
+            check(!walking.getInputData().contains(PlayerAuthInputData.SPRINTING),
+                    "a held sprint key is not a sprint the client says it is not doing");
+            check(walking.getInputData().contains(PlayerAuthInputData.STOP_SPRINTING),
+                    "and the moment it stopped is named");
+            check(walking.getInputData().contains(PlayerAuthInputData.UP),
+                    "while the walking itself is untouched");
+        }
     }
 
     private void bossBarsAreTranslated() throws Exception {

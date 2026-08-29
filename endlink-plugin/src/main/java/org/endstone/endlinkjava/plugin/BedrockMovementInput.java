@@ -360,9 +360,23 @@ final class BedrockMovementInput {
         return Math.abs(axis) < AXIS_DEAD_ZONE ? 0 : axis;
     }
 
-    /** How many ticks a gap between two calls is worth, at least one and at most a short pause. */
+    /**
+     * How many whole ticks a gap between two calls is worth, at least one and at most a short pause.
+     *
+     * <p><b>Whole ticks, not the milliseconds that were measured.</b> This is called once per
+     * {@code tick_end} and {@code tick_end} is once per client tick, so the movement between two
+     * calls is one tick's worth of movement whatever the wire did to the packet on the way here.
+     * Dividing by the measured time instead makes the reported velocity a function of network
+     * jitter, and asymmetrically so: a packet that arrives early is clamped back up to one tick,
+     * while one that arrives ten milliseconds late has its velocity divided by 1.2. Over a link with
+     * any jitter at all that is a systematic <em>under</em>-report of how fast the player is going -
+     * a backend simulating a slower player than the one walking about, falling behind them, and
+     * correcting - and the faster the player moves the further each such tick puts the two apart.
+     * Rounding removes the jitter entirely and still credits a genuinely skipped tick, which is the
+     * only thing the division was ever needed for.
+     */
     private static double elapsedTicks(long millis) {
-        double ticks = millis / TICK_MILLIS;
+        long ticks = Math.round(millis / TICK_MILLIS);
         return Math.min(MAX_TICKS_PER_CALL, Math.max(1, ticks));
     }
 }
