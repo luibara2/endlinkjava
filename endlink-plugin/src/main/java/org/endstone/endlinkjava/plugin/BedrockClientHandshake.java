@@ -8,6 +8,7 @@ import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.ClientPlayMode;
+import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.InputInteractionModel;
 import org.cloudburstmc.protocol.bedrock.data.InputMode;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
@@ -107,6 +108,7 @@ final class BedrockClientHandshake {
     private volatile Vector3f spawnPosition = Vector3f.ZERO;
     private volatile Vector2f spawnRotation = Vector2f.ZERO;
     private volatile int dimension;
+    private volatile GameType playerGameType = GameType.SURVIVAL;
     private final BedrockMovementInput movement = new BedrockMovementInput();
     private long tick;
     /**
@@ -192,6 +194,17 @@ final class BedrockClientHandshake {
         return dimension;
     }
 
+    /**
+     * The mode Start Game says the player is in.
+     *
+     * <p>Read here because this is where Start Game is read, and the Java join is written from what
+     * this knows: a hub in adventure mode was being drawn as survival because the field was in the
+     * packet and in nothing that outlived it.
+     */
+    GameType playerGameType() {
+        return playerGameType;
+    }
+
     /** Whether the backend's chunk block ids are hashes rather than palette indices. */
     boolean blockNetworkIdsHashed() {
         return blockNetworkIdsHashed;
@@ -226,6 +239,9 @@ final class BedrockClientHandshake {
             runtimeEntityId = start.getRuntimeEntityId();
             blockNetworkIdsHashed = start.isBlockNetworkIdsHashed();
             dimension = start.getDimensionId();
+            if (start.getPlayerGameType() != null) {
+                playerGameType = start.getPlayerGameType();
+            }
             if (start.getPlayerPosition() != null) {
                 spawnPosition = start.getPlayerPosition();
             }
@@ -242,7 +258,9 @@ final class BedrockClientHandshake {
             sendLoadingScreen(ServerboundLoadingScreenPacketType.START_LOADING_SCREEN);
             loadingScreenOutstanding = true;
             log("Bedrock backend started: runtimeEntityId=" + runtimeEntityId
-                    + " dimension=" + dimension + " hashedBlockIds=" + blockNetworkIdsHashed
+                    + " dimension=" + dimension + " gameType=" + playerGameType
+                    + " levelGameType=" + start.getLevelGameType()
+                    + " hashedBlockIds=" + blockNetworkIdsHashed
                     + " movement=" + start.getAuthoritativeMovementMode()
                     + " movementRewindSize=" + start.getRewindHistorySize());
             return false;

@@ -154,6 +154,10 @@ public final class Java776ServerboundDecoder {
             case 0x1f -> decodePositionRotation(input);
             case 0x20 -> decodeRotation(input);
             case 0x21 -> decodeMovementStatus(input);
+            // Player Abilities: one byte, of which only the flying bit is ever meant. The client
+            // sends it when the player toggles their own flight and at no other time.
+            case 0x28 -> new Java776Packets.PlayerAbilities(
+                    (input.readUnsignedByte() & Java776Packets.ABILITY_FLYING) != 0);
             case 0x29 -> decodePlayerAction(input);
             case 0x2a -> decodeEntityAction(input);
             case 0x2b -> new PlayerInput(inputFlags(input.readUnsignedByte()));

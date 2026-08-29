@@ -67,13 +67,14 @@
       "Assert a dialog is written inline rather than named out of a registry this side cannot put anything in - the zero holder, the unnamed root compound, the multi-action type, the plain-message body, and every button naming the answer it stands for including the exit one an Escape produces - and read the answer back, refusing a payload larger than the packet's own codec allows.",
       "Pin Take Item Entity, which is a pickup entire: the stack, who took it, how many, and the bounds that refuse an impossible one.",
       "Assert titles, the action bar, the boss bar and the command tree against the official server's own output rather than against a reading of the protocol: build protocol 776 out of the hash-pinned 26.2 server jar, read the packet ids off the bound protocol's dispatch codec by reflection, run each packet's own STREAM_CODEC over a buffer, and require this side's encoder to produce the same bytes. That pins the title animation as three plain big-endian ints where a VarInt triple was the natural guess, the six boss-bar operations and their three property bits, the command node flags and the order of the fields inside a node - the redirect sitting between the children and the name - and every argument parser's id and properties blob, each read off the game encoding a node that uses it.",
-      "Write a plain text component as the bare NBT string the game itself writes rather than as a compound, which is what the same jar's component codec does for a literal with no style and nothing after it, and which is what lets a whole packet be compared byte for byte against one the game built."
+      "Write a plain text component as the bare NBT string the game itself writes rather than as a compound, which is what the same jar's component codec does for a literal with no style and nothing after it, and which is what lets a whole packet be compared byte for byte against one the game built.",
+      "Assert the game mode and what it lets the player do against the same jar's own output: the Change Game State reason numbering, read off the packet's declared types by reflection - CHANGE_GAME_MODE is 3, and in the same listing LEVEL_CHUNKS_LOAD_START is 13, which this side already knew and which is therefore the check that the listing is the right one - and that the reason is one unsigned byte rather than the VarInt this side was writing, which only a reason of 200 tells apart and which no declared reason reaches. Pin Player Abilities by encoding abilities with each of its four bits set alone, so which bit is which is read rather than assumed, and at two different speeds, so the flying speed is shown to be written before the walking one; and pin its serverbound half, which the game writes as flying ? 2 : 0 and reads nothing else back from."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "e742544227f26fc7e8ce7cf54444092a25681a464b06e23002522a50c613c517",
-    "size_bytes": 94169
+    "sha256": "9ed4dd64959e24115f9863134068d848ef4e871504d0ba94c5258a0068393e03",
+    "size_bytes": 100168
   },
   "review": {
     "status": "approved",

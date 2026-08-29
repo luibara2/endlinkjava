@@ -337,13 +337,51 @@ public final class Java776ClientboundEncoder {
         return packet(0x0a, output -> output.writeVarInt(difficulty).writeBoolean(locked));
     }
 
-    /** Change Game State {@code 0x26} ({@code PLAY-010}). */
+    /**
+     * Change Game State {@code 0x26} ({@code PLAY-010}): one reason, and a float that means whatever
+     * that reason says it means.
+     *
+     * <p><b>The reason is one unsigned byte, not a VarInt.</b> Every reason the game declares is
+     * below thirteen, so the two are the same bytes for all of them and this was a VarInt here
+     * without ever being wrong; asking the pinned jar to encode a reason of 200 writes {@code c8}
+     * where a VarInt would have written {@code c8 01}, so the bound this already had was a range it
+     * could not really encode.
+     */
     public byte[] gameEvent(int reason, float value) throws JavaProtocolException {
         if (reason < 0 || reason > 255) {
             throw new IllegalArgumentException("reason is outside 0..255");
         }
         requireFinite(value, "value");
-        return packet(0x26, output -> output.writeVarInt(reason).writeFloat(value));
+        return packet(0x26, output -> output.writeByte(reason).writeFloat(value));
+    }
+
+    /**
+     * Player Abilities {@code 0x40}: what the player may do, and how fast they do it.
+     *
+     * <p>One byte of flags and two plain big-endian floats, which is what the game's own encoder
+     * writes. The first float is the flying speed and the second is the walking speed the client
+     * also draws its field of view from, so a server that changes it changes both at once.
+     *
+     * <p>The two editions happen to agree on the numbers: an untouched player flies at {@code 0.05}
+     * and walks at {@code 0.1} on both, so neither speed is scaled on the way across.
+     *
+     * <p>{@code mayBuild} has no bit here. The game holds one and its packet does not write it, so a
+     * player who may not build is told so by their game mode and by nothing else.
+     */
+    public byte[] playerAbilities(int flags, float flyingSpeed, float walkingSpeed)
+            throws JavaProtocolException {
+        if ((flags & ~Java776Packets.ABILITY_BITS) != 0) {
+            throw new IllegalArgumentException("flags contains a bit Player Abilities has no field for");
+        }
+        requireFinite(flyingSpeed, "flyingSpeed");
+        requireFinite(walkingSpeed, "walkingSpeed");
+        if (flyingSpeed < 0 || walkingSpeed < 0) {
+            throw new IllegalArgumentException("a speed cannot be negative");
+        }
+        return packet(0x40, output -> output
+                .writeByte(flags)
+                .writeFloat(flyingSpeed)
+                .writeFloat(walkingSpeed));
     }
 
     /** View Position {@code 0x5E} ({@code PLAY-017}). */

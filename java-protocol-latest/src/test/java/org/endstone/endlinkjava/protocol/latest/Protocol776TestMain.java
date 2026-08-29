@@ -81,6 +81,7 @@ public final class Protocol776TestMain {
         test("a command tree is the game's own bytes", this::commandTreeVector);
         test("a completion answer is the game's own bytes", this::commandSuggestionVectors);
         test("a malformed command tree is refused", this::malformedCommandTree);
+        test("game mode and flight are the game's own bytes", this::abilityVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1719,6 +1720,96 @@ public final class Protocol776TestMain {
         expectIllegalArgument(
                 () -> Java776ClientboundEncoder.CommandNode.literal("", true, List.of()),
                 "a literal with no word");
+    }
+
+    /**
+     * The game mode and what it lets the player do, against the bytes the game itself writes.
+     *
+     * <p>Produced the same way the titles above were: protocol 776 built out of the pinned 26.2
+     * server jar, each packet constructed and run through its own {@code STREAM_CODEC}, and the ids
+     * read off the bound protocol's dispatch codec by reflection rather than counted.
+     *
+     * <p>Three things it settled that a reading would not have:
+     *
+     * <ul>
+     *   <li>The Change Game State reason is one unsigned byte and not a VarInt. Every reason the
+     *       game declares is below thirteen so the two agree for all of them, and asking the jar for
+     *       a reason of 200 is what tells them apart.
+     *   <li>The reason numbering itself: {@code CHANGE_GAME_MODE} is 3, and in the same listing
+     *       {@code LEVEL_CHUNKS_LOAD_START} is 13 - which is the number this side already had, and
+     *       so is the check that the listing being read is the right one.
+     *   <li>The serverbound half carries one bit. The game writes {@code flying ? 2 : 0} and reads
+     *       nothing else back, so a flying player who is also invulnerable and may build still sends
+     *       {@code 0x02}.
+     * </ul>
+     */
+    private void abilityVectors() throws Exception {
+        // new ClientboundGameEventPacket(CHANGE_GAME_MODE, 1.0f), which is creative.
+        bytes(hex("26" + "03" + "3f800000"),
+                encoder.gameEvent(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, 1.0f),
+                "game_event change_game_mode");
+        // new ClientboundGameEventPacket(LEVEL_CHUNKS_LOAD_START, 0f), the number already known.
+        bytes(hex("26" + "0d" + "00000000"),
+                encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0f),
+                "game_event level_chunks_load_start");
+        // new ClientboundGameEventPacket(new Type(200), 0f) = c800000000: one byte, not a VarInt.
+        bytes(hex("26" + "c8" + "00000000"), encoder.gameEvent(200, 0f),
+                "game_event with a reason a VarInt would write in two bytes");
+        expectIllegalArgument(() -> encoder.gameEvent(256, 0f), "a reason past one byte");
+        expectIllegalArgument(() -> encoder.gameEvent(-1, 0f), "a negative reason");
+
+        // new ClientboundPlayerAbilitiesPacket(new Abilities()) - an untouched survival player.
+        bytes(hex("40" + "00" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(0, Java776Packets.DEFAULT_FLYING_SPEED,
+                        Java776Packets.DEFAULT_WALKING_SPEED),
+                "player_abilities survival defaults");
+        // The same over abilities each of whose four bits was set on its own, which is what pins
+        // which bit is which: invulnerable 1, flying 2, may-fly 4, instabuild 8.
+        bytes(hex("40" + "01" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_INVULNERABLE, 0.05f, 0.1f),
+                "player_abilities invulnerable");
+        bytes(hex("40" + "02" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_FLYING, 0.05f, 0.1f),
+                "player_abilities flying");
+        bytes(hex("40" + "04" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_MAY_FLY, 0.05f, 0.1f),
+                "player_abilities may fly");
+        bytes(hex("40" + "08" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_INSTABUILD, 0.05f, 0.1f),
+                "player_abilities instabuild");
+        // GameType.SPECTATOR.updatePlayerAbilities(abilities): invulnerable, flying and may fly,
+        // and no instant building - which is the case the layer merge on the other side exists for.
+        bytes(hex("40" + "07" + "3d4ccccd" + "3dcccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_INVULNERABLE
+                                | Java776Packets.ABILITY_FLYING | Java776Packets.ABILITY_MAY_FLY,
+                        0.05f, 0.1f),
+                "player_abilities spectator");
+        // Every bit, at 0.1 flying and 0.2 walking, which is what pins the order of the two floats:
+        // the flying speed is written first.
+        bytes(hex("40" + "0f" + "3dcccccd" + "3e4ccccd"),
+                encoder.playerAbilities(Java776Packets.ABILITY_BITS, 0.1f, 0.2f),
+                "player_abilities everything, fly 0.1 walk 0.2");
+        expectIllegalArgument(() -> encoder.playerAbilities(0x10, 0.05f, 0.1f),
+                "a fifth ability bit");
+        expectIllegalArgument(() -> encoder.playerAbilities(0, -0.05f, 0.1f), "a negative fly speed");
+        expectIllegalArgument(() -> encoder.playerAbilities(0, 0.05f, Float.NaN), "a walk speed of NaN");
+
+        // new ServerboundPlayerAbilitiesPacket(abilities) with flying set = 02, and without = 00,
+        // whatever else those abilities hold.
+        check(!((Java776Packets.PlayerAbilities) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("28" + "00")).packet()).flying(),
+                "a serverbound abilities packet of zero is not flying");
+        check(((Java776Packets.PlayerAbilities) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("28" + "02")).packet()).flying(),
+                "a serverbound abilities packet of two is flying");
+        // A client that set every bit still means only the flying one, and one that set the other
+        // three means none of them.
+        check(((Java776Packets.PlayerAbilities) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("28" + "0f")).packet()).flying(),
+                "every bit set still reads as flying");
+        check(!((Java776Packets.PlayerAbilities) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("28" + "0d")).packet()).flying(),
+                "the other three bits are not flight");
     }
 
     /** The bytes a hex string stands for, so a vector can be written as the game printed it. */

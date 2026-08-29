@@ -12,13 +12,20 @@ import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtUtils;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
+import org.cloudburstmc.protocol.bedrock.packet.RequestAbilityPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
+import org.cloudburstmc.protocol.bedrock.data.Ability;
+import org.cloudburstmc.protocol.bedrock.data.AbilityLayer;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
+import org.cloudburstmc.protocol.bedrock.data.GameType;
+import org.cloudburstmc.protocol.bedrock.data.PlayerPermission;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
 import org.cloudburstmc.protocol.bedrock.packet.AddEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddItemEntityPacket;
@@ -168,6 +175,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -309,6 +317,12 @@ public final class PluginTestMain {
         test("a completion is answered from the backend's own list", this::completionsAreAnswered);
         test("a soft enum the backend changes mid-session completes from its new values",
                 this::softEnumsFollowTheBackend);
+        test("every Bedrock game mode becomes one a Java client has",
+                this::gameModesAreNamedRatherThanPassedThrough);
+        test("what a player may do is every ability layer merged, not the base one",
+                this::abilityLayersAreMerged);
+        test("the game mode, flight and a toggle of it relay both ways",
+                this::gameModeAndFlightRelay);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -5929,6 +5943,10 @@ public final class PluginTestMain {
      * PLAY-027. Terrain is not part of this sequence any more: it arrives from the backend.
      */
     private static JoinSequence readJoinSequence(Client client) throws Exception {
+        return readJoinSequence(client, Java776Packets.GAME_MODE_SURVIVAL);
+    }
+
+    private static JoinSequence readJoinSequence(Client client, int gameMode) throws Exception {
         JoinSequence sequence = new JoinSequence();
         JavaPacketReader join = new JavaPacketReader(client.read(FRAME_BYTES));
         equal(0x31, join.readVarInt(), "join game id");
@@ -5949,7 +5967,7 @@ public final class PluginTestMain {
         join.readVarInt();                                    // dimension type id
         equal("minecraft:overworld", join.readString(256), "spawn world");
         join.readLong();                                      // hashed seed
-        equal(0, (int) join.readByte(), "survival game mode");
+        equal(gameMode, (int) join.readByte(), "the mode the backend put the player in");
         equal(-1, (int) join.readByte(), "no previous game mode");
         join.readBoolean();                                   // debug
         join.readBoolean();                                   // flat
@@ -5984,7 +6002,21 @@ public final class PluginTestMain {
     /** The backend Start Game a direct frontend has to see before it can send Join Game. */
     private static void sendBackendStartGame(RecordingAcceptor acceptor, long runtimeEntityId)
             throws Exception {
+        sendBackendStartGame(acceptor, runtimeEntityId, null, 0L);
+    }
+
+    /**
+     * The same, from a backend that says what mode the player is in and names them by a unique id.
+     *
+     * <p>Both matter and neither is the runtime id: the mode is what a hub in adventure mode states
+     * once and never again, and the unique id is what its abilities packets are addressed to.
+     */
+    private static void sendBackendStartGame(
+            RecordingAcceptor acceptor, long runtimeEntityId, GameType gameType, long uniqueEntityId)
+            throws Exception {
         StartGamePacket start = new StartGamePacket();
+        start.setUniqueEntityId(uniqueEntityId);
+        start.setPlayerGameType(gameType);
         start.setRuntimeEntityId(runtimeEntityId);
         start.setDimensionId(0);
         start.setBlockNetworkIdsHashed(false);
@@ -6105,6 +6137,241 @@ public final class PluginTestMain {
      * {@code BossBarColor}. Passed through unchanged, a white bar names a colour Java has no entry
      * for and the client cannot decode the packet at all.
      */
+    /**
+     * Every Bedrock game mode, as the Java mode it has to become.
+     *
+     * <p>The numbering agrees for the first three and diverges after them: Bedrock's spectator is 6
+     * where Java's is 3, and a passed-through 6 is a game mode the client has no entry for. The two
+     * deprecated viewer modes sit in the gap, and DEFAULT means the world's own mode, which this
+     * side is never told.
+     */
+    @SuppressWarnings("deprecation")   // the two viewer modes, which are exactly what is under test
+    private void gameModesAreNamedRatherThanPassedThrough() throws Exception {
+        equal(0, BedrockAbilities.javaGameMode(GameType.SURVIVAL), "survival is survival");
+        equal(1, BedrockAbilities.javaGameMode(GameType.CREATIVE), "creative is creative");
+        equal(2, BedrockAbilities.javaGameMode(GameType.ADVENTURE), "adventure is adventure");
+        equal(3, BedrockAbilities.javaGameMode(GameType.SPECTATOR),
+                "Bedrock's sixth mode is Java's third");
+        equal(3, BedrockAbilities.javaGameMode(GameType.SURVIVAL_VIEWER),
+                "the survival viewer is a spectator");
+        equal(3, BedrockAbilities.javaGameMode(GameType.CREATIVE_VIEWER),
+                "the creative viewer is a spectator");
+        // The Java game's own DEFAULT_MODE is survival, which is the same answer given here.
+        equal(0, BedrockAbilities.javaGameMode(GameType.DEFAULT),
+                "the world's own mode, which this side is never told, is survival");
+        equal(0, BedrockAbilities.javaGameMode(null), "and so is nothing at all");
+
+        // Every mode this maps to is one the Java packets will accept, which is the property that
+        // actually matters: a mode outside 0..3 is a packet the client cannot decode.
+        for (GameType type : GameType.values()) {
+            int mode = BedrockAbilities.javaGameMode(type);
+            check(mode >= 0 && mode <= 3, type + " maps outside Java's four modes");
+        }
+
+        // An ordinal a backend could send that this build's enum does not name is survival rather
+        // than an exception or a mode the client cannot read.
+        equal(GameType.SURVIVAL, BedrockAbilities.gameTypeOf(-1), "a negative mode");
+        equal(GameType.SURVIVAL, BedrockAbilities.gameTypeOf(99), "a mode past the end");
+
+        BedrockAbilities abilities = new BedrockAbilities();
+        equal(0, abilities.javaGameMode(), "a session starts in survival");
+        check(abilities.applyStartGame(GameType.ADVENTURE), "Start Game changes the mode");
+        equal(2, abilities.javaGameMode(), "the hub's adventure mode is carried, not dropped");
+        check(!abilities.applyStartGame(GameType.ADVENTURE), "the same mode again changes nothing");
+        check(abilities.applyGameType(GameType.SPECTATOR.ordinal()),
+                "a game type packet changes the mode");
+        equal(3, abilities.javaGameMode(), "and it is the Java number that comes out");
+    }
+
+    /**
+     * What the player may do, which is every ability layer merged in order rather than the base one.
+     *
+     * <p>The spectator case is the one this exists for: the base layer says the player may not fly
+     * and the spectator layer above it says they are flying, and reading the base alone gives a
+     * spectator walking on the ground.
+     */
+    private void abilityLayersAreMerged() throws Exception {
+        BedrockAbilities abilities = new BedrockAbilities();
+        check(!abilities.abilitiesKnown(), "nothing is claimed before a backend says anything");
+
+        UpdateAbilitiesPacket survival = abilitiesPacket(11L, baseLayer(
+                Set.of(Ability.FLYING, Ability.MAY_FLY, Ability.INSTABUILD, Ability.INVULNERABLE),
+                Set.of(), 0.05f, 0.1f));
+        check(abilities.applyAbilities(survival), "the first word from the backend is a change");
+        BedrockAbilities.State walking = abilities.state();
+        equal(0, walking.flags(), "a survival player may do none of the four");
+        equal(0.05f, walking.flyingSpeed(), "and flies at the speed neither edition changed");
+        equal(0.1f, walking.walkingSpeed(), "and walks at it too");
+        check(!abilities.flying(), "and is not flying");
+
+        // A spectator: the base layer still says no flight, and the layer over it grants it. Merged
+        // in order, the layer above wins; the base read on its own would not fly.
+        UpdateAbilitiesPacket spectating = abilitiesPacket(11L,
+                baseLayer(Set.of(Ability.FLYING, Ability.MAY_FLY, Ability.INVULNERABLE),
+                        Set.of(), 0.05f, 0.1f),
+                layer(AbilityLayer.Type.SPECTATOR,
+                        Set.of(Ability.FLYING, Ability.MAY_FLY, Ability.INVULNERABLE),
+                        Set.of(Ability.FLYING, Ability.MAY_FLY, Ability.INVULNERABLE),
+                        0.05f, 0.1f));
+        check(abilities.applyAbilities(spectating), "the spectator layer changes what is told");
+        BedrockAbilities.State flying = abilities.state();
+        equal(Java776Packets.ABILITY_INVULNERABLE | Java776Packets.ABILITY_FLYING
+                        | Java776Packets.ABILITY_MAY_FLY,
+                flying.flags(), "a spectator is flying, may fly, and cannot be hurt");
+        check(abilities.flying(), "and is flying now");
+
+        // A layer that says nothing about an ability leaves the layer under it holding it.
+        UpdateAbilitiesPacket creative = abilitiesPacket(11L,
+                baseLayer(Set.of(Ability.MAY_FLY, Ability.INSTABUILD),
+                        Set.of(Ability.MAY_FLY, Ability.INSTABUILD), 0.05f, 0.1f),
+                layer(AbilityLayer.Type.COMMANDS, Set.of(Ability.FLYING),
+                        Set.of(Ability.FLYING), 0.05f, 0.1f));
+        check(abilities.applyAbilities(creative), "the commands layer changes what is told");
+        equal(Java776Packets.ABILITY_FLYING | Java776Packets.ABILITY_MAY_FLY
+                        | Java776Packets.ABILITY_INSTABUILD,
+                abilities.state().flags(),
+                "the layer above adds flight without taking the base layer away");
+
+        // The two speeds are read only from a layer that says it decides them, so a layer carrying
+        // a zero it never meant does not stop the player dead.
+        UpdateAbilitiesPacket fast = abilitiesPacket(11L,
+                baseLayer(Set.of(Ability.MAY_FLY, Ability.FLY_SPEED, Ability.WALK_SPEED),
+                        Set.of(Ability.MAY_FLY), 0.2f, 0.3f),
+                layer(AbilityLayer.Type.COMMANDS, Set.of(Ability.FLYING),
+                        Set.of(Ability.FLYING), 0f, 0f));
+        check(abilities.applyAbilities(fast), "the speeds change");
+        equal(0.2f, abilities.state().flyingSpeed(), "the layer that decided the fly speed is read");
+        equal(0.3f, abilities.state().walkingSpeed(), "and so is the one that decided the walk speed");
+
+        // A packet about another player is the caller's to filter, but one with no layers at all
+        // decides nothing and must not strip the player of what they have.
+        UpdateAbilitiesPacket empty = abilitiesPacket(11L);
+        check(!abilities.applyAbilities(empty), "a packet with no layers changes nothing");
+        equal(0.2f, abilities.state().flyingSpeed(), "and leaves the speeds where they were");
+
+        // Saying the same thing twice is not a change, which is what stops a backend that repeats
+        // itself from being relayed on every repeat.
+        check(!abilities.applyAbilities(fast), "the same abilities again are not a change");
+
+        // What a backend granted belongs to that backend. Arriving at the next one, the player is
+        // not still flying because the server they left let them.
+        abilities.applyStartGame(GameType.CREATIVE);
+        abilities.forgetAbilities();
+        check(!abilities.abilitiesKnown(), "the next backend has said nothing yet");
+        equal(0, abilities.state().flags(), "and nothing is claimed on its behalf");
+        equal(0.05f, abilities.state().flyingSpeed(), "the speeds go back to what both editions start at");
+        equal(1, abilities.javaGameMode(),
+                "but the mode is not forgotten, because Start Game states it in the same breath");
+    }
+
+    private static UpdateAbilitiesPacket abilitiesPacket(long uniqueEntityId, AbilityLayer... layers) {
+        UpdateAbilitiesPacket packet = new UpdateAbilitiesPacket();
+        packet.setUniqueEntityId(uniqueEntityId);
+        packet.setPlayerPermission(PlayerPermission.MEMBER);
+        packet.setCommandPermission(CommandPermission.ANY);
+        packet.getAbilityLayers().addAll(List.of(layers));
+        return packet;
+    }
+
+    private static AbilityLayer baseLayer(
+            Set<Ability> decided, Set<Ability> values, float flySpeed, float walkSpeed) {
+        return layer(AbilityLayer.Type.BASE, decided, values, flySpeed, walkSpeed);
+    }
+
+    private static AbilityLayer layer(AbilityLayer.Type type, Set<Ability> decided,
+            Set<Ability> values, float flySpeed, float walkSpeed) {
+        AbilityLayer built = new AbilityLayer();
+        built.setLayerType(type);
+        built.getAbilitiesSet().addAll(decided);
+        built.getAbilityValues().addAll(values);
+        built.setFlySpeed(flySpeed);
+        built.setWalkSpeed(walkSpeed);
+        return built;
+    }
+
+    /**
+     * The game mode and flight, from the backend to the client and back again.
+     *
+     * <p>Four things at once, and the first of them is the one that was silently wrong: the mode
+     * Start Game states reaches Join Game, so a backend in adventure mode is joined in adventure
+     * mode rather than drawn as survival.
+     */
+    private void gameModeAndFlightRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L, GameType.ADVENTURE, 77L);
+            readJoinSequence(client, Java776Packets.GAME_MODE_ADVENTURE);
+
+            // The backend granting flight, as the layers it grants it in.
+            UpdateAbilitiesPacket granted = abilitiesPacket(77L,
+                    baseLayer(Set.of(Ability.MAY_FLY, Ability.FLY_SPEED, Ability.WALK_SPEED),
+                            Set.of(Ability.MAY_FLY), 0.1f, 0.2f));
+            acceptor.transport.get().sendToFrontend(granted);
+
+            JavaPacketReader may = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x40, may.readVarInt(), "player_abilities reaches the client");
+            equal(Java776Packets.ABILITY_MAY_FLY, may.readUnsignedByte(), "the player may fly");
+            equal(0.1f, may.readFloat(), "at the fly speed the layer decided");
+            equal(0.2f, may.readFloat(), "and the walk speed it decided too");
+            may.requireFullyRead();
+
+            // A packet about somebody else is not the player's own and changes nothing.
+            acceptor.transport.get().sendToFrontend(abilitiesPacket(78L,
+                    baseLayer(Set.of(Ability.INSTABUILD), Set.of(Ability.INSTABUILD), 0.05f, 0.1f)));
+
+            // The backend putting them in creative, which is what a /gamemode becomes.
+            SetPlayerGameTypePacket creative = new SetPlayerGameTypePacket();
+            creative.setGamemode(GameType.CREATIVE.ordinal());
+            acceptor.transport.get().sendToFrontend(creative);
+
+            JavaPacketReader event = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x26, event.readVarInt(), "game_event reaches the client");
+            equal(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, event.readUnsignedByte(),
+                    "as a change of game mode");
+            equal((float) Java776Packets.GAME_MODE_CREATIVE, event.readFloat(),
+                    "naming Java's own creative");
+            event.requireFullyRead();
+
+            // And the abilities behind it again, because a Java client derives the mode's own
+            // defaults from that event and would otherwise lose the speeds the backend set.
+            JavaPacketReader after = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x40, after.readVarInt(), "player_abilities follows the mode");
+            equal(Java776Packets.ABILITY_MAY_FLY, after.readUnsignedByte(),
+                    "still saying what the backend said");
+            equal(0.1f, after.readFloat(), "with the speeds the mode change would have reset");
+            equal(0.2f, after.readFloat(), "both of them");
+            after.requireFullyRead();
+
+            // The player pressing space twice. Java says it as a whole abilities packet of which
+            // one bit is meant; Bedrock has no such packet and is asked for one ability.
+            client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
+            RequestAbilityPacket asked = awaitPacket(acceptor, RequestAbilityPacket.class,
+                    "a request to fly");
+            equal(Ability.FLYING, asked.getAbility(), "the ability asked for is flight");
+            equal(Ability.Type.BOOLEAN, asked.getType(), "asked as a boolean");
+            check(asked.isBoolValue(), "and asked for, not asked off");
+
+            client.send(new byte[] {0x28, 0x00}, FRAME_BYTES);
+            RequestAbilityPacket stopped = awaitPacket(acceptor, RequestAbilityPacket.class,
+                    "a request to stop flying");
+            check(!stopped.isBoolValue(), "landing is the same request the other way round");
+
+            // Nothing was applied on this side by either request: what the client is told is what
+            // the backend answers with, which here is the backend agreeing.
+            acceptor.transport.get().sendToFrontend(abilitiesPacket(77L,
+                    baseLayer(Set.of(Ability.MAY_FLY, Ability.FLYING, Ability.FLY_SPEED,
+                                    Ability.WALK_SPEED),
+                            Set.of(Ability.MAY_FLY, Ability.FLYING), 0.1f, 0.2f)));
+            JavaPacketReader flying = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x40, flying.readVarInt(), "the backend's answer reaches the client");
+            equal(Java776Packets.ABILITY_MAY_FLY | Java776Packets.ABILITY_FLYING,
+                    flying.readUnsignedByte(), "and it is the backend that says they are flying");
+        }
+    }
+
     private void bossBarsAreTranslated() throws Exception {
         BedrockBossBars bars = new BedrockBossBars();
 

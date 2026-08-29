@@ -11,11 +11,16 @@ import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
+import org.cloudburstmc.protocol.bedrock.data.Ability;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
 import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RequestAbilityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
+import org.cloudburstmc.protocol.bedrock.packet.UpdateAdventureSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
@@ -412,6 +417,12 @@ final class JavaPlaySession {
     /** The backend's command list, guarded by {@link #bedrockLock} for the same reason. */
     private final BedrockCommandTree commandTree = new BedrockCommandTree();
     /**
+     * The game mode and the abilities the backend has given the player, guarded by
+     * {@link #bedrockLock} for the same reason as the bars above it: the backend says all of it
+     * before the Java client can be told any of it.
+     */
+    private final BedrockAbilities abilities = new BedrockAbilities();
+    /**
      * The Java profile name of every player drawn, by the unique entity id the other edition names
      * them by. Bounded by the entity tracker's own cap, because it is filled from the same packet.
      */
@@ -457,6 +468,13 @@ final class JavaPlaySession {
      */
     private volatile boolean arrivingInBackendWorld;
     private volatile long bedrockRuntimeEntityId;
+    /**
+     * The player's own unique entity id, which is what the backend names its abilities packets by.
+     *
+     * <p>Not the runtime id beside it: the two are different numbers for the same player, and an
+     * abilities packet carries this one.
+     */
+    private volatile long bedrockUniqueEntityId;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
@@ -749,6 +767,10 @@ final class JavaPlaySession {
         yaw = handshake.spawnRotation().getY();
         pitch = handshake.spawnRotation().getX();
 
+        int javaGameMode;
+        synchronized (bedrockLock) {
+            javaGameMode = abilities.javaGameMode();
+        }
         channel.write(encoder.joinGame(new JoinGame(
                 JAVA_ENTITY_ID,
                 false,
@@ -763,7 +785,7 @@ final class JavaPlaySession {
                         dimensionTypeId,
                         bedrockDimension.javaDimensionType(),
                         0L,
-                        Java776Packets.GAME_MODE_SURVIVAL,
+                        javaGameMode,
                         Java776Packets.GAME_MODE_ABSENT,
                         false,
                         false,
@@ -817,6 +839,10 @@ final class JavaPlaySession {
         }
         writeScoreboard(board);
         writeBossBars(bars);
+        // Join Game already carried the game mode, and the client has derived that mode's own
+        // abilities from it. This is only what the backend has said on top of that - a granted
+        // flight, a changed speed - and it says nothing at all if the backend never did.
+        writePlayerAbilities();
         // The command list and the recipe list both arrive long before the client is ready to be
         // told about them.
         sendCommandTree();
@@ -1493,6 +1519,8 @@ final class JavaPlaySession {
             sendCommandToBackend(command.command());
         } else if (packet instanceof TickEnd) {
             sendMovementToBackend();
+        } else if (packet instanceof Java776Packets.PlayerAbilities toggled) {
+            onJavaAbilities(toggled);
         } else if (packet instanceof PlayerLoaded
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
@@ -1762,10 +1790,28 @@ final class JavaPlaySession {
         }
         if (packet instanceof StartGamePacket start) {
             bedrockRuntimeEntityId = handshake.runtimeEntityId();
+            bedrockUniqueEntityId = start.getUniqueEntityId();
+            boolean announceMode;
             synchronized (bedrockLock) {
                 // The player's own scoreboard lines - a hub's coin count under the name tag - are
                 // owned by their own unique id, which nothing else on the wire ever names.
                 profileNames.put(start.getUniqueEntityId(), profile.username());
+                // Start Game is where the game mode is stated, and on a hub that never changes it
+                // it is the only place it is ever stated. The join and every respawn are written
+                // from this, so a backend in adventure mode is no longer drawn as survival.
+                //
+                // What the last backend allowed goes with it, exactly as its boss bars do: this
+                // packet only ever comes from a backend not spoken to before, and a flight granted
+                // by the server being left is not a flight the next one agreed to. The client keeps
+                // the new mode's own defaults until that backend says otherwise.
+                abilities.forgetAbilities();
+                abilities.applyStartGame(handshake.playerGameType());
+                // A switch sends Start Game again, and by then the client is already in a world:
+                // the mode it arrives in is its own packet rather than a field of a join.
+                announceMode = joined;
+            }
+            if (announceMode) {
+                writeGameMode();
             }
             // Start Game is the earliest statement of the time, and on a hub whose sun never
             // moves it is often the only one: the clock packets that follow report a clock that
@@ -1981,6 +2027,23 @@ final class JavaPlaySession {
             // tree it is part of is still the tree the client holds.
             return;
         }
+        if (packet instanceof SetPlayerGameTypePacket gameType) {
+            onBackendGameType(gameType);
+            return;
+        }
+        if (packet instanceof UpdateAbilitiesPacket abilitiesPacket) {
+            onBackendAbilities(abilitiesPacket);
+            return;
+        }
+        if (packet instanceof UpdateAdventureSettingsPacket) {
+            // Read, bounded and dropped on purpose. Its five flags - no PvM, no MvP, an immutable
+            // world, name tags, auto jump - are the other edition's own settings and Java's Player
+            // Abilities has a field for none of them: the game holds a mayBuild and its packet does
+            // not write one, so an immutable world reaches a Java client as adventure mode and as
+            // nothing else.
+            logUnhandled("backend packet " + packet.getClass().getSimpleName());
+            return;
+        }
         if (packet instanceof TextPacket text) {
             // A message the backend marks for translation carries a key, not a sentence. Passing it
             // through unresolved puts "%multiplayer.player.joined" in the chat where the sentence
@@ -2089,6 +2152,115 @@ final class JavaPlaySession {
         if (ready) {
             writeBossBars(changes);
         }
+    }
+
+    /**
+     * The backend putting the player in another game mode.
+     *
+     * <p>Two packets, in this order and not the other one. The event alone already changes what the
+     * player can do - a Java client applies the mode's own default abilities when it is told the
+     * mode, so creative gets flight and instant building without being sent a single ability bit -
+     * and any refinement of them has to land on top of that rather than under it.
+     *
+     * <p>The abilities are resent only when a backend has said what they are. Left unsent, the
+     * client keeps the defaults it has just derived, which is a better answer than a stale reading
+     * of the mode before this one.
+     */
+    private void onBackendGameType(SetPlayerGameTypePacket packet) {
+        boolean ready;
+        boolean changed;
+        synchronized (bedrockLock) {
+            changed = abilities.applyGameType(packet.getGamemode());
+            ready = joined;
+        }
+        if (changed) {
+            logOnce("backend game mode " + packet.getGamemode(),
+                    "was put in game mode " + BedrockAbilities.gameTypeOf(packet.getGamemode())
+                            + " by the backend");
+        }
+        if (ready) {
+            writeGameMode();
+        }
+    }
+
+    /**
+     * The backend saying what the player may do.
+     *
+     * <p>Only the player's own is acted on. A backend sends these for other players too, and the id
+     * on them is the unique entity id rather than the runtime one - two different numbers for the
+     * same player, and this packet carries the first.
+     */
+    private void onBackendAbilities(UpdateAbilitiesPacket packet) {
+        if (packet.getUniqueEntityId() != bedrockUniqueEntityId) {
+            logOnce("backend abilities for another player",
+                    "ignored backend abilities for another player: " + BedrockAbilities.describe(packet));
+            return;
+        }
+        // Said once, and said in full. What a real backend puts in which layer, and whether its two
+        // speeds are the numbers the other edition uses, is the part of this a capture settles.
+        logOnce("backend abilities", "was sent abilities: " + BedrockAbilities.describe(packet));
+        boolean ready;
+        boolean changed;
+        synchronized (bedrockLock) {
+            changed = abilities.applyAbilities(packet);
+            ready = joined;
+        }
+        if (ready && changed) {
+            writePlayerAbilities();
+        }
+    }
+
+    /** Tells the Java client which game mode it is in, and then what that mode may do. */
+    private void writeGameMode() {
+        BedrockAbilities.State state;
+        synchronized (bedrockLock) {
+            state = abilities.state();
+        }
+        try {
+            channel.write(encoder.gameEvent(
+                    Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, state.javaGameMode()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the game mode to the Java client: " + exception);
+            return;
+        }
+        writePlayerAbilities();
+    }
+
+    /** Tells the Java client what it may do, if a backend has ever said. */
+    private void writePlayerAbilities() {
+        BedrockAbilities.State state;
+        synchronized (bedrockLock) {
+            if (!abilities.abilitiesKnown()) {
+                return;
+            }
+            state = abilities.state();
+        }
+        try {
+            channel.write(encoder.playerAbilities(
+                    state.flags(), state.flyingSpeed(), state.walkingSpeed()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player abilities to the Java client: " + exception);
+        }
+    }
+
+    /**
+     * The Java player toggling their own flight, which is two taps of the space bar.
+     *
+     * <p>Java says it with a whole abilities packet of which one bit is meant; Bedrock has no such
+     * packet at all and asks for one ability at a time, so this becomes a request for
+     * {@code FLYING}. Nothing is applied here: the backend answers with the abilities it has decided
+     * on, and that answer is what the client is told. A backend that refuses is a player who drops
+     * back to the ground, which is the right outcome and not a bug in this.
+     */
+    private void onJavaAbilities(Java776Packets.PlayerAbilities packet) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        RequestAbilityPacket request = new RequestAbilityPacket();
+        request.setAbility(Ability.FLYING);
+        request.setType(Ability.Type.BOOLEAN);
+        request.setBoolValue(packet.flying());
+        frontend.sendToProxy(request);
     }
 
     private void writeBossBars(List<BedrockBossBars.Change> changes) {
@@ -2722,8 +2894,10 @@ final class JavaPlaySession {
         List<BedrockBossBars.Change> bars;
         boolean inventoryKnown;
         int heldHotbarSlot;
+        int javaGameMode;
         synchronized (bedrockLock) {
             dimension = target;
+            javaGameMode = abilities.javaGameMode();
             // The next backend may not encode its blocks the way the last one did, and the reader
             // is built around that answer, so it is built again rather than reused.
             chunkReader = null;
@@ -2756,7 +2930,7 @@ final class JavaPlaySession {
                         dimensionTypeId,
                         target.javaDimensionType(),
                         0L,
-                        Java776Packets.GAME_MODE_SURVIVAL,
+                        javaGameMode,
                         Java776Packets.GAME_MODE_ABSENT,
                         false,
                         false,
@@ -2788,6 +2962,9 @@ final class JavaPlaySession {
         // keeps the board: one not taken down here stays on the screen over the new world for ever,
         // because the new backend has never heard of it.
         writeBossBars(bars);
+        // The respawn above carried the mode, and a Java client derives that mode's abilities from
+        // one exactly as it does from a join, so only what the backend added to them is resent.
+        writePlayerAbilities();
         if (inventoryKnown) {
             sendWholeInventory();
             channel.write(encoder.setHeldSlot(heldHotbarSlot));

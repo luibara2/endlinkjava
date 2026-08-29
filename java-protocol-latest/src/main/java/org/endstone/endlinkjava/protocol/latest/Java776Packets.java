@@ -209,6 +209,18 @@ public final class Java776Packets {
     public record PlayerLoaded() implements Serverbound {
     }
 
+    /**
+     * The player toggling their own flight, which is the whole of what this packet says.
+     *
+     * <p>Java's clientbound Player Abilities carries four bits and its serverbound answer carries
+     * the same byte with only one of them meant: the game's own encoder writes
+     * {@code flying ? 2 : 0} and reads nothing else back, so a client that is invulnerable and may
+     * build still sends {@code 0x02} and nothing more. Asserted against the bytes that encoder
+     * writes rather than read off the four bits the other direction has.
+     */
+    public record PlayerAbilities(boolean flying) implements Serverbound {
+    }
+
     /** Which hand an action was taken with. Java numbers the main hand 0 and the off hand 1. */
     public static final int MAIN_HAND = 0;
     public static final int OFF_HAND = 1;
@@ -641,6 +653,42 @@ public final class Java776Packets {
 
     /** Change Game State reason that ends the client's terrain-loading screen ({@code PLAY-027}). */
     public static final int GAME_EVENT_LEVEL_CHUNKS_LOADED = 13;
+
+    /**
+     * Change Game State reason that puts the player in another game mode, its value the mode's id.
+     *
+     * <p>Read off the same {@code ClientboundGameEventPacket} the loading-screen event above comes
+     * from, by asking the pinned 26.2 server jar for the {@code id} of each of its declared types
+     * rather than by counting them: {@code CHANGE_GAME_MODE} is the fourth and is 3, and in the same
+     * listing {@code LEVEL_CHUNKS_LOAD_START} is 13, which is what this side already knew and is
+     * therefore the cross-check that the numbering being read is the right one.
+     *
+     * <p>The client does not merely record the mode. It applies that mode's own default abilities to
+     * the player it is drawing - creative gets flight and instant building, spectator gets both and
+     * invulnerability - so this event alone already changes what the player can do, and any Player
+     * Abilities that is meant to refine it has to come after rather than before.
+     */
+    public static final int GAME_EVENT_CHANGE_GAME_MODE = 3;
+
+    /**
+     * The four ability bits Player Abilities carries, in the order the game's own encoder writes
+     * them.
+     *
+     * <p>{@code mayBuild} is deliberately absent: the game's {@code Abilities} holds it and its
+     * packet does not write it, which is why an adventure-mode restriction cannot be expressed here
+     * and travels as the game mode instead.
+     */
+    public static final int ABILITY_INVULNERABLE = 0x01;
+    public static final int ABILITY_FLYING = 0x02;
+    public static final int ABILITY_MAY_FLY = 0x04;
+    public static final int ABILITY_INSTABUILD = 0x08;
+    /** Every bit the packet defines; anything outside it is refused rather than written. */
+    public static final int ABILITY_BITS =
+            ABILITY_INVULNERABLE | ABILITY_FLYING | ABILITY_MAY_FLY | ABILITY_INSTABUILD;
+
+    /** What the game itself gives a player who is told nothing else ({@code Abilities}). */
+    public static final float DEFAULT_FLYING_SPEED = 0.05f;
+    public static final float DEFAULT_WALKING_SPEED = 0.1f;
 
     /** Spawn info carried inside Join Game ({@code PLAY-022}). */
     public record SpawnInfo(
