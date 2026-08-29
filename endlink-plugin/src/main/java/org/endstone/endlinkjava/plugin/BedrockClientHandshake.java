@@ -123,6 +123,8 @@ final class BedrockClientHandshake {
      */
     private final Vector3f[] reported = new Vector3f[REPORTED_HISTORY];
     private final long[] reportedTicks = new long[REPORTED_HISTORY];
+    /** How fast the last reported tick had the player going, in blocks per tick. */
+    private volatile double reportedSpeed;
     /**
      * Block actions waiting for the next input tick to carry them.
      *
@@ -395,7 +397,24 @@ final class BedrockClientHandshake {
         int slot = Math.floorMod(tick, REPORTED_HISTORY);
         reported[slot] = input.getPosition();
         reportedTicks[slot] = tick;
+        Vector3f velocity = moved.delta();
+        reportedSpeed = Math.sqrt(velocity.getX() * velocity.getX()
+                + velocity.getY() * velocity.getY()
+                + velocity.getZ() * velocity.getZ());
         toBackend.test(input);
+    }
+
+    /**
+     * How fast the player was going on the last tick reported, in blocks per tick.
+     *
+     * <p>This is the velocity that went on the wire, so it is the player's own measured movement
+     * rather than anything inferred: about 0.13 walking, 0.28 sprinting, 0.6 at the top of a
+     * sprint-jump, and 2.7 off one of the hub's plates. It exists so that how far the two editions
+     * are allowed to disagree can depend on how fast the player is going, which is what the
+     * disagreement itself depends on.
+     */
+    double reportedSpeed() {
+        return reportedSpeed;
     }
 
     /**

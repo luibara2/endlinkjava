@@ -256,6 +256,8 @@ public final class PluginTestMain {
                 this::backendMovementCorrections);
         test("the sprint a Java client states beats the sprint key it is holding",
                 this::statedSprintBeatsTheSprintKey);
+        test("how far the two editions may disagree depends on how fast the player is going",
+                this::correctionToleranceScalesWithSpeed);
         test("a Bedrock inventory becomes a Java one, hotbar and all", this::bedrockInventoryLayout);
         test("the inventory, the held slot and the time relay to the Java client",
                 this::inventoryAndClockRelay);
@@ -6693,6 +6695,75 @@ public final class PluginTestMain {
     /** Player Input {@code 0x2b} with the forward key held. */
     private static byte[] walkingForward() {
         return new byte[] {0x2b, 0x01};
+    }
+
+    /**
+     * Two engines predicting the same player come apart at a rate proportional to how fast that
+     * player is going, so the distance at which a disagreement is worth a hard teleport does too.
+     *
+     * <p>A fixed bound has to be one speed or the other and was the wrong one at both: sixty-five
+     * seconds of deliberately awkward movement obeyed three corrections and two of them were 2.1
+     * blocks, a tenth of a block over a two-block bound, while the player was moving at about 0.6
+     * blocks a tick. The same 2.6 blocks is a real disagreement for someone standing still and is
+     * ordinary for someone at the top of a sprint-jump, and this asserts both.
+     */
+    private void correctionToleranceScalesWithSpeed() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // Standing still, which on this wire is a velocity of the gravity a grounded client
+            // reports and nothing else. Two and a half blocks out is a real disagreement for
+            // someone who is not going anywhere.
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the standing tick");
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, 5.9F, 1L));
+            Reposition pulled = readReposition(client);
+            check(Math.abs(pulled.z() - 5.9) < 1e-3,
+                    "a player who is standing still is pulled back by two and a half blocks");
+
+            // Now moving at the speed of a sprint-jump. Eight ticks of it, because the speed the
+            // tolerance is scaled by is the one that last went on the wire.
+            double z = 5.9;
+            for (int step = 0; step < 8; step++) {
+                z -= 0.6;
+                client.send(positionRotation(8.5, 64, z, 0, 0, true), FRAME_BYTES);
+                client.send(tickEnd(), FRAME_BYTES);
+                awaitPacket(acceptor, PlayerAuthInputPacket.class, "a sprint-jumping tick");
+            }
+            // Past the least time between two corrections, so what follows is left alone for its
+            // distance rather than for its timing.
+            drain(acceptor, 300);
+
+            // The same two and a half blocks, and now it is what two engines predicting a player
+            // moving this fast do in a handful of ticks.
+            acceptor.transport.get().sendToFrontend(
+                    correction(8.5F, 65.62F, (float) (z - 2.6), 9L));
+
+            // A teleport the backend meant outright is obeyed however small, and reading it is what
+            // proves the correction above sent nothing.
+            MovePlayerPacket teleport = new MovePlayerPacket();
+            teleport.setRuntimeEntityId(42L);
+            teleport.setMode(MovePlayerPacket.Mode.TELEPORT);
+            teleport.setPosition(Vector3f.from(100.5F, 65.62F, 100.5F));
+            teleport.setRotation(Vector3f.from(0F, 90F, 90F));
+            acceptor.transport.get().sendToFrontend(teleport);
+            Reposition teleported = readReposition(client);
+            check(Math.abs(teleported.z() - 100.5) < 1e-3,
+                    "the next thing the client is told is the teleport, so the correction was left"
+                            + " to stand");
+        }
     }
 
     /** {@code player_command}, which is how a Java client states its own sprint. */

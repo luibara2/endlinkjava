@@ -293,6 +293,30 @@ final class JavaPlaySession {
     private static final double MOVEMENT_CORRECTION_TOLERANCE =
             positiveProperty("endlinkjava.movementTolerance", 2.0);
     /**
+     * How many ticks of the player's own speed are added to that tolerance.
+     *
+     * <p><b>Two engines predicting the same player come apart at a rate proportional to how fast
+     * that player is going</b>, so a distance that is a real disagreement for someone walking is the
+     * ordinary state of affairs for someone at the top of a sprint-jump. A fixed distance has to be
+     * one or the other and was both in the wrong direction: sixty-five seconds of deliberately
+     * awkward movement - *"really heavily running around jumping sprinting and going on
+     * launchpads"* - obeyed three corrections, and two of them were **2.1 blocks**, sitting a
+     * tenth of a block over a two-block bound while the player was moving at about 0.6 blocks a
+     * tick. A hard teleport, which stops the client's prediction dead, for a tenth of a block.
+     *
+     * <p>The scale is the player's own reported velocity, which is measured rather than assumed:
+     * about 0.13 walking, 0.28 sprinting, 0.6 at the top of a sprint-jump. So a walking player is
+     * still held to roughly two blocks and a sprint-jumping one is allowed nearly four, which is
+     * what those two corrections needed and is still nowhere near the thirteen blocks a plate
+     * flight produces.
+     *
+     * <p>What it costs is that another player may see this one further from where they really are
+     * while they are moving fast, which is the same trade the fixed bound was already making and is
+     * bounded in the same way.
+     */
+    private static final double CORRECTION_DIVERGENCE_TICKS =
+            positiveProperty("endlinkjava.correctionDivergenceTicks", 3.0);
+    /**
      * The least time between two corrections of the player's own position, in milliseconds.
      *
      * <p>A correction is a hard teleport on the Java side - it stops the client's own prediction
@@ -1908,8 +1932,8 @@ final class JavaPlaySession {
         String line = String.format(
                 "EndlinkJava movement over %.1fs: %d input ticks (%.1f/s, a real Bedrock client sends"
                         + " 20.0), tick gap mean %.1fms worst %.1fms; corrections %d seen, %d obeyed,"
-                        + " %d inside %.1f blocks, %d mid-launch, %d too soon, %d unmatched, worst"
-                        + " %.2f blocks; %d launches",
+                        + " %d inside tolerance (%.1f at %.2f blocks a tick), %d mid-launch, %d too"
+                        + " soon, %d unmatched, worst %.2f blocks; %d launches",
                 elapsedMillis / 1000.0,
                 inputTicksSent,
                 inputTicksSent * 1000.0 / elapsedMillis,
@@ -1918,7 +1942,9 @@ final class JavaPlaySession {
                 correctionsSeen,
                 correctionsObeyed,
                 correctionsInsideTolerance,
-                MOVEMENT_CORRECTION_TOLERANCE,
+                MOVEMENT_CORRECTION_TOLERANCE
+                        + handshake.reportedSpeed() * CORRECTION_DIVERGENCE_TICKS,
+                handshake.reportedSpeed(),
                 correctionsMidLaunch,
                 correctionsTooSoon,
                 correctionsUnmatched,
@@ -3526,6 +3552,7 @@ final class JavaPlaySession {
         double dy = delta == null ? 0 : clampVelocity(delta.getY());
         double dz = delta == null ? 0 : clampVelocity(delta.getZ());
         double apart;
+        double tolerance = MOVEMENT_CORRECTION_TOLERANCE;
         String detail;
         synchronized (positionLock) {
             if (!teleportAcknowledged) {
@@ -3575,7 +3602,9 @@ final class JavaPlaySession {
             if (!unconditional) {
                 correctionsSeen++;
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
-                if (apart <= MOVEMENT_CORRECTION_TOLERANCE) {
+                tolerance = MOVEMENT_CORRECTION_TOLERANCE
+                        + handshake.reportedSpeed() * CORRECTION_DIVERGENCE_TICKS;
+                if (apart <= tolerance) {
                     correctionsInsideTolerance++;
                     return;
                 }
@@ -3594,10 +3623,12 @@ final class JavaPlaySession {
             lastCorrectionAt = System.nanoTime();
             detail = String.format(
                     "put the Java client where the backend has them (%s): (%.2f, %.2f, %.2f) rather"
-                            + " than (%.2f, %.2f, %.2f), %.1f blocks apart at tick %s, replaying"
-                            + " (%.2f, %.2f, %.2f) of movement since",
+                            + " than (%.2f, %.2f, %.2f), %.1f blocks apart at tick %s (tolerance"
+                            + " %.1f at %.2f blocks a tick), replaying (%.2f, %.2f, %.2f) of"
+                            + " movement since",
                     why, newX + replayX, newY + replayY, newZ + replayZ, x, y, z, apart,
-                    atTick == null ? "now" : atTick, replayX, replayY, replayZ);
+                    atTick == null ? "now" : atTick, tolerance, handshake.reportedSpeed(),
+                    replayX, replayY, replayZ);
             x = newX + replayX;
             y = newY + replayY;
             z = newZ + replayZ;
