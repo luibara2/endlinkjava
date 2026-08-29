@@ -324,6 +324,8 @@ public final class PluginTestMain {
                 this::abilityLayersAreMerged);
         test("the game mode, flight and a toggle of it relay both ways",
                 this::gameModeAndFlightRelay);
+        test("a toggle of flight reaches the backend as an ability and as an input",
+                this::flightTogglesReachTheInput);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -6461,6 +6463,64 @@ public final class PluginTestMain {
             equal(0x40, flying.readVarInt(), "the backend's answer reaches the client");
             equal(Java776Packets.ABILITY_MAY_FLY | Java776Packets.ABILITY_FLYING,
                     flying.readUnsignedByte(), "and it is the backend that says they are flying");
+        }
+    }
+
+    /**
+     * Toggling flight, which has to be said twice to two different parts of the backend.
+     *
+     * <p>The request is the permission and it is answered - the abilities that come back really do
+     * carry FLYING. The input is what the backend <em>simulates</em> from, and an input that never
+     * says the player started flying is a backend that keeps simulating a fall underneath a client
+     * that is flying: the log had the client at y=70.27 and the backend at y=67.03, three blocks
+     * below it and standing on the ground, once a second for as long as the player stayed up.
+     */
+    private void flightTogglesReachTheInput() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L, GameType.CREATIVE, 77L);
+            readJoinSequence(client, Java776Packets.GAME_MODE_CREATIVE);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // Two taps of the space bar.
+            client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
+            RequestAbilityPacket asked = awaitPacket(acceptor, RequestAbilityPacket.class,
+                    "the permission to fly");
+            equal(Ability.FLYING, asked.getAbility(), "which ability was asked for");
+            check(asked.isBoolValue(), "and it was asked for rather than off");
+
+            client.send(positionRotation(8.5, 65, 9.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket rising = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+                    "the tick that carries the start of the flight");
+            check(rising.getInputData().contains(PlayerAuthInputData.START_FLYING),
+                    "the input the backend simulates from says the player started flying");
+
+            // And it rides exactly one tick, the way every other transition does.
+            client.send(positionRotation(8.5, 66, 9.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket next = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+                    "the tick after it");
+            check(!next.getInputData().contains(PlayerAuthInputData.START_FLYING),
+                    "a transition is not restated on every tick after it");
+
+            // Landing is the same thing the other way round.
+            client.send(new byte[] {0x28, 0x00}, FRAME_BYTES);
+            awaitPacket(acceptor, RequestAbilityPacket.class, "the request to stop");
+            client.send(positionRotation(8.5, 65, 9.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket landing = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+                    "the tick that carries the end of the flight");
+            check(landing.getInputData().contains(PlayerAuthInputData.STOP_FLYING),
+                    "and the input says they stopped");
         }
     }
 

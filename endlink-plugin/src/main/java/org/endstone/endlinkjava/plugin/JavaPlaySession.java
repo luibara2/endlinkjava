@@ -2304,6 +2304,20 @@ final class JavaPlaySession {
         request.setType(Ability.Type.BOOLEAN);
         request.setBoolValue(packet.flying());
         frontend.sendToProxy(request);
+        // And the same thing again on the next input tick, because the two say it to two different
+        // parts of the backend and only one of them moves the player. The request is the permission
+        // - it is answered, and the abilities that come back really do carry FLYING - but the
+        // backend simulates the player from the input it is sent, and an input that never says they
+        // started flying is a backend that keeps simulating a fall. That is a player who flies on
+        // their own screen and is dragged back to the ground about once a second: the log had them
+        // at y=70.27 and the backend at y=67.03, three blocks below and standing.
+        //
+        // Both halves are what a real client sends, and this side needs both for the same reason.
+        handshake.queueInputFlag(packet.flying()
+                ? PlayerAuthInputData.START_FLYING
+                : PlayerAuthInputData.STOP_FLYING);
+        logOnce("asked to fly " + packet.flying(),
+                "asked the backend to " + (packet.flying() ? "start" : "stop") + " flying");
     }
 
     /**
