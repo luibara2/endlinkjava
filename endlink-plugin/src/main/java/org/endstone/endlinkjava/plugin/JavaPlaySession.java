@@ -1115,17 +1115,39 @@ final class JavaPlaySession {
                 own.settled |= 1 << side;
                 neighbour.settled |= 1 << back;
                 settleFace(neighbourX, neighbourZ, back, bedrockDimension, neighbour.sections);
-                // That column was lit against a wall with nothing behind it. Now there is something.
-                settleLight(neighbourX, neighbourZ, bedrockDimension, neighbour.sections);
+                // That column was lit against a wall with nothing behind it, and now there is
+                // something - but its other three sides may be about to arrive too. Lighting a
+                // column is the dearest thing this side does, and a bulk load delivers every column
+                // in a view at once, so doing it per neighbour lit each column up to four times
+                // over and made a backend switch cost seconds this side does not have. Noted here
+                // and done once, below, against every neighbour it will ever have.
+                neighbour.lightUnsettled = true;
                 if (neighbour.settled == (1 << Java776Connections.SIDES) - 1) {
                     // Every seam this one has is settled, so nothing in it can change again.
+                    settleLightIfUnsettled(neighbourX, neighbourZ, bedrockDimension, neighbour);
                     sentColumns.remove(neighbourKey);
                 }
             }
             while (sentColumns.size() > REMEMBERED_COLUMNS) {
-                sentColumns.remove(sentColumns.keySet().iterator().next());
+                long oldestKey = sentColumns.keySet().iterator().next();
+                SentColumn oldest = sentColumns.remove(oldestKey);
+                // A column at the edge of the view never gets its fourth neighbour, so this is where
+                // its light is finally owed. Forgetting it still owing one is a dark seam that
+                // nothing later would correct.
+                settleLightIfUnsettled(columnX(oldestKey), columnZ(oldestKey), bedrockDimension,
+                        oldest);
             }
         }
+    }
+
+    /** Lights a column again if a neighbour has arrived since it was last lit. */
+    private void settleLightIfUnsettled(
+            int chunkX, int chunkZ, BedrockDimension bedrockDimension, SentColumn column) {
+        if (column == null || !column.lightUnsettled) {
+            return;
+        }
+        column.lightUnsettled = false;
+        settleLight(chunkX, chunkZ, bedrockDimension, column.sections);
     }
 
     /** Resolves one edge of an already-sent column again, and sends whatever moved. */
@@ -1212,6 +1234,8 @@ final class JavaPlaySession {
         private final int[][] bedrockSections;
         /** One bit per side whose seam has been settled against a delivered neighbour. */
         private int settled;
+        /** Whether a neighbour has arrived since this column was last lit. */
+        private boolean lightUnsettled;
 
         private SentColumn(int[][] sections, int[][] bedrockSections) {
             this.sections = sections;
@@ -1221,6 +1245,15 @@ final class JavaPlaySession {
 
     private static long columnKey(int chunkX, int chunkZ) {
         return ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    /** The two halves of a column key, for the one caller that has the key and not the column. */
+    private static int columnX(long key) {
+        return (int) (key >> 32);
+    }
+
+    private static int columnZ(long key) {
+        return (int) key;
     }
 
     /** One column of sections while the backend is still delivering them. */
