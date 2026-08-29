@@ -260,6 +260,19 @@ final class BedrockMovementInput {
      * Sprint is the one that was costing whole blocks - a Java client sprints at 5.6 m/s where a
      * backend that was never told simulates a 4.3 m/s walk, so the two drifted apart by more than a
      * block a second for as long as the player ran.
+     *
+     * <p><b>Jump is said four ways and flight depends on all of them.</b> Captured off a real
+     * Bedrock client flying through this very proxy, the tick that starts a flight is
+     * {@code [JUMP_DOWN, JUMPING, WANT_UP, START_FLYING, BLOCK_BREAKING_DELAY_ENABLED,
+     * JUMP_PRESSED_RAW, JUMP_CURRENT_RAW]}; the tick after it drops the press edge and keeps
+     * {@code JUMP_CURRENT_RAW}; and letting go sends {@code JUMP_RELEASED_RAW} on its own. This side
+     * sent the first two of those and none of the rest, which is a backend that was told the player
+     * had started flying and never told they wanted to be up - and it went on simulating a fall
+     * underneath a client that was flying.
+     *
+     * <p>The sneak half is written the same way and is <b>unobserved</b>: the captured player never
+     * crouched, so {@code WANT_DOWN} and the raw sneak flags are symmetry rather than a reading. If
+     * descending misbehaves, that is the first place to look.
      */
     private void addHeldStates(EnumSet<PlayerAuthInputData> input, Keys keys, boolean wasOnGround) {
         if (keys.sprint()) {
@@ -276,6 +289,14 @@ final class BedrockMovementInput {
         if (keys.sneak()) {
             input.add(PlayerAuthInputData.SNEAKING);
             input.add(PlayerAuthInputData.SNEAK_DOWN);
+            // What a flying player crouching means, which is "go down".
+            input.add(PlayerAuthInputData.WANT_DOWN);
+            input.add(PlayerAuthInputData.SNEAK_CURRENT_RAW);
+            if (!wasSneaking) {
+                input.add(PlayerAuthInputData.SNEAK_PRESSED_RAW);
+            }
+        } else if (wasSneaking) {
+            input.add(PlayerAuthInputData.SNEAK_RELEASED_RAW);
         }
         if (keys.sneak() != wasSneaking) {
             input.add(keys.sneak()
@@ -287,10 +308,21 @@ final class BedrockMovementInput {
         if (keys.jump()) {
             input.add(PlayerAuthInputData.JUMPING);
             input.add(PlayerAuthInputData.JUMP_DOWN);
+            // The one the flight needed: held jump is a player asking to be higher, whether they
+            // are jumping off the ground or flying upward. A real client sends it on every such
+            // tick and this side sent it on none.
+            input.add(PlayerAuthInputData.WANT_UP);
+            input.add(PlayerAuthInputData.JUMP_CURRENT_RAW);
+            if (!wasJumping) {
+                input.add(PlayerAuthInputData.JUMP_PRESSED_RAW);
+            }
             // Only the tick a held jump can act on says so, which is the tick it is still standing.
             if (!wasJumping && wasOnGround) {
                 input.add(PlayerAuthInputData.START_JUMPING);
             }
+        } else if (wasJumping) {
+            // Letting go is its own tick, and it carries nothing else.
+            input.add(PlayerAuthInputData.JUMP_RELEASED_RAW);
         }
         wasJumping = keys.jump();
     }

@@ -6307,6 +6307,12 @@ public final class PluginTestMain {
      * real one is negative - {@code uniqueEntityId=-493921238969} in the capture this was built
      * from.
      */
+    /** Player Input {@code 0x2b}: which keys the client says are held this tick. */
+    private static byte[] playerInput(boolean jump, boolean sneak) {
+        int flags = (jump ? 0x10 : 0) | (sneak ? 0x20 : 0);
+        return new byte[] {0x2b, (byte) flags};
+    }
+
     /** The reason byte of a Change Game State, so its float can be read as the thing under test. */
     private static float skipReason(JavaPacketReader reader) throws Exception {
         equal(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, reader.readUnsignedByte(),
@@ -6414,20 +6420,6 @@ public final class PluginTestMain {
             equal(0.2f, after.readFloat(), "both of them");
             after.requireFullyRead();
 
-            // The player pressing space twice. Java says it as a whole abilities packet of which
-            // one bit is meant; Bedrock has no such packet and is asked for one ability.
-            client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
-            RequestAbilityPacket asked = awaitPacket(acceptor, RequestAbilityPacket.class,
-                    "a request to fly");
-            equal(Ability.FLYING, asked.getAbility(), "the ability asked for is flight");
-            equal(Ability.Type.BOOLEAN, asked.getType(), "asked as a boolean");
-            check(asked.isBoolValue(), "and asked for, not asked off");
-
-            client.send(new byte[] {0x28, 0x00}, FRAME_BYTES);
-            RequestAbilityPacket stopped = awaitPacket(acceptor, RequestAbilityPacket.class,
-                    "a request to stop flying");
-            check(!stopped.isBoolValue(), "landing is the same request the other way round");
-
             // Leaving creative for survival, which is what was broken live. The backend does not
             // necessarily say what the new mode allows - going the other way it said nothing at all
             // - so what the old mode allowed must not be resent on top of the new mode's defaults.
@@ -6453,14 +6445,14 @@ public final class PluginTestMain {
             equal((float) Java776Packets.GAME_MODE_ADVENTURE, back.readFloat(), "naming adventure");
             back.requireFullyRead();
 
-            // Nothing was applied on this side by either flight request: what the client is told is
-            // what the backend answers with, which here is the backend agreeing.
+            // A backend that does say the player is flying is relayed as it always was; whether it
+            // says so is its own business, and a real one says nothing at all about flight.
             acceptor.transport.get().sendToFrontend(abilitiesPacket(77L,
                     baseLayer(Set.of(Ability.MAY_FLY, Ability.FLYING, Ability.FLY_SPEED,
                                     Ability.WALK_SPEED),
                             Set.of(Ability.MAY_FLY, Ability.FLYING), 0.1f, 0.2f)));
             JavaPacketReader flying = new JavaPacketReader(client.read(FRAME_BYTES));
-            equal(0x40, flying.readVarInt(), "the backend's answer reaches the client");
+            equal(0x40, flying.readVarInt(), "the backend's word reaches the client");
             equal(Java776Packets.ABILITY_MAY_FLY | Java776Packets.ABILITY_FLYING,
                     flying.readUnsignedByte(), "and it is the backend that says they are flying");
         }
@@ -6490,31 +6482,77 @@ public final class PluginTestMain {
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
             client.send(teleportConfirm(1), FRAME_BYTES);
 
-            // Two taps of the space bar.
+            // Two taps of the space bar, with the key still held, which is what a real client is
+            // doing at the moment it starts a flight.
             client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
-            RequestAbilityPacket asked = awaitPacket(acceptor, RequestAbilityPacket.class,
-                    "the permission to fly");
-            equal(Ability.FLYING, asked.getAbility(), "which ability was asked for");
-            check(asked.isBoolValue(), "and it was asked for rather than off");
-
+            client.send(playerInput(true, false), FRAME_BYTES);
             client.send(positionRotation(8.5, 65, 9.5, 0, 0, false), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);
             PlayerAuthInputPacket rising = awaitPacket(acceptor, PlayerAuthInputPacket.class,
                     "the tick that carries the start of the flight");
-            check(rising.getInputData().contains(PlayerAuthInputData.START_FLYING),
+            Set<PlayerAuthInputData> flags = rising.getInputData();
+            check(flags.contains(PlayerAuthInputData.START_FLYING),
                     "the input the backend simulates from says the player started flying");
+            // The rest of what a real client sends on that same tick, read off a capture of one
+            // flying through this proxy. WANT_UP is the one whose absence left the backend
+            // simulating a fall underneath a client that was flying.
+            check(flags.contains(PlayerAuthInputData.WANT_UP), "and that they want to be higher");
+            check(flags.contains(PlayerAuthInputData.JUMPING), "with the jump named as a state");
+            check(flags.contains(PlayerAuthInputData.JUMP_DOWN), "and as a held key");
+            check(flags.contains(PlayerAuthInputData.JUMP_CURRENT_RAW), "and as a raw held key");
+            check(flags.contains(PlayerAuthInputData.JUMP_PRESSED_RAW),
+                    "and as the raw press that this tick is");
 
-            // And it rides exactly one tick, the way every other transition does.
+            // And no ability request at all: a real client sent 452 input packets and not one.
+            Thread.sleep(200);
+            BedrockPacket stray;
+            while ((stray = acceptor.connection.sent.poll()) != null) {
+                check(!(stray instanceof RequestAbilityPacket),
+                        "a real client never asks for the flying ability, so neither does this");
+            }
+
+            // The tick after it keeps the key held and drops the two edges, which is exactly what
+            // the captured client's next tick did.
             client.send(positionRotation(8.5, 66, 9.5, 0, 0, false), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);
-            PlayerAuthInputPacket next = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+            PlayerAuthInputPacket held = awaitPacket(acceptor, PlayerAuthInputPacket.class,
                     "the tick after it");
-            check(!next.getInputData().contains(PlayerAuthInputData.START_FLYING),
+            check(!held.getInputData().contains(PlayerAuthInputData.START_FLYING),
                     "a transition is not restated on every tick after it");
+            check(!held.getInputData().contains(PlayerAuthInputData.JUMP_PRESSED_RAW),
+                    "and neither is the press");
+            check(held.getInputData().contains(PlayerAuthInputData.JUMP_CURRENT_RAW),
+                    "but the key is still held");
+            check(held.getInputData().contains(PlayerAuthInputData.WANT_UP),
+                    "and they still want to be higher");
 
-            // Landing is the same thing the other way round.
+            // Letting go is its own tick and carries nothing else, the way the capture has it.
+            client.send(playerInput(false, false), FRAME_BYTES);
+            client.send(positionRotation(8.5, 66, 9.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket released = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+                    "the tick the key is let go on");
+            check(released.getInputData().contains(PlayerAuthInputData.JUMP_RELEASED_RAW),
+                    "the release is its own raw flag");
+            check(!released.getInputData().contains(PlayerAuthInputData.WANT_UP),
+                    "and a player who is not holding jump does not want to be higher");
+
+            // Crouching is written the same way, which is symmetry rather than a reading: the
+            // captured player never crouched.
+            client.send(playerInput(false, true), FRAME_BYTES);
+            client.send(positionRotation(8.5, 65, 9.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket sinking = awaitPacket(acceptor, PlayerAuthInputPacket.class,
+                    "the tick the player crouches on");
+            check(sinking.getInputData().contains(PlayerAuthInputData.WANT_DOWN),
+                    "a crouching player wants to be lower");
+            check(sinking.getInputData().contains(PlayerAuthInputData.SNEAK_PRESSED_RAW),
+                    "with the raw press");
+            check(sinking.getInputData().contains(PlayerAuthInputData.SNEAK_CURRENT_RAW),
+                    "and the raw held key");
+
+            // Stopping is the same flag the other way round.
             client.send(new byte[] {0x28, 0x00}, FRAME_BYTES);
-            awaitPacket(acceptor, RequestAbilityPacket.class, "the request to stop");
             client.send(positionRotation(8.5, 65, 9.5, 0, 0, true), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);
             PlayerAuthInputPacket landing = awaitPacket(acceptor, PlayerAuthInputPacket.class,

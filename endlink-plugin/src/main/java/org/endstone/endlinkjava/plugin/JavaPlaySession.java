@@ -11,7 +11,6 @@ import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
-import org.cloudburstmc.protocol.bedrock.data.Ability;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
@@ -19,7 +18,6 @@ import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
 import org.cloudburstmc.protocol.bedrock.packet.BlockPickRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
 import org.cloudburstmc.protocol.bedrock.packet.EntityPickRequestPacket;
-import org.cloudburstmc.protocol.bedrock.packet.RequestAbilityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
@@ -2299,20 +2297,13 @@ final class JavaPlaySession {
         if (!frontend.isOpen()) {
             return;
         }
-        RequestAbilityPacket request = new RequestAbilityPacket();
-        request.setAbility(Ability.FLYING);
-        request.setType(Ability.Type.BOOLEAN);
-        request.setBoolValue(packet.flying());
-        frontend.sendToProxy(request);
-        // And the same thing again on the next input tick, because the two say it to two different
-        // parts of the backend and only one of them moves the player. The request is the permission
-        // - it is answered, and the abilities that come back really do carry FLYING - but the
-        // backend simulates the player from the input it is sent, and an input that never says they
-        // started flying is a backend that keeps simulating a fall. That is a player who flies on
-        // their own screen and is dragged back to the ground about once a second: the log had them
-        // at y=70.27 and the backend at y=67.03, three blocks below and standing.
-        //
-        // Both halves are what a real client sends, and this side needs both for the same reason.
+        // One flag on the next input tick, and nothing else. A real Bedrock client flying through
+        // this proxy sent 452 input packets and not one RequestAbilityPacket: flight is started and
+        // stopped entirely through the input, and the backend never sends an abilities packet back
+        // for it either. Asking for the ability did work - the abilities came back carrying FLYING -
+        // and the player still could not fly, because the ability is not what the backend simulates
+        // from. It is not sent any more: a request a real client never makes is a state no backend
+        // is expecting.
         handshake.queueInputFlag(packet.flying()
                 ? PlayerAuthInputData.START_FLYING
                 : PlayerAuthInputData.STOP_FLYING);
