@@ -68,9 +68,12 @@ public final class Java776ServerboundDecoder {
             case 3 -> throw new JavaProtocolException("Transfer handshakes are not supported by the MVP");
             default -> throw new JavaProtocolException("Unknown handshake intent " + rawIntent);
         };
-        if (intent == HandshakeIntent.LOGIN && protocol != Java776ClientboundEncoder.PROTOCOL_VERSION) {
-            throw new JavaProtocolException("Login requires Java protocol 776");
-        }
+        // Which versions may log in is policy rather than parsing, and it is enforced one layer up,
+        // in JavaClientSession, immediately after the login phase is selected and before anything is
+        // spent on the connection. Refusing it here instead meant refusing it while the connection
+        // was still in the handshake phase, which has no disconnect packet of its own - so the
+        // client was closed on with nothing written and the player saw a reset with no reason,
+        // rather than the one number they can act on. The version travels on in the record.
         return new Handshake(protocol, address, port, intent);
     }
 

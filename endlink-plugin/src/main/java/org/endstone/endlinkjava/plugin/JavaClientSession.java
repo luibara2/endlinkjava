@@ -39,6 +39,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Packets.SelectedKnownPack
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.StatusRequest;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.UnhandledPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ServerboundDecoder;
+import org.endstone.endlinkjava.protocol.latest.LatestJavaProtocolAdapter;
 import org.endstone.endlinkjava.transport.JavaCompression;
 import org.endstone.endlinkjava.transport.JavaConnectionPhase;
 import org.endstone.endlinkjava.transport.JavaFrameDecoder;
@@ -180,8 +181,14 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 closeReason = "Status query complete";
             } else {
                 state.selectLogin();
-                handleLogin(handshake);
-                closeReason = LEAVE_REASON;
+                String wrongVersion = unsupportedProtocolMessage(handshake);
+                if (wrongVersion != null) {
+                    closeReason = wrongVersion;
+                    tryDisconnect(closeReason);
+                } else {
+                    handleLogin(handshake);
+                    closeReason = LEAVE_REASON;
+                }
             }
         } catch (SocketTimeoutException exception) {
             closeReason = "Java protocol timeout";
@@ -229,6 +236,34 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
         PingRequest ping = requirePacket(PingRequest.class, decoder.decode(state.inbound(), pingFrame), "status ping");
         writePacket(encoder.pingResponse(ping.payload()), PRE_AUTH_FRAME_BYTES);
+    }
+
+    /**
+     * Refuses a client that does not speak the one protocol this listener implements, by name.
+     *
+     * <p>The refusal itself is not new and never was missing - the decoder threw on a login
+     * handshake that named any other version, and `SUPPORT_MATRIX.md` has always said it would.
+     * **What was missing was the client ever being told.** The decoder runs while the connection is
+     * still in the handshake phase, and the handshake phase has no disconnect packet of its own, so
+     * the refusal was a socket closing with nothing written: the player saw a bare reset, and the
+     * one number that would have explained it - which version this server wants - was in the log and
+     * nowhere else.
+     *
+     * <p>So the check moved one layer up, from parsing to policy. It runs immediately after
+     * {@code selectLogin} and before anything is spent on the connection - no encryption request, no
+     * round trip to Mojang's session server, no frontend - so nothing about what is refused has
+     * changed, and now it is refused as a login disconnect the player can read.
+     *
+     * <p>This is also the first thing anyone testing with a client that is not 26.2 will hit, and a
+     * reset with no reason is an hour of looking in the wrong place.
+     */
+    private String unsupportedProtocolMessage(Handshake handshake) {
+        if (handshake.protocolVersion() == LatestJavaProtocolAdapter.PROTOCOL_VERSION) {
+            return null;
+        }
+        return "This server needs Minecraft " + LatestJavaProtocolAdapter.MINECRAFT_VERSION
+                + " (protocol " + LatestJavaProtocolAdapter.PROTOCOL_VERSION
+                + "); you connected with protocol " + handshake.protocolVersion();
     }
 
     private void handleLogin(Handshake handshake) throws IOException, AuthenticationException {

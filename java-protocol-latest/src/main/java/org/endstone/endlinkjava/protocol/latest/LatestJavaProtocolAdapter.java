@@ -13,6 +13,7 @@ import java.util.Set;
  */
 public final class LatestJavaProtocolAdapter implements JavaProtocolAdapter {
     public static final int PROTOCOL_VERSION = 776;
+    public static final String MINECRAFT_VERSION = "26.2";
 
     @Override
     public String id() {
@@ -26,7 +27,7 @@ public final class LatestJavaProtocolAdapter implements JavaProtocolAdapter {
 
     @Override
     public String minecraftVersion() {
-        return "26.2";
+        return MINECRAFT_VERSION;
     }
 
     @Override

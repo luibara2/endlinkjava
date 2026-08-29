@@ -213,6 +213,8 @@ public final class PluginTestMain {
         test("listener close cannot miss a concurrently accepted socket", this::listenerCloseAcceptRace);
         test("shutdown never writes after its terminal login packet", this::shutdownFinalPacketOrdering);
         test("listener shutdown hard closes after its encryption request", this::shutdownAfterEncryptionRequest);
+        test("a client on another protocol is refused at the handshake, by name",
+                this::unsupportedProtocolIsRefusedAtTheHandshake);
         test("malformed encryption response closes without plaintext", this::malformedEncryptionBoundary);
         test("partial encryption response closes without plaintext", this::partialEncryptionBoundary);
         test("absolute login deadline interrupts session verification", this::authenticationDeadline);
@@ -585,6 +587,33 @@ public final class PluginTestMain {
                 listener.close();
             }
         }
+    }
+
+    /**
+     * A client on any other protocol is refused at the handshake, by name, before it costs anything.
+     *
+     * <p>It was always refused - the decoder threw - but while the connection was still in the
+     * handshake phase, which has no disconnect packet, so the player saw a bare socket reset and the
+     * version that would have explained it went only to the log. This asserts all three properties
+     * that matter: the session verifier is never called, no frontend is opened, and the reason
+     * reaches the client naming both versions.
+     */
+    private void unsupportedProtocolIsRefusedAtTheHandshake() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        SessionVerifier unusedVerifier = request -> {
+            throw new AssertionError("an unsupported protocol must not invoke authentication");
+        };
+        try (JavaTcpListener listener = listener(acceptor, unusedVerifier);
+                Client client = Client.connect(listener.localAddress())) {
+            client.send(handshake(770, listener.localAddress().getPort(), 2), PRE_AUTH_FRAME_BYTES);
+            JavaPacketReader disconnect = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+            equal(0, disconnect.readVarInt(), "a login disconnect, so the client renders the reason");
+            String reason = disconnect.readString(512);
+            check(reason.contains("776") && reason.contains("770"),
+                    "which names the version wanted and the one that arrived, not "
+                            + reason);
+        }
+        equal(0, acceptor.openCalls.get(), "an unsupported protocol never opens an Endlink frontend");
     }
 
     private void malformedEncryptionBoundary() throws Exception {

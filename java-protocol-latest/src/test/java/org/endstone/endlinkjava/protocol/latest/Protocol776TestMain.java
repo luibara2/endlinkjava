@@ -109,10 +109,17 @@ public final class Protocol776TestMain {
         unknown[unknown.length - 1] = 0x04;
         expectProtocol(() -> decoder.decode(JavaConnectionPhase.HANDSHAKE, unknown), "unknown intent");
 
+        // A login handshake naming another version decodes, and carries that version, because which
+        // versions may log in is policy rather than parsing. It is refused one layer up, in
+        // JavaClientSession, immediately after the login phase is selected and before anything is
+        // spent on the connection - and refusing it there rather than here is what lets the player
+        // be told why, since the handshake phase has no disconnect packet of its own.
         byte[] oldLogin = packet.clone();
         oldLogin[1] = (byte) 0x87;
-        expectProtocol(() -> decoder.decode(JavaConnectionPhase.HANDSHAKE, oldLogin),
-                "login protocol mismatch");
+        Handshake old = require(Handshake.class,
+                decoder.decode(JavaConnectionPhase.HANDSHAKE, oldLogin).packet());
+        equal(775, old.protocolVersion(), "an older login protocol is carried, not thrown on");
+        equal(HandshakeIntent.LOGIN, old.intent(), "with its intent intact for the policy above");
 
         byte[] oldStatus = oldLogin.clone();
         oldStatus[oldStatus.length - 1] = 0x01;
