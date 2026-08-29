@@ -326,6 +326,8 @@ public final class PluginTestMain {
                 this::gameModeAndFlightRelay);
         test("a toggle of flight reaches the backend as an ability and as an input",
                 this::flightTogglesReachTheInput);
+        test("letting go while flying stops the client dead, the way the backend does",
+                this::lettingGoWhileFlyingStopsTheGlide);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -6560,6 +6562,81 @@ public final class PluginTestMain {
             check(landing.getInputData().contains(PlayerAuthInputData.STOP_FLYING),
                     "and the input says they stopped");
         }
+    }
+
+    /**
+     * Letting go of the keys while flying, which the two editions disagree about by ten blocks.
+     *
+     * <p>Measured on this wire, both clients at full sprint-flight, both letting go: Bedrock decays
+     * 0.990 to 0.338 to 0.115, a drag of 0.341 a tick and about half a block of coast; Java decays
+     * 1.007 to 0.900 to 0.901, a drag of 0.91 and about ten blocks. The backend simulates the first
+     * and the client does the second, so the correction closed a gap it should never have had.
+     *
+     * <p>The backend cannot help here - every {@code SetEntityMotionPacket} in a whole session was
+     * about some other entity - so the client is stopped from this side, and only while it is
+     * flying.
+     */
+    private void lettingGoWhileFlyingStopsTheGlide() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L, GameType.CREATIVE, 77L);
+            readJoinSequence(client, Java776Packets.GAME_MODE_CREATIVE);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            // Walking forward on the ground and letting go: Java's own friction settles that inside
+            // a block, so nothing is sent and the client's movement is left alone.
+            client.send(walkingForward(), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 10.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the walking tick");
+            client.send(playerInput(false, false), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 11.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the tick they let go on");
+            // Nothing is asserted by reading here, because a read that finds nothing poisons the
+            // stream. What proves it instead is that the very next packet the client is sent is the
+            // one the *flight* release produces: had the walking release produced one too, that
+            // would be read first and the assertion below would fail on it.
+
+            // Now flying, forward, and letting go of it.
+            client.send(new byte[] {0x28, 0x02}, FRAME_BYTES);
+            client.send(walkingForward(), FRAME_BYTES);
+            client.send(positionRotation(8.5, 80, 12.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the flying tick");
+
+            client.send(playerInput(false, false), FRAME_BYTES);
+            client.send(positionRotation(8.5, 80, 13.5, 0, 0, false), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            JavaPacketReader stop = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x48, stop.readVarInt(),
+                    "the flight release is the first thing the client is sent, so the walking one "
+                            + "sent nothing");
+            stop.readVarInt();                                  // teleport id
+            for (int index = 0; index < 3; index++) {
+                equal(0D, stop.readDouble(), "the player is not moved");
+            }
+            for (int index = 0; index < 3; index++) {
+                equal(0D, stop.readDouble(), "and their velocity becomes nothing");
+            }
+            equal(0F, stop.readFloat(), "with the yaw left alone");
+            equal(0F, stop.readFloat(), "and the pitch");
+            equal(0x1f, stop.readInt(), "every position bit relative and the deltas absolute");
+            stop.requireFullyRead();
+        }
+    }
+
+    /** Player Input {@code 0x2b} with the forward key held. */
+    private static byte[] walkingForward() {
+        return new byte[] {0x2b, 0x01};
     }
 
     private void bossBarsAreTranslated() throws Exception {

@@ -477,6 +477,15 @@ final class JavaPlaySession {
      * abilities packet carries this one.
      */
     private volatile long bedrockUniqueEntityId;
+    /**
+     * Whether the Java client says it is flying, which only the client itself knows.
+     *
+     * <p>Not read from the abilities: a backend never says a word about a flight, so the only
+     * statement of it on this wire is the client's own toggle.
+     */
+    private volatile boolean javaFlying;
+    /** Whether a walking key was held on the previous tick, guarded by {@link #positionLock}. */
+    private boolean wasHoldingDirection;
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
@@ -1659,6 +1668,7 @@ final class JavaPlaySession {
         if (!frontend.isOpen()) {
             return;
         }
+        boolean letGo;
         synchronized (positionLock) {
             if (!movementAccepted()) {
                 return;
@@ -1666,7 +1676,58 @@ final class JavaPlaySession {
             // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
             handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
                     horizontalCollision, heldKeys);
+            boolean holding = heldKeys != null && heldKeys.anyDirection();
+            letGo = javaFlying && wasHoldingDirection && !holding;
+            wasHoldingDirection = holding;
         }
+        if (letGo) {
+            stopTheFlightGlide();
+        }
+    }
+
+    /**
+     * Stops a flying Java client dead the moment it stops asking to move, because the backend does.
+     *
+     * <p>The two editions fly at the same speed and stop nothing like each other, which was measured
+     * on this wire rather than reasoned about - a real Bedrock client and this one, both at full
+     * sprint-flight, both letting go:
+     *
+     * <pre>
+     * Bedrock  0.990 -> 0.338 -> 0.115     drag 0.341 a tick, about half a block of coast
+     * Java     1.007 -> 0.900 -> 0.901     drag 0.91  a tick, about ten blocks of coast
+     * </pre>
+     *
+     * <p>Ten blocks against half a block is not a tolerance that can be widened - the correction
+     * bound is two blocks and would have to be twenty - and the backend never sends the player's own
+     * velocity, so there is nothing to relay either: every {@code SetEntityMotionPacket} in a whole
+     * session was {@code self=false}. What is left is to make the client stop the way the backend
+     * already believes it has, which is what this does: a velocity of nothing, sent as the relative
+     * position and absolute delta that {@link #onBackendVelocity} already uses.
+     *
+     * <p>It stops about half a block sooner than a Bedrock client would rather than ten blocks
+     * later, and it costs one packet per time the player lets go.
+     *
+     * <p>Only while flying. On the ground Java's own friction settles a sprint inside a block, which
+     * is well within the correction bound, and reaching into that would be interfering with
+     * movement that already works.
+     */
+    private void stopTheFlightGlide() {
+        synchronized (positionLock) {
+            if (!teleportAcknowledged) {
+                return;
+            }
+            int teleportId = nextTeleportId();
+            try {
+                channel.write(encoder.positionAndLook(teleportId, 0, 0, 0, 0, 0, 0, 0, 0,
+                        RELATIVE_EXCEPT_DELTA));
+                traceTeleport("sent " + teleportId + " (flight glide stopped)");
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not stop the Java client's flight glide: " + exception);
+                return;
+            }
+        }
+        logOnce("stopped a flight glide",
+                "stops a flying client dead when it lets go, the way the backend does");
     }
 
     private void sendChatToBackend(String message) {
@@ -2304,6 +2365,7 @@ final class JavaPlaySession {
         // and the player still could not fly, because the ability is not what the backend simulates
         // from. It is not sent any more: a request a real client never makes is a state no backend
         // is expecting.
+        javaFlying = packet.flying();
         handshake.queueInputFlag(packet.flying()
                 ? PlayerAuthInputData.START_FLYING
                 : PlayerAuthInputData.STOP_FLYING);

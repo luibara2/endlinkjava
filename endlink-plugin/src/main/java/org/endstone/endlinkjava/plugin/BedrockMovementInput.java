@@ -112,6 +112,11 @@ final class BedrockMovementInput {
         static final int SNEAK = 0x20;
         static final int SPRINT = 0x40;
 
+        /** Whether any of the four walking keys is held, which is what a glide outlives. */
+        boolean anyDirection() {
+            return forward || backward || left || right;
+        }
+
         static Keys of(int flags) {
             return new Keys(
                     (flags & FORWARD) != 0,
