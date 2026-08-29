@@ -4515,7 +4515,15 @@ final class JavaPlaySession {
             int[] itemIds = drawnAs(ingredient);
             if (itemIds.length == 0 && !ingredient.wantsNothing()) {
                 if (unnamed != null && ingredient.item() != null) {
-                    unnamed.add(BedrockInventory.nameOf(ingredient.asItem()));
+                    // The damage as it really is, wildcard and all. Written as "any" rather than
+                    // dropped, because whether a recipe wants one variant or the whole family is
+                    // most of what deciding the next entry needs.
+                    unnamed.add(ingredient.item().getIdentifier()
+                            + (ingredient.damage() == BedrockItemNames.ANY_DAMAGE
+                                    ? " damage=any"
+                                    : ingredient.damage() == 0
+                                            ? ""
+                                            : " damage=" + ingredient.damage()));
                 }
                 // An ingredient that wants something Java has no item for. Listing it would send a
                 // shorter requirement list than the recipe really has, and a requirement list the
@@ -4591,10 +4599,22 @@ final class JavaPlaySession {
         if (ingredient.item() == null) {
             return new int[0];
         }
-        int itemId = inventory.translate(ingredient.asItem())
-                .map(ItemStack::itemId)
-                .orElse(NO_ITEM);
-        return itemId == NO_ITEM ? new int[0] : new int[]{itemId};
+        // Every item the ingredient will take, not just the first. A recipe that accepts any log
+        // names the log once with the wildcard damage, and an entry offering only the oak one would
+        // tell a player carrying spruce that they cannot make what they can.
+        List<String> names = BedrockItemNames.javaIdentifiers(
+                ingredient.item().getIdentifier(), ingredient.damage());
+        int[] itemIds = new int[names.size()];
+        int found = 0;
+        for (String name : names) {
+            OptionalInt itemId = facts.itemId(name);
+            if (itemId.isPresent()) {
+                itemIds[found++] = itemId.getAsInt();
+            }
+        }
+        // All or nothing. Half a family is a requirement list that is quietly wrong rather than one
+        // that is honestly absent, and the caller leaves the recipe out for an empty one.
+        return found == names.size() && found > 0 ? itemIds : new int[0];
     }
 
     /**

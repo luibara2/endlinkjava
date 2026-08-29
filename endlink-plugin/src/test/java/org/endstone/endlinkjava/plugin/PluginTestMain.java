@@ -288,6 +288,8 @@ public final class PluginTestMain {
                 this::aRecipeWithNoMakingsIsDrawnAsAGhost);
         test("a recipe asking for less than another already asks for is not listed twice",
                 this::narrowerRepeatsAreNotListed);
+        test("every name the two editions disagree on really is a Java item",
+                this::everyRenamedItemIsRealAndResolves);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -4405,6 +4407,49 @@ public final class PluginTestMain {
             equal(0, book.readVarInt(),
                     "the general recipe is the one kept, because it is the one listed first");
         }
+    }
+
+    /**
+     * Every Java name written down for a Bedrock one is really an item, and resolves as intended.
+     *
+     * <p>The table those names live in is a judgement and cannot be anything else: nothing on the
+     * wire and nothing in the pinned server jar says that one edition's name means the other's - the
+     * backend sends its own names, the jar knows only Java's, and the pair is the one fact neither
+     * carries. So this is what can be checked rather than what one would like to check. A name that
+     * is not a Java item at all cannot survive a build, which is the failure that would otherwise
+     * show up as a recipe quietly missing from a player's book.
+     */
+    private void everyRenamedItemIsRealAndResolves() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        for (String name : BedrockItemNames.allJavaNames()) {
+            check(facts.itemId(name).isPresent(),
+                    name + " is written down as a Java item and the catalog has no such item");
+        }
+
+        // The 106 recipes this unblocked, one of each kind that blocked them.
+        equal("minecraft:terracotta",
+                BedrockItemNames.javaIdentifier("minecraft:hardened_clay", 0),
+                "a block both editions flattened and then called different things");
+        equal("minecraft:slime_block", BedrockItemNames.javaIdentifier("minecraft:slime", 0),
+                "and another, which is why the book offered a slime ball nobody could make");
+        equal("minecraft:spruce_log", BedrockItemNames.javaIdentifier("minecraft:log", 1),
+                "a variant Bedrock keeps in the damage value");
+        equal(4, BedrockItemNames.javaIdentifiers("minecraft:log", BedrockItemNames.ANY_DAMAGE)
+                        .size(),
+                "and all four of them where the recipe takes any, because an entry offering only the"
+                        + " first would tell a player carrying spruce they cannot make what they can");
+        equal(16, BedrockItemNames.javaIdentifiers("minecraft:bed", BedrockItemNames.ANY_DAMAGE)
+                        .size(),
+                "which is the same rule the beds already followed");
+        equal("minecraft:stick", BedrockItemNames.javaIdentifier("minecraft:stick", 0),
+                "while the great majority need no entry at all and cross unchanged");
+        check(BedrockItemNames.javaIdentifiers("minecraft:log", 9).isEmpty(),
+                "a damage value outside what its item allows names nothing, rather than the first"
+                        + " thing in the list");
+        equal("minecraft:lodestone_compass",
+                BedrockItemNames.javaIdentifier("minecraft:lodestone_compass", 0),
+                "and an item Java keeps in a component rather than in a name is left alone: a"
+                        + " compass that remembers a place is not a compass");
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */

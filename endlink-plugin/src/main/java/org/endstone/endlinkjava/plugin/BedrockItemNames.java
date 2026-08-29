@@ -4,25 +4,48 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * The Bedrock items that are still one item with a variant in their damage value.
+ * The Bedrock items the two editions do not call by the same name.
  *
  * <p>The two editions name an item the same way for the great majority of the registry, which is
- * what lets the join between them be a lookup by identifier rather than a hand-written table. The
- * exceptions are the items Bedrock never flattened: Java has sixteen beds and Bedrock has one,
- * called {@code minecraft:bed}, whose colour is the damage value. A lookup by identifier alone finds
- * no Java item for it at all, and the slot is drawn empty - which is what a TNT Run player saw where
- * the green bed that leaves the game should have been.
+ * what lets the join between them be a lookup by identifier rather than a hand-written table. What
+ * is left is two kinds of exception, and both are here.
  *
- * <p>Only the items that have actually been seen on the wire are here. A guess costs a player an
- * item drawn as the wrong one, and the log names every identifier that finds no counterpart -
- * <em>with its damage value</em> - so the next one to add is one line away rather than one
- * assumption away.
+ * <p><b>Items Bedrock never flattened.</b> Java has sixteen beds and Bedrock has one, called
+ * {@code minecraft:bed}, whose colour is the damage value; the same is true of its four logs, its
+ * two other logs and its six barks. A lookup by identifier alone finds no Java item for any of them
+ * and the slot is drawn empty - which is what a TNT Run player saw where the green bed that leaves
+ * the game should have been.
+ *
+ * <p><b>Items both editions flattened and named differently.</b> Bedrock's
+ * {@code minecraft:hardened_clay} is Java's {@code minecraft:terracotta}, and there are a handful
+ * more. These blocked 106 of this backend's crafting recipes from the recipe book, because a recipe
+ * with an ingredient this side cannot name cannot honestly be listed.
+ *
+ * <p><b>This table is a judgement and cannot be anything else.</b> Nothing on the wire and nothing
+ * in the pinned server jar states that one edition's name means the other's - the backend sends its
+ * own names, the jar knows only Java's, and the pair is the one fact neither of them carries. So
+ * every entry is written down rather than derived, and two things keep it honest: every Java name
+ * here is checked against the generated catalog by the test suite, so a name that is not an item at
+ * all cannot survive a build; and the log names every identifier that still finds no counterpart,
+ * <em>with its damage value</em>, so the next one to add is one line away rather than one assumption
+ * away.
  */
 final class BedrockItemNames {
+    /**
+     * The damage value that means "any of them", which an ingredient uses to accept a whole family.
+     *
+     * <p>A recipe that takes any log names the log once with this in its damage, so the answer for
+     * it is not one item but all of them - and a book entry that offered only the first would tell a
+     * player carrying spruce that they cannot make what they can.
+     */
+    static final int ANY_DAMAGE = 32_767;
+
     /**
      * The sixteen dye colours in the order both editions number them.
      *
@@ -35,34 +58,118 @@ final class BedrockItemNames {
             "light_gray", "cyan", "purple", "blue",
             "brown", "green", "red", "black");
 
-    /**
-     * The Bedrock items whose damage value is a dye colour, and the Java suffix that colour makes.
-     *
-     * <p>A bed is the one seen live. It is kept as a map rather than a special case because the
-     * shape is the point: the next such item is a line here, and getting the shape right once is
-     * what makes that true.
-     */
+    /** The Bedrock items whose damage value is a dye colour, and the Java suffix it makes. */
     private static final Map<String, String> COLOURED_BY_DAMAGE = Map.of(
             "minecraft:bed", "_bed");
+
+    /**
+     * The Bedrock items whose damage value is a variant, and the Java item each value names.
+     *
+     * <p>The three wood families Bedrock still keeps as one item apiece. The order is Bedrock's own
+     * numbering, and a value outside the list is left unnamed rather than guessed at - which is why
+     * the stripped variants, which Bedrock keeps elsewhere in the same item, are absent rather than
+     * approximated.
+     */
+    private static final Map<String, List<String>> VARIANTS_BY_DAMAGE = Map.of(
+            "minecraft:log", List.of(
+                    "minecraft:oak_log", "minecraft:spruce_log",
+                    "minecraft:birch_log", "minecraft:jungle_log"),
+            "minecraft:log2", List.of(
+                    "minecraft:acacia_log", "minecraft:dark_oak_log"),
+            "minecraft:wood", List.of(
+                    "minecraft:oak_wood", "minecraft:spruce_wood",
+                    "minecraft:birch_wood", "minecraft:jungle_wood",
+                    "minecraft:acacia_wood", "minecraft:dark_oak_wood"));
+
+    /**
+     * The items both editions flattened and then called different things.
+     *
+     * <p>Every one of these was named by the log as an ingredient no recipe could be listed for, and
+     * every one is the same block under two names rather than a near-enough substitute. What is
+     * deliberately absent is anything that is not: {@code minecraft:lodestone_compass} is a compass
+     * that remembers a place and Java keeps that in the item's components rather than in its name,
+     * so there is no Java item to point it at and a plain compass is not one.
+     */
+    private static final Map<String, String> RENAMED = renamed();
+
+    private static Map<String, String> renamed() {
+        Map<String, String> named = new LinkedHashMap<>();
+        named.put("minecraft:brick_block", "minecraft:bricks");
+        named.put("minecraft:end_bricks", "minecraft:end_stone_bricks");
+        named.put("minecraft:hardened_clay", "minecraft:terracotta");
+        named.put("minecraft:netherbrick", "minecraft:nether_brick");
+        named.put("minecraft:normal_stone_slab", "minecraft:stone_slab");
+        named.put("minecraft:red_nether_brick", "minecraft:red_nether_bricks");
+        named.put("minecraft:slime", "minecraft:slime_block");
+        named.put("minecraft:waxed_copper", "minecraft:waxed_copper_block");
+        return Map.copyOf(named);
+    }
 
     private BedrockItemNames() {
     }
 
+    /** Every Java name written down here, for the test that checks each one is really an item. */
+    static List<String> allJavaNames() {
+        List<String> names = new ArrayList<>(RENAMED.values());
+        for (List<String> variants : VARIANTS_BY_DAMAGE.values()) {
+            names.addAll(variants);
+        }
+        for (String suffix : COLOURED_BY_DAMAGE.values()) {
+            for (String colour : COLOURS) {
+                names.add("minecraft:" + colour + suffix);
+            }
+        }
+        return List.copyOf(names);
+    }
+
     /**
-     * The Java identifier for one Bedrock item, which is nearly always the identifier it arrived
-     * with.
+     * The Java identifier for one Bedrock item, which is nearly always the one it arrived with.
      *
-     * <p>A damage value outside the range its item allows falls back to the identifier unchanged,
-     * so an unexpected value is a slot the log names rather than a wrong item drawn.
+     * <p>The first of {@link #javaIdentifiers}: what a single slot holds is one item, whatever a
+     * recipe that accepts a family of them would take.
      */
     static String javaIdentifier(String bedrockIdentifier, int damage) {
+        List<String> names = javaIdentifiers(bedrockIdentifier, damage);
+        return names.isEmpty() ? bedrockIdentifier : names.get(0);
+    }
+
+    /**
+     * Every Java item one Bedrock item and damage value can be.
+     *
+     * <p>One of them for a named variant, all of them for the wildcard damage a recipe uses to
+     * accept a whole family, and the identifier unchanged for the great majority that need no entry
+     * here at all.
+     *
+     * <p>A damage value outside the range its item allows falls back to the identifier unchanged, so
+     * an unexpected value is a slot the log names rather than a wrong item drawn.
+     */
+    static List<String> javaIdentifiers(String bedrockIdentifier, int damage) {
         if (bedrockIdentifier == null) {
-            return null;
+            return List.of();
+        }
+        String renamed = RENAMED.get(bedrockIdentifier);
+        if (renamed != null) {
+            return List.of(renamed);
+        }
+        List<String> variants = VARIANTS_BY_DAMAGE.get(bedrockIdentifier);
+        if (variants != null) {
+            return oneOrAll(variants, damage);
         }
         String suffix = COLOURED_BY_DAMAGE.get(bedrockIdentifier);
-        if (suffix == null || damage < 0 || damage >= COLOURS.size()) {
-            return bedrockIdentifier;
+        if (suffix != null) {
+            List<String> coloured = new ArrayList<>(COLOURS.size());
+            for (String colour : COLOURS) {
+                coloured.add("minecraft:" + colour + suffix);
+            }
+            return oneOrAll(coloured, damage);
         }
-        return "minecraft:" + COLOURS.get(damage) + suffix;
+        return List.of(bedrockIdentifier);
+    }
+
+    private static List<String> oneOrAll(List<String> family, int damage) {
+        if (damage == ANY_DAMAGE) {
+            return family;
+        }
+        return damage >= 0 && damage < family.size() ? List.of(family.get(damage)) : List.of();
     }
 }
