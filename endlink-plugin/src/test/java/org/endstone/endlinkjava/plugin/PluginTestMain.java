@@ -262,6 +262,8 @@ public final class PluginTestMain {
                 this::correctionToleranceScalesWithSpeed);
         test("a client that claims an impossible speed does not widen its own tolerance",
                 this::claimedSpeedCannotWidenTheTolerance);
+        test("the backend's own speed is what the disagreement bound is scaled by",
+                this::theBackendsOwnSpeedScalesTheBound);
         test("a client that claims it never lands does not stay immune to corrections",
                 this::claimedFlightDoesNotOutlastALaunch);
         test("a Bedrock inventory becomes a Java one, hotbar and all", this::bedrockInventoryLayout);
@@ -5586,13 +5588,64 @@ public final class PluginTestMain {
      * at all and is refused rather than measured against now.
      */
     private static CorrectPlayerMovePredictionPacket correction(float x, float y, float z, long tick) {
+        return correction(x, y, z, tick, Vector3f.ZERO);
+    }
+
+    /** The same, carrying the backend's own velocity for the player, which is what scales the bound. */
+    private static CorrectPlayerMovePredictionPacket correction(
+            float x, float y, float z, long tick, Vector3f delta) {
         CorrectPlayerMovePredictionPacket packet = new CorrectPlayerMovePredictionPacket();
         packet.setPredictionType(PredictionType.PLAYER);
         packet.setPosition(Vector3f.from(x, y, z));
-        packet.setDelta(Vector3f.ZERO);
+        packet.setDelta(delta);
         packet.setOnGround(true);
         packet.setTick(tick);
         return packet;
+    }
+
+    /**
+     * When the backend says how fast it has the player going, that is what the bound is scaled by -
+     * and a client claiming to be faster gets a tighter bound rather than a looser one.
+     *
+     * <p>Measured against Meteor's speed module before this: a claimed 0.90 blocks a tick bought a
+     * 4.7-block tolerance, and seventeen corrections in one five-second window were all absorbed by
+     * it. The backend went on disagreeing throughout - that is what those seventeen *are* - so
+     * nothing was bypassed; what the claim bought was the cheat looking like it worked on the
+     * cheat's own screen. Here the client claims a forty-block tick and the backend answers with a
+     * velocity of almost nothing, and the correction lands.
+     */
+    private void theBackendsOwnSpeedScalesTheBound() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the standing tick");
+
+            // Forty blocks in one tick. Scaled by the client's own claim that would be a bound of
+            // five blocks even after the ceiling, and this correction would stand.
+            client.send(positionRotation(8.5, 64, -31.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the leaping tick");
+
+            // The backend's own answer: three blocks out, and it has the player barely moving.
+            acceptor.transport.get().sendToFrontend(
+                    correction(8.5F, 65.62F, -34.5F, 2L, Vector3f.from(0F, -0.0784F, 0F)));
+            Reposition pulled = readReposition(client);
+            check(Math.abs(pulled.z() + 34.5) < 1e-3,
+                    "the backend's own speed sets the bound, so claiming to be fast does not widen it");
+        }
     }
 
     /**

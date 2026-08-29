@@ -843,6 +843,7 @@ final class JavaPlaySession {
     private int correctionsMidLaunch;
     private int correctionsUnmatched;
     private double correctionWorstApart;
+    private double worstToleranceApplied;
     private int launchesForwarded;
     /** When the backend last threw the player, or zero. See {@link #LAUNCH_SETTLE_MILLIS}. */
     private long lastLaunchAt;
@@ -1908,6 +1909,31 @@ final class JavaPlaySession {
     }
 
     /**
+     * The speed the tolerance is scaled by: the backend's own, when it sends one.
+     *
+     * <p><b>The backend's velocity is a number the client cannot inflate, and the client's is not.</b>
+     * A correction carries the backend's own answer for how fast it has the player going, and using
+     * that closes a loop that using the client's own reported speed leaves open - a client moving
+     * faster than it should buys a tolerance in proportion, which is the thing it wanted. Measured
+     * against Meteor's speed module: a claimed 0.90 blocks a tick bought a 4.7-block tolerance and
+     * seventeen corrections in one five-second window were all absorbed by it, worst 3.12 blocks.
+     *
+     * <p>Nothing about that was a bypass - the backend went on disagreeing, which is what those
+     * seventeen corrections *are*, and it keeps the player where its own simulation has them
+     * whatever this side does with its answer. What it bought was the cheat looking like it worked
+     * on the cheat's own screen. Scaling by the backend's number instead means the faster a client
+     * claims to be going, the less tolerance it gets rather than more.
+     *
+     * <p>Falls back to the client's own capped speed when a correction carries no velocity, because
+     * a tolerance of two blocks flat is the thing the sprint-jump work already showed to be too
+     * tight. The reposition log names which of the two it used.
+     */
+    private double scalingSpeed(double dx, double dy, double dz) {
+        double backend = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        return backend > 0 ? Math.min(CORRECTION_SPEED_CEILING, backend) : countedSpeed();
+    }
+
+    /**
      * Whether the player is still in a launch the backend gave them.
      *
      * <p>Called under {@link #positionLock}. True for the settling time whatever they are standing
@@ -1981,8 +2007,9 @@ final class JavaPlaySession {
         String line = String.format(
                 "EndlinkJava movement over %.1fs: %d input ticks (%.1f/s, a real Bedrock client sends"
                         + " 20.0), tick gap mean %.1fms worst %.1fms; corrections %d seen, %d obeyed,"
-                        + " %d inside tolerance (%.1f at %.2f blocks a tick), %d mid-launch, %d too"
-                        + " soon, %d unmatched, worst %.2f blocks; %d launches",
+                        + " %d inside tolerance (widest applied %.1f, now %.1f at %.2f blocks a"
+                        + " tick), %d mid-launch, %d too soon, %d unmatched, worst %.2f blocks;"
+                        + " %d launches",
                 elapsedMillis / 1000.0,
                 inputTicksSent,
                 inputTicksSent * 1000.0 / elapsedMillis,
@@ -1991,6 +2018,7 @@ final class JavaPlaySession {
                 correctionsSeen,
                 correctionsObeyed,
                 correctionsInsideTolerance,
+                worstToleranceApplied,
                 MOVEMENT_CORRECTION_TOLERANCE
                         + countedSpeed() * CORRECTION_DIVERGENCE_TICKS,
                 countedSpeed(),
@@ -2010,6 +2038,7 @@ final class JavaPlaySession {
         correctionsTooSoon = 0;
         correctionsUnmatched = 0;
         correctionWorstApart = 0;
+        worstToleranceApplied = 0;
         launchesForwarded = 0;
         return line;
     }
@@ -3652,7 +3681,8 @@ final class JavaPlaySession {
                 correctionsSeen++;
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
-                        + countedSpeed() * CORRECTION_DIVERGENCE_TICKS;
+                        + scalingSpeed(dx, dy, dz) * CORRECTION_DIVERGENCE_TICKS;
+                worstToleranceApplied = Math.max(worstToleranceApplied, tolerance);
                 if (apart <= tolerance) {
                     correctionsInsideTolerance++;
                     return;
@@ -3673,10 +3703,11 @@ final class JavaPlaySession {
             detail = String.format(
                     "put the Java client where the backend has them (%s): (%.2f, %.2f, %.2f) rather"
                             + " than (%.2f, %.2f, %.2f), %.1f blocks apart at tick %s (tolerance"
-                            + " %.1f at %.2f blocks a tick), replaying (%.2f, %.2f, %.2f) of"
+                            + " %.1f at %.2f blocks a tick, %s), replaying (%.2f, %.2f, %.2f) of"
                             + " movement since",
                     why, newX + replayX, newY + replayY, newZ + replayZ, x, y, z, apart,
-                    atTick == null ? "now" : atTick, tolerance, countedSpeed(),
+                    atTick == null ? "now" : atTick, tolerance, scalingSpeed(dx, dy, dz),
+                    Math.sqrt(dx * dx + dy * dy + dz * dz) > 0 ? "the backend's" : "the client's",
                     replayX, replayY, replayZ);
             x = newX + replayX;
             y = newY + replayY;
