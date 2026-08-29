@@ -1035,9 +1035,14 @@ final class JavaPlaySession {
             // state it is sent, so the same decisions have to be made here or every corner in the
             // world is squared off and every fence line is a row of separate posts. Stairs go first:
             // whether a fence reaches out to a stair depends on the face that stair's corner leaves.
+            long stagedAt = System.nanoTime();
             ColumnNeighbourhood around = neighbourhood(chunkX, chunkZ, decoded);
             StairShapes.resolve(around, facts.blockStates());
-            BlockJoints.resolve(neighbourhood(chunkX, chunkZ, decoded), joints);
+            // The same neighbourhood: it holds references to the sections rather than copies of
+            // them, so the stairs it has just settled are what the joints are resolved against.
+            BlockJoints.resolve(around, joints);
+            stairAndJointNanos += System.nanoTime() - stagedAt;
+            stagedAt = System.nanoTime();
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
             for (int index = 0; index < bedrockDimension.sections(); index++) {
                 int[] blocks = index < decoded.length ? decoded[index] : null;
@@ -1052,9 +1057,12 @@ final class JavaPlaySession {
             // other side of a chunk boundary is not simply black.
             channel.write(chunkEncoder.levelChunkWithLight(column, around));
             channel.write(encoder.chunkBatchFinished(1));
+            lightAndEncodeNanos += System.nanoTime() - stagedAt;
             releaseLoadingScreen(chunkX, chunkZ);
             rememberBedrockColumn(chunkX, chunkZ, bedrockDecoded);
+            stagedAt = System.nanoTime();
             settleSeams(chunkX, chunkZ, bedrockDimension, decoded, bedrockDecoded);
+            seamNanos += System.nanoTime() - stagedAt;
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
         }
@@ -1623,6 +1631,18 @@ final class JavaPlaySession {
     /** How many packets are handled between one accounting of where the time went and the next. */
     private static final int PACKETS_PER_COST_REPORT = 500;
 
+    /**
+     * What the three stages of assembling one column have cost, in nanoseconds.
+     *
+     * <p>A column is the dearest thing this side does by a wide margin - thirty milliseconds against
+     * a twentieth of one for everything else - and it is what a backend switch sends a hundred of.
+     * Which of the three it goes into is not something the packet accounting can say, and it decides
+     * where any work on it would go.
+     */
+    private long stairAndJointNanos;
+    private long lightAndEncodeNanos;
+    private long seamNanos;
+
     /** What each kind of backend packet has cost, in nanoseconds, and how many there were. */
     private final Map<String, long[]> bedrockPacketCost = new LinkedHashMap<>();
     private int bedrockPacketsCosted;
@@ -1655,10 +1675,21 @@ final class JavaPlaySession {
                     .append(" = ").append(TimeUnit.NANOSECONDS.toMillis(entry.getValue()[1]))
                     .append("ms;");
         }
+        if (stairAndJointNanos + lightAndEncodeNanos + seamNanos > 0) {
+            line.append(" of which columns: stairs and joints ")
+                    .append(TimeUnit.NANOSECONDS.toMillis(stairAndJointNanos))
+                    .append("ms, light and encode ")
+                    .append(TimeUnit.NANOSECONDS.toMillis(lightAndEncodeNanos))
+                    .append("ms, seams ")
+                    .append(TimeUnit.NANOSECONDS.toMillis(seamNanos)).append("ms.");
+        }
         safeLog(line.toString());
         bedrockPacketCost.clear();
         bedrockPacketsCosted = 0;
         bedrockPacketNanos = 0;
+        stairAndJointNanos = 0;
+        lightAndEncodeNanos = 0;
+        seamNanos = 0;
     }
 
     private void handleBedrockPacket(BedrockPacket packet) {
