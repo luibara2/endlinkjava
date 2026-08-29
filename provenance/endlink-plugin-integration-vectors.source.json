@@ -100,13 +100,14 @@
       "Prove a recipe that asks for less than another already asks for is not listed as a second entry: the backend carries a general recipe and narrower copies of it - a crafting table from any plank and one from an oak plank - which are not equal and are the same entry to a player, while one asking for something no other entry accepts stays.",
       "Give the book its groups, which is what makes it behave the way a player expects rather than merely work: prove every kind of plank is drawn as one entry and a boat is not a plank, that a recipe Java groups with nothing is drawn on its own, and that an entry's group goes out as the group plus one so that group zero and no group are different bytes.",
       "Check every Java name written down for a Bedrock one against the generated catalog, which is what can be checked rather than what one would like to: nothing on the wire and nothing in the pinned jar says one edition's name means the other's, so the table is a judgement, and a name that is not a Java item at all must not survive a build. Prove a renamed block, a variant kept in a damage value, a whole family named by the wildcard damage, an out-of-range value naming nothing, and an item Java keeps in a component rather than a name being left alone.",
-      "Lay a recipe book entry out in one request rather than one per square, which is what made it visibly slower than the same click on a real Java server, and prove a second click supersedes the first rather than being refused as one already in flight."
+      "Lay a recipe book entry out in one request rather than one per square, which is what made it visibly slower than the same click on a real Java server, and prove a second click supersedes the first rather than being refused as one already in flight.",
+      "Shift-click a crafting result and prove it makes as many as the grid allows rather than the one the client predicted: Java repeats the move while the result slot still holds the same thing, and on a client that slot empties after the first because only a server refills it, so a client cannot say how many and the grid's barest square is the answer instead. Fill the grid by clicking planks into it, which is the only way it can be filled - a backend sends no inventory content for the UI container the grid lives in."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "8e61f2e63f522e3f2c473e851113cf1bc9430b4ac7b71974f054bc1e55dc0b80",
-    "size_bytes": 352405
+    "sha256": "97c49ed06298951323b68eba4108354885f64ea760d0c9daa24a5cfbc4c2e90c",
+    "size_bytes": 359672
   },
   "review": {
     "status": "approved",

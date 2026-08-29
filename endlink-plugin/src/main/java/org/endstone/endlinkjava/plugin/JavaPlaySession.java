@@ -4171,13 +4171,16 @@ final class JavaPlaySession {
     /**
      * How many times the click asks for the recipe to be made.
      *
-     * <p>Read from the client's own answer rather than worked out here. Shift-clicking a result
-     * crafts until the grid or the player's slots run out, and the client has already run that rule
-     * and sent what it believes every square of the grid will be left holding - so the difference is
-     * the number of crafts, for a plain pick-up as much as for a shift-click.
+     * <p>A plain pick-up is read from the client's own answer: it takes one craft onto the cursor
+     * and says so by the square it leaves one lighter. Bounded by what this side believes is in the
+     * grid, because the claim is the client's and a stale or mischievous one must not ask for more
+     * crafts than there are ingredients for.
      *
-     * <p>Bounded again by what this side believes is in the grid, because the claim is the client's:
-     * a stale or mischievous one cannot ask for more crafts than there are ingredients for.
+     * <p><b>A shift-click is not read from the client, because the client does not know.</b> Java
+     * repeats the move while the result slot still holds the same thing, and on a client that slot
+     * empties after the first - only a server refills it. So the client predicts one craft however
+     * many the grid could make, and a side that believed it made the player click again for every
+     * one of them. The answer is the grid's: as many as its barest square allows.
      */
     private int craftsAskedForLocked(
             JavaWindow window, JavaWindow.CraftingGrid grid, ContainerClick click) {
@@ -4196,7 +4199,12 @@ final class JavaPlaySession {
                 possible = Math.min(possible, held.getCount());
             }
         }
-        return possible == Integer.MAX_VALUE ? 0 : Math.max(1, Math.min(claimed, possible));
+        if (possible == Integer.MAX_VALUE) {
+            return 0;
+        }
+        return click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
+                ? possible
+                : Math.max(1, Math.min(claimed, possible));
     }
 
     /**

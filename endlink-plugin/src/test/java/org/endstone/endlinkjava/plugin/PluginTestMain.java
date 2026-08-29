@@ -278,6 +278,8 @@ public final class PluginTestMain {
                 this::gridsAreMatchedAgainstTheBackendsOwnRecipes);
         test("taking a crafting result asks the backend for the recipe",
                 this::takingACraftingResultAsksForTheRecipe);
+        test("shift-clicking a crafting result makes as many as the grid allows",
+                this::shiftClickingAResultCraftsAllOfThem);
         test("the recipe book is encoded the way the game encodes it",
                 this::theRecipeBookIsEncodedTheWayTheGameEncodesIt);
         test("a click on a recipe book entry is read", this::aRecipeBookClickIsRead);
@@ -3967,6 +3969,87 @@ public final class PluginTestMain {
     }
 
     /**
+     * Shift-clicking a crafting result makes as many as the grid allows, not one.
+     *
+     * <p>The client cannot say how many, and this is the whole of why. Java repeats the move while
+     * the result slot still holds the same thing, and on a client that slot empties after the first
+     * - only a server refills it. So a client predicts exactly one craft however many the grid could
+     * make, and a side that read the number off the client made the player shift-click once per
+     * item. The grid's barest square is the answer instead.
+     */
+    private void shiftClickingAResultCraftsAllOfThem() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            CraftingDataPacket recipes = new CraftingDataPacket();
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:stick", 1, 2,
+                    List.of(ingredient("minecraft:oak_planks"), ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:stick", 4)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1443, false,
+                    RecipeUnlockingRequirement.INVALID));
+            acceptor.transport.get().sendToFrontend(recipes);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:oak_planks", 6, 500));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket content = new InventoryContentPacket();
+            content.setContainerId(ContainerId.INVENTORY);
+            content.setContents(carried);
+            acceptor.transport.get().sendToFrontend(content);
+            equal(0x12, nextIgnoringTheRecipeBook(client).readVarInt(), "the window arrives");
+
+            // Three planks into each of the two squares, by clicking them there. It has to be done
+            // this way round: a backend sends no inventory content for the UI container the grid
+            // lives in, so the answer to the move that filled a square is the only word about it.
+            fillGridSquare(acceptor, client, 1, 28, 500, 3, 501, 628);
+            fillGridSquare(acceptor, client, 3, 30, 501, 0, 0, 630);
+
+            // Shift-click the result. The client claims one craft, because one is all it can
+            // predict: its own result slot empties and nothing on its side refills it.
+            client.send(containerClick(0, 0, 0, Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{0, 974, 0}, {1, 63, 2}, {3, 63, 2}}, null), FRAME_BYTES);
+
+            int crafted = 0;
+            for (int planks = 2; planks >= 0; planks--) {
+                ItemStackRequestPacket craft = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                        "a craft reaches the backend");
+                ItemStackRequestAction[] actions = craft.getRequests().get(0).getActions();
+                equal(1443, ((CraftRecipeAction) actions[0]).getRecipeNetworkId(),
+                        "the recipe the grid makes");
+                check(actions[actions.length - 1] instanceof PlaceAction,
+                        "and the result goes into the player's own slots rather than onto the"
+                                + " cursor, which is what a shift-click asks for");
+                crafted++;
+                acceptor.transport.get().sendToFrontend(accepted(
+                        craft.getRequests().get(0).getRequestId(),
+                        new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
+                                List.of(new ItemStackResponseSlot(28, 28, planks, planks == 0 ? 0
+                                                : 700 + planks, "", 0, ""),
+                                        new ItemStackResponseSlot(30, 30, planks, planks == 0 ? 0
+                                                : 800 + planks, "", 0, "")),
+                                new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
+            }
+            equal(3, crafted,
+                    "three of them, one per plank in the barest square - not the one the client"
+                            + " predicted, which is all a client can ever predict here");
+        }
+    }
+
+    /**
      * One plank moved out of the hotbar into one square of the player's own grid, answered.
      *
      * <p>The only way to put anything in the grid: a backend sends no contents for the UI container
@@ -4444,6 +4527,41 @@ public final class PluginTestMain {
                 BedrockItemNames.javaIdentifier("minecraft:lodestone_compass", 0),
                 "and an item Java keeps in a component rather than in a name is left alone: a"
                         + " compass that remembers a place is not a compass");
+    }
+
+    /**
+     * Moves three planks out of the first hotbar slot into one square of the player's own grid.
+     *
+     * <p>What the client is sent along the way is left in the socket rather than read: the recipe
+     * book arrives on a delay of its own and nothing here should be waiting on it.
+     */
+    private void fillGridSquare(
+            RecordingAcceptor acceptor,
+            Client client,
+            int javaGridSlot,
+            int bedrockGridSlot,
+            int heldNetId,
+            int remainingCount,
+            int remainingNetId,
+            int placedNetId
+    ) throws Exception {
+        client.send(containerClick(0, javaGridSlot, 0, Java776Packets.ContainerClickKind.PICKUP,
+                new int[][] {{36, 63, remainingCount}, {javaGridSlot, 63, 3}}, null), FRAME_BYTES);
+        ItemStackRequestPacket request = awaitPacket(
+                acceptor, ItemStackRequestPacket.class, "the planks reach the backend");
+        PlaceAction place = (PlaceAction) request.getRequests().get(0).getActions()[0];
+        equal(bedrockGridSlot, place.getDestination().getSlot(), "into the square that was clicked");
+        equal(heldNetId, place.getSource().getStackNetworkId(), "out of the stack the backend named");
+        acceptor.transport.get().sendToFrontend(accepted(
+                request.getRequests().get(0).getRequestId(),
+                new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                        List.of(new ItemStackResponseSlot(0, 0, remainingCount, remainingNetId,
+                                "", 0, "")),
+                        new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                new ItemStackResponseContainer(ContainerSlotType.CRAFTING_INPUT,
+                        List.of(new ItemStackResponseSlot(bedrockGridSlot, bedrockGridSlot, 3,
+                                placedNetId, "", 0, "")),
+                        new FullContainerName(ContainerSlotType.CRAFTING_INPUT, null))));
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */
