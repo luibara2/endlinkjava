@@ -136,9 +136,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -147,6 +145,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -4216,33 +4215,30 @@ final class JavaPlaySession {
         if (listed.isEmpty()) {
             return;
         }
-        List<Java776ClientboundEncoder.RecipeBookEntry> batch = new ArrayList<>();
-        Set<String> alreadyListed = new HashSet<>();
-        int sent = 0;
+        List<Java776ClientboundEncoder.RecipeBookEntry> drawable = new ArrayList<>();
+        Set<String> unnamed = new TreeSet<>();
         int unnameable = 0;
-        int repeated = 0;
+        for (int index = 0; index < listed.size(); index++) {
+            Java776ClientboundEncoder.RecipeBookEntry entry =
+                    bookEntry(index, listed.get(index), stationItemId, unnamed);
+            if (entry == null) {
+                unnameable++;
+            } else {
+                drawable.add(entry);
+            }
+        }
+        List<Java776ClientboundEncoder.RecipeBookEntry> kept = withoutNarrowerRepeats(drawable);
+        int sent = 0;
         try {
             channel.write(encoder.recipeBookSettings());
-            for (int index = 0; index < listed.size(); index++) {
-                Java776ClientboundEncoder.RecipeBookEntry entry =
-                        bookEntry(index, listed.get(index), stationItemId);
-                if (entry == null) {
-                    unnameable++;
-                } else if (!alreadyListed.add(madeOf(entry))) {
-                    // The same thing, made the same way, listed twice. Bedrock's list carries
-                    // several of those - two ways of making a crafting table among them - and Java
-                    // draws each entry separately, so the book showed the same block twice over.
-                    repeated++;
-                } else {
-                    batch.add(entry);
-                }
-                boolean full = batch.size() >= Java776ClientboundEncoder.MAX_RECIPE_BOOK_ENTRIES;
-                if (full || index == listed.size() - 1) {
-                    if (!batch.isEmpty()) {
-                        channel.write(encoder.recipeBookAdd(batch, sent == 0));
-                        sent += batch.size();
-                        batch.clear();
-                    }
+            List<Java776ClientboundEncoder.RecipeBookEntry> batch = new ArrayList<>();
+            for (int index = 0; index < kept.size(); index++) {
+                batch.add(kept.get(index));
+                if (batch.size() >= Java776ClientboundEncoder.MAX_RECIPE_BOOK_ENTRIES
+                        || index == kept.size() - 1) {
+                    channel.write(encoder.recipeBookAdd(batch, sent == 0));
+                    sent += batch.size();
+                    batch.clear();
                 }
             }
         } catch (IOException | RuntimeException exception) {
@@ -4251,29 +4247,100 @@ final class JavaPlaySession {
         }
         safeLog("EndlinkJava listed " + sent + " recipes in the Java recipe book ("
                 + unnameable + " left out for naming an item Java has none of, "
-                + repeated + " for being the same as one already listed)");
+                + (drawable.size() - kept.size())
+                + " for asking for less than another entry already asks for)");
+        if (!unnamed.isEmpty()) {
+            // Named, not counted. Every one of these is an item the two editions call different
+            // things, and the only way to put its recipes back in the book is to know which.
+            safeLog("EndlinkJava has no Java item for these backend items, so their recipes are not"
+                    + " in the book: " + String.join(", ", unnamed));
+        }
     }
 
     /**
-     * What makes two book entries the same entry: the same thing, out of the same items.
+     * Drops an entry that asks for less than another entry making the same thing already asks for.
      *
-     * <p>Not the recipe's own identity, and deliberately not its shape either. Bedrock's list
-     * carries the crafting table twice over, written two ways, and Java draws every entry it is
-     * given - so the book showed the same block twice with nothing to tell them apart. Two recipes
-     * that make the same thing out of the same items are one entry to a player whichever way round
-     * the backend wrote them, and where the arrangement really does matter the result differs, which
-     * this key carries.
+     * <p>Bedrock's list carries a general recipe and then narrower copies of it. The crafting table
+     * is the one a player noticed: {@code WorkBench_recipeId} takes any plank and
+     * {@code WorkBench_recipeId_from_oak} takes an oak one, so they are not the same recipe and an
+     * exact comparison kept both - and the book showed two crafting tables.
+     *
+     * <p>The rule is coverage rather than equality. Where one entry accepts everything another
+     * accepts, square for square, the narrower one can make nothing the wider one cannot, and it is
+     * the same entry to a player. Two that accept exactly the same things cover each other, and the
+     * first is the one kept.
      */
-    private static String madeOf(Java776ClientboundEncoder.RecipeBookEntry entry) {
-        List<String> wanted = new ArrayList<>(entry.ingredients().size());
-        for (Java776ClientboundEncoder.RecipeSlot ingredient : entry.ingredients()) {
-            if (ingredient.itemIds().length > 0) {
-                wanted.add(Arrays.toString(ingredient.itemIds()));
+    private static List<Java776ClientboundEncoder.RecipeBookEntry> withoutNarrowerRepeats(
+            List<Java776ClientboundEncoder.RecipeBookEntry> entries) {
+        Map<String, List<Integer>> byResult = new LinkedHashMap<>();
+        for (int index = 0; index < entries.size(); index++) {
+            byResult.computeIfAbsent(makes(entries.get(index)), key -> new ArrayList<>()).add(index);
+        }
+        List<Java776ClientboundEncoder.RecipeBookEntry> kept = new ArrayList<>(entries.size());
+        for (int index = 0; index < entries.size(); index++) {
+            Java776ClientboundEncoder.RecipeBookEntry entry = entries.get(index);
+            boolean redundant = false;
+            for (int other : byResult.get(makes(entry))) {
+                if (other == index || !covers(entries.get(other), entry)) {
+                    continue;
+                }
+                // Where the two cover each other they are the same entry, and the first one wins.
+                if (other < index || !covers(entry, entries.get(other))) {
+                    redundant = true;
+                    break;
+                }
+            }
+            if (!redundant) {
+                kept.add(entry);
             }
         }
-        // Sorted, because the same ingredients in a different order are the same ingredients.
-        Collections.sort(wanted);
-        return Arrays.toString(entry.result().itemIds()) + wanted;
+        return kept;
+    }
+
+    /** What an entry makes, which is the only thing two entries must share to be compared. */
+    private static String makes(Java776ClientboundEncoder.RecipeBookEntry entry) {
+        return Arrays.toString(entry.result().itemIds());
+    }
+
+    /**
+     * Whether everything the second entry accepts, the first accepts too.
+     *
+     * <p>Compared square for square rather than as a set, which is the conservative way round: a
+     * shapeless recipe whose ingredients the backend happened to list in another order is left
+     * alone rather than wrongly merged away.
+     */
+    private static boolean covers(
+            Java776ClientboundEncoder.RecipeBookEntry wider,
+            Java776ClientboundEncoder.RecipeBookEntry narrower) {
+        if (wider.shaped() != narrower.shaped()
+                || wider.width() != narrower.width()
+                || wider.height() != narrower.height()
+                || wider.ingredients().size() != narrower.ingredients().size()) {
+            return false;
+        }
+        for (int square = 0; square < wider.ingredients().size(); square++) {
+            int[] accepted = wider.ingredients().get(square).itemIds();
+            int[] wanted = narrower.ingredients().get(square).itemIds();
+            if (wanted.length == 0 || accepted.length == 0) {
+                if (wanted.length != accepted.length) {
+                    return false;
+                }
+                continue;
+            }
+            for (int itemId : wanted) {
+                boolean found = false;
+                for (int candidate : accepted) {
+                    if (candidate == itemId) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** What {@link Java776Facts#itemId} answers with when Java has no item of that name. */
@@ -4287,7 +4354,7 @@ final class JavaPlaySession {
      * than one fewer entry.
      */
     private Java776ClientboundEncoder.RecipeBookEntry bookEntry(
-            int displayId, BedrockRecipes.Recipe recipe, int stationItemId) {
+            int displayId, BedrockRecipes.Recipe recipe, int stationItemId, Set<String> unnamed) {
         int resultItemId = inventory.translate(recipe.result())
                 .map(ItemStack::itemId)
                 .orElse(NO_ITEM);
@@ -4299,6 +4366,9 @@ final class JavaPlaySession {
         for (BedrockRecipes.Ingredient ingredient : recipe.ingredients()) {
             int[] itemIds = drawnAs(ingredient);
             if (itemIds.length == 0 && !ingredient.wantsNothing()) {
+                if (unnamed != null && ingredient.item() != null) {
+                    unnamed.add(BedrockInventory.nameOf(ingredient.asItem()));
+                }
                 // An ingredient that wants something Java has no item for. Listing it would send a
                 // shorter requirement list than the recipe really has, and a requirement list the
                 // player's pack trivially satisfies is an entry the client draws as craftable - so
@@ -4400,17 +4470,19 @@ final class JavaPlaySession {
             } else {
                 currentWindow = window;
                 currentMove = 0;
-                currentMoves = layOutLocked(window, grid, recipe, place.useMaxItems());
+                LaidOut laidOut = layOutLocked(window, grid, recipe, place.useMaxItems());
+                currentMoves = laidOut.moves();
                 plan = !currentMoves.isEmpty();
-                outcome = plan
+                outcome = laidOut.placed()
                         ? "laid " + recipe.id() + " out in " + currentMoves.size() + " moves"
                         : "could not find what " + recipe.id() + " is made of, so it is drawn as a"
-                                + " ghost";
+                                + " ghost over a grid emptied in " + currentMoves.size() + " moves";
                 if (plan && window.javaWindowId() == PLAYER_WINDOW) {
                     openBackendInventoryLocked();
-                } else if (!plan) {
+                }
+                if (!laidOut.placed()) {
                     ghost = bookEntry(place.recipeDisplayId(), recipe,
-                            facts.itemId("minecraft:crafting_table").orElse(NO_ITEM));
+                            facts.itemId("minecraft:crafting_table").orElse(NO_ITEM), null);
                 }
             }
         }
@@ -4421,10 +4493,6 @@ final class JavaPlaySession {
         // The client has drawn nothing yet, but it is about to be sent a window either way: the one
         // the recipe produced, or the one it already had when nothing could be laid out.
         notePredictedInventoryChange();
-        if (plan) {
-            driveItemRequests();
-            return;
-        }
         if (ghost != null) {
             // What a Java player expects of a recipe they have not got the makings of: the squares
             // drawn faintly, with the ones they are missing marked. The client draws none of that
@@ -4435,7 +4503,11 @@ final class JavaPlaySession {
                 safeLog("Could not draw a ghost recipe: " + exception);
             }
         }
-        sendOpenWindows();
+        if (plan) {
+            driveItemRequests();
+        } else {
+            sendOpenWindows();
+        }
     }
 
     /**
@@ -4449,7 +4521,17 @@ final class JavaPlaySession {
      * It is grown a round at a time rather than worked out in one go: a square may draw on a stack
      * another square is already drawing on, and a round that cannot be completed is not taken.
      */
-    private List<WindowClickPlan.Move> layOutLocked(
+    /**
+     * What a book click comes to: the moves to make, and whether the recipe itself was laid out.
+     *
+     * <p>The two are not the same. A click on a recipe the player has not got the makings of still
+     * takes what is in the grid back to the pack - which is what a Java server does, and what makes
+     * the grid stop holding the last recipe when the next one cannot be made.
+     */
+    private record LaidOut(List<WindowClickPlan.Move> moves, boolean placed) {
+    }
+
+    private LaidOut layOutLocked(
             JavaWindow window,
             JavaWindow.CraftingGrid grid,
             BedrockRecipes.Recipe recipe,
@@ -4471,7 +4553,7 @@ final class JavaPlaySession {
             int destination = whereItFitsLocked(window, simulated, held);
             if (destination == NOWHERE) {
                 // Nowhere to put what is already there, so nothing can be laid out.
-                return List.of();
+                return new LaidOut(List.of(), false);
             }
             moves.add(new WindowClickPlan.Move(gridSlot, destination, held.getCount(), false));
             ItemData landing = simulated.get(destination);
@@ -4493,7 +4575,8 @@ final class JavaPlaySession {
                 break;
             }
         }
-        return rounds == 0 ? List.of() : List.copyOf(moves);
+        // The clearing stands whether or not anything could be laid out on top of it.
+        return new LaidOut(List.copyOf(moves), rounds > 0);
     }
 
     /**

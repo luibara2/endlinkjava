@@ -286,6 +286,8 @@ public final class PluginTestMain {
                 this::theRecipeBookLeavesOutWhatItCannotName);
         test("a recipe with no makings is drawn as a ghost, under its own tab",
                 this::aRecipeWithNoMakingsIsDrawnAsAGhost);
+        test("a recipe asking for less than another already asks for is not listed twice",
+                this::narrowerRepeatsAreNotListed);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -4319,6 +4321,71 @@ public final class PluginTestMain {
         check(facts.recipeBookTab(facts.itemId("minecraft:crafting_table").getAsInt()).isEmpty(),
                 "and an uncategorised recipe has no tab of its own, which is the miscellaneous one"
                         + " on both editions");
+    }
+
+    /**
+     * A recipe that asks for less than another already asks for is not a second entry.
+     *
+     * <p>Bedrock's list carries a general recipe and then narrower copies of it, and a player found
+     * the one that shows: the crafting table appeared twice. {@code WorkBench_recipeId} takes any
+     * plank and {@code WorkBench_recipeId_from_oak} takes an oak one, so the two are genuinely
+     * different recipes and comparing them for equality kept both.
+     *
+     * <p>The rule is coverage. Where one entry accepts everything another accepts, square for
+     * square, the narrower can make nothing the wider cannot and it is the same entry to a player -
+     * while a recipe that accepts something the other does not is its own entry and stays.
+     */
+    private void narrowerRepeatsAreNotListed() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            CraftingDataPacket recipes = new CraftingDataPacket();
+            // Any plank, which is what the backend's general crafting table recipe takes.
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:WorkBench_recipeId", 1, 1,
+                    List.of(new ItemDescriptorWithCount(
+                            new ItemTagDescriptor("minecraft:planks"), 1)),
+                    List.of(bedrockItem("minecraft:crafting_table", 1)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 1, false,
+                    RecipeUnlockingRequirement.INVALID));
+            // The same thing out of one particular plank, which the tag already accepts.
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "minecraft:WorkBench_recipeId_from_oak", 1, 1,
+                    List.of(ingredient("minecraft:oak_planks")),
+                    List.of(bedrockItem("minecraft:crafting_table", 1)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 2, false,
+                    RecipeUnlockingRequirement.INVALID));
+            // The same thing out of something the tag does not accept, which is its own entry.
+            recipes.getShapedData().add(ShapedRecipeData.shaped(
+                    "test:from_stone", 1, 1,
+                    List.of(ingredient("minecraft:stone")),
+                    List.of(bedrockItem("minecraft:crafting_table", 1)), UUID.randomUUID(),
+                    BedrockRecipes.CRAFTING_TABLE, 0, 3, false,
+                    RecipeUnlockingRequirement.INVALID));
+            acceptor.transport.get().sendToFrontend(recipes);
+
+            equal(0x4c, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the settings come first");
+            JavaPacketReader book = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x4a, book.readVarInt(), "and then the entries");
+            equal(2, book.readVarInt(),
+                    "two of the three: the oak-only crafting table can make nothing the any-plank"
+                            + " one cannot, and the stone one asks for something no other entry"
+                            + " accepts");
+            equal(0, book.readVarInt(),
+                    "the general recipe is the one kept, because it is the one listed first");
+        }
     }
 
     /** One Bedrock item with the stack network id a backend would have given it. */
