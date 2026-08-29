@@ -22,6 +22,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryAct
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryTransactionType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.ItemUseTransaction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.LegacySetItemSlotData;
 import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
@@ -98,7 +99,7 @@ final class BedrockItemActions {
         transaction.setBlockPosition(Vector3i.ZERO);
         transaction.setBlockFace(NO_BLOCK_FACE);
         transaction.setHotbarSlot(hotbarSlot);
-        transaction.setItemInHand(item == null ? ItemData.AIR : item);
+        transaction.setItemInHand(inHand(item));
         transaction.setPlayerPosition(eyePosition);
         transaction.setClickPosition(Vector3f.ZERO);
         transaction.setBlockDefinition(NO_BLOCK);
@@ -110,20 +111,43 @@ final class BedrockItemActions {
     /**
      * Using the held item on a block.
      *
-     * <p>{@code clickPosition} is where on the block the ray landed, each axis from the block's own
+     * <p>{@code blockPosition} is the block the ray hit and {@code clickedBlockRuntimeId} is the
+     * backend's own id for it. The two go together: <b>a use that names a block the backend does
+     * not agree is there is discarded whole</b> - silently, with the inventory and the blocks around
+     * the position resent as though nothing had been asked. This side sent zero for that id, which
+     * is no block at all, so every placement onto anything solid was thrown away.
+     *
+     * <p>That is what a player was seeing. Aim at the ground and nothing happens, because the ground
+     * is named and the name is empty. Click twice fast and the first one lands, because the client
+     * drew its own prediction a block up and the second click's ray hit that - and a position the
+     * backend also thought was empty is a position it agrees about.
+     *
+     * <p>Where the block goes is then the backend's decision, not this one's: into the named block
+     * when it is one a placement replaces - air, water, a plant, a snow layer - and onto the face
+     * otherwise. It has a case per block that no table here would carry, and it is made against the
+     * backend's own world rather than against a copy of it. A capture beside a real client shows
+     * both halves in one run: dirt named onto a short grass twice, and then named onto the dirt
+     * that had replaced it, stepping up.
+     *
+     * <p>The id cannot be derived from what a Java client sends. The block mapping runs from Bedrock
+     * to Java and not back, and the states this side works out for itself - a stair's corner, a
+     * fence's arms - were never in it either way. So the backend's own ids are kept beside the
+     * translation for the columns around the player and read back here.
+     *
+     * <p>{@code clickPosition} is where on that block the ray landed, each axis from the block's own
      * corner. Java sends exactly that quantity in its block hit result, so it crosses unchanged.
      *
-     * <p>The block definition is the one field of the capture this does not reproduce: a real client
-     * names the block it believes it clicked, and this side has only the Java state it sent, not the
-     * Bedrock runtime id behind it. It is the client's prediction rather than the instruction, and
-     * the prediction here is {@code FAILURE} either way, so the server decides from the position and
-     * the face - which are right.
+     * <p>The prediction is {@code SUCCESS}: a Java client only sends {@code use_item_on} for an
+     * interaction it has already drawn locally, so it is a true statement about what the player's
+     * own client did rather than an optimistic one.
      */
     static InventoryTransactionPacket useOnBlock(
+            int legacyRequestId,
             int hotbarSlot,
             ItemData item,
             Vector3f eyePosition,
             Vector3i blockPosition,
+            int clickedBlockRuntimeId,
             int face,
             Vector3f clickPosition
     ) {
@@ -133,13 +157,117 @@ final class BedrockItemActions {
         transaction.setBlockPosition(blockPosition);
         transaction.setBlockFace(face);
         transaction.setHotbarSlot(hotbarSlot);
-        transaction.setItemInHand(item == null ? ItemData.AIR : item);
+        transaction.setItemInHand(inHand(item));
         transaction.setPlayerPosition(eyePosition);
         transaction.setClickPosition(clickPosition);
-        transaction.setBlockDefinition(NO_BLOCK);
+        transaction.setBlockDefinition(() -> clickedBlockRuntimeId);
         transaction.setTriggerType(ItemUseTransaction.TriggerType.PLAYER_INPUT);
-        transaction.setClientInteractPrediction(ItemUseTransaction.PredictedResult.FAILURE);
+        transaction.setClientInteractPrediction(ItemUseTransaction.PredictedResult.SUCCESS);
+        if (placesABlock(item)) {
+            declarePlacement(transaction, legacyRequestId, hotbarSlot, item);
+        }
         return transaction;
+    }
+
+    /**
+     * Whether a use of this item is going to take one of it out of the hand.
+     *
+     * <p>An item that carries a block definition is an item that is a block, which is the whole of
+     * what separates a use that places something from a use that opens a door. It is the backend's
+     * own field, filled in by the backend for exactly those items, so nothing is guessed here.
+     *
+     * <p>The distinction matters because only the placement half is changed. A door, a button and a
+     * chest are opened by a use that has never carried a legacy request and has always worked, and
+     * a use that claimed an inventory change where none happens would be a new way to be wrong.
+     */
+    private static boolean placesABlock(ItemData item) {
+        return item != null && !item.isNull() && item.getBlockDefinition() != null;
+    }
+
+    /**
+     * Says, the way a real client says it, that this use is going to cost the player one of what
+     * they are holding.
+     *
+     * <p>Three fields that this side sent empty and a real client never does. The capture is the
+     * argument: every {@code ITEM_USE} the backend <em>applied</em> carried a legacy request id, one
+     * slot and one action, and the ones it ignored carried none of the three - and this side sent
+     * none of the three for every placement, including the ones the backend ignored.
+     *
+     * <p>What they are for is the inventory rather than the block. The backend runs a server
+     * authoritative inventory ({@code inventoriesServerAuth=true} in its own Start Game), so a
+     * transaction that would take something out of a slot has to name the slot it will come out of
+     * and carry an id to be answered by. Without them the transaction asks the backend to place a
+     * block and take nothing for it, which is not a thing the backend will do.
+     *
+     * <p>The id is the client's own and it numbers them negative, descending and even - the capture
+     * shows {@code -292}, {@code -296}, {@code -300}. Even is not decoration: the codec writes the
+     * slot list only when the id is both below {@code -1} and even, so an odd id is an id whose
+     * slots never reach the wire.
+     */
+    private static void declarePlacement(
+            InventoryTransactionPacket transaction, int legacyRequestId, int hotbarSlot, ItemData item) {
+        transaction.setLegacyRequestId(legacyRequestId);
+        transaction.getLegacySlots().add(new LegacySetItemSlotData(
+                ContainerId.INVENTORY, new byte[]{(byte) hotbarSlot}));
+        int remaining = item.getCount() - 1;
+        transaction.getActions().add(new InventoryActionData(
+                InventorySource.fromContainerWindowId(ContainerId.INVENTORY),
+                hotbarSlot,
+                item,
+                remaining <= 0 ? ItemData.AIR : whatIsLeft(item, remaining)));
+    }
+
+    /**
+     * What the slot holds after one has been taken out of it, named the way a client may name it.
+     *
+     * <p>The count is one lower and <em>the stack network id is gone</em>. That second half is the
+     * whole of this method. A stack network id is the backend's name for a stack, handed out by the
+     * backend and by nothing else - it went from 325 to 326 across the one placement that worked -
+     * so a client that carries the old id into the stack that comes after it is telling the backend
+     * that a stack it has never issued already exists.
+     *
+     * <p>The backend verifies the actions of a transaction against its own slots before it does
+     * anything with the rest of it, and a verification that fails is answered by resending the whole
+     * inventory and the blocks around the interaction rather than by an error. That answer - four
+     * inventory containers, the hotbar and a column of blocks, on every refusal - is what was in
+     * front of a player watching their blocks come straight back.
+     *
+     * <p>The stack going <em>in</em> keeps its id, because that one names a stack the backend really
+     * did issue and is how it knows which stack is being spent.
+     */
+    private static ItemData whatIsLeft(ItemData item, int remaining) {
+        return item.toBuilder().count(remaining).usingNetId(false).netId(0).build();
+    }
+
+    /**
+     * The next legacy request id, which only has to be one nobody has used and one the codec will
+     * write the slots of.
+     *
+     * <p>Descending from {@code -2} in twos, so every id is below {@code -1} and even. A session
+     * that places two thousand million blocks wraps into the positives, where the slot list stops
+     * being written, so it starts again rather than going quietly wrong.
+     */
+    static int nextLegacyRequestId(int previous) {
+        int next = previous - 2;
+        return next > -2 ? -2 : next;
+    }
+
+    /**
+     * The held item as an item <em>use</em> carries it, which is without its stack network id.
+     *
+     * <p>Everywhere else the backend's own {@link ItemData} crosses untouched, network id and all,
+     * because that is what identifies the stack in a slot request. A use is the exception, and the
+     * capture is plain about it: a real client's {@code ITEM_USE} always names the item with
+     * {@code netId=0}, on every use read here - a block being placed, a bow being drawn, a compass
+     * opening a menu - while the very same stack in the very same slot carries its real id in every
+     * inventory packet around it. A use names <em>what</em> is in the hand; a slot request names
+     * <em>which</em> stack, and only the second one is answered by id.
+     */
+    private static ItemData inHand(ItemData item) {
+        if (item == null || item.isNull()) {
+            return ItemData.AIR;
+        }
+        return item.toBuilder().usingNetId(false).netId(0).build();
     }
 
     /**

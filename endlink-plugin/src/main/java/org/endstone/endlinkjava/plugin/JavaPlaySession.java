@@ -347,7 +347,37 @@ final class JavaPlaySession {
      */
     private final java.util.LinkedHashMap<Long, SentColumn> sentColumns =
             new java.util.LinkedHashMap<>();
+    /**
+     * The backend's own block ids for the columns around the player.
+     *
+     * <p>A separate set from {@link #sentColumns}, and it has to be. That one is a working set for
+     * settling seams: a column is dropped from it the moment all four of its seams have been
+     * settled, which is usually as soon as its neighbours arrive. Reading a block out of it worked
+     * only for whichever columns happened to still be in it, which is why a placement worked on
+     * some ground and not on the ground beside it.
+     *
+     * <p>Kept around the player rather than in arrival order, because what needs a block id is a
+     * use, and a use is within arm's reach. The furthest column goes when there are too many, so
+     * the one being stood on never does.
+     */
+    private final java.util.HashMap<Long, int[][]> bedrockColumns = new java.util.HashMap<>();
+
+    /**
+     * How many columns' worth of backend block ids are kept around the player.
+     *
+     * <p>A square five columns on a side would do for reach alone; this is generous because the
+     * cost is bounded and the failure - a placement refused because nothing here can name what was
+     * clicked - is invisible from the outside.
+     */
+    private static final int BEDROCK_COLUMNS = 49;
     private final BedrockBlockMapping blockMapping;
+    /**
+     * The last legacy request id a placement was sent under, which never repeats within a session.
+     *
+     * <p>Held under {@link #bedrockLock} because a use reads the held slot under it already, and the
+     * id and the slot it names have to be the same pair the backend is answered about.
+     */
+    private int legacyRequestId;
     private final int airStateId;
     private final int biomeId;
     private final AuthenticatedProfile profile;
@@ -798,8 +828,11 @@ final class JavaPlaySession {
             int[][] sections = new int[bedrockDimension.sections()][];
             System.arraycopy(decoded.sections(), 0, sections, 0,
                     Math.min(decoded.sections().length, sections.length));
+            int[][] bedrockSections = new int[bedrockDimension.sections()][];
+            System.arraycopy(decoded.bedrockSections(), 0, bedrockSections, 0,
+                    Math.min(decoded.bedrockSections().length, bedrockSections.length));
             sendColumn(packet.getChunkX(), packet.getChunkZ(), bedrockDimension, sections,
-                    decoded.blockEntities());
+                    bedrockSections, decoded.blockEntities());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
         }
@@ -896,7 +929,9 @@ final class JavaPlaySession {
 
     private PendingColumn newPendingColumn(BedrockDimension bedrockDimension) {
         return new PendingColumn(
-                new int[bedrockDimension.sections()][], bedrockDimension.sections());
+                new int[bedrockDimension.sections()][],
+                new int[bedrockDimension.sections()][],
+                bedrockDimension.sections());
     }
 
     private void sendSubChunkRequest(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
@@ -951,6 +986,7 @@ final class JavaPlaySession {
                     BedrockChunkReader.Column decoded =
                             chunkReader().read(entry.getData().slice(), 1, airStateId, true);
                     pending.sections[sectionIndex] = decoded.sections()[0];
+                    pending.bedrockSections[sectionIndex] = decoded.bedrockSections()[0];
                     pending.blockEntities.addAll(decoded.blockEntities());
                     if (decoded.unmapped() > 0) {
                         reportUnmapped(decoded);
@@ -967,7 +1003,8 @@ final class JavaPlaySession {
             }
             // A completed column is a free request slot, so whatever was waiting for one goes now.
             requestDeferredColumns(bedrockDimension);
-            sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections, pending.blockEntities);
+            sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections,
+                    pending.bedrockSections, pending.blockEntities);
         }
     }
 
@@ -977,6 +1014,7 @@ final class JavaPlaySession {
             int chunkZ,
             BedrockDimension bedrockDimension,
             int[][] decoded,
+            int[][] bedrockDecoded,
             List<NbtMap> bedrockBlockEntities
     ) {
         try {
@@ -1003,7 +1041,8 @@ final class JavaPlaySession {
             channel.write(chunkEncoder.levelChunkWithLight(column, around));
             channel.write(encoder.chunkBatchFinished(1));
             releaseLoadingScreen(chunkX, chunkZ);
-            settleSeams(chunkX, chunkZ, bedrockDimension, decoded);
+            rememberBedrockColumn(chunkX, chunkZ, bedrockDecoded);
+            settleSeams(chunkX, chunkZ, bedrockDimension, decoded, bedrockDecoded);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not translate a backend chunk: " + exception);
         }
@@ -1037,9 +1076,10 @@ final class JavaPlaySession {
      * breaking every sixteen blocks.
      */
     private void settleSeams(
-            int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded) {
+            int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
+            int[][] bedrockDecoded) {
         synchronized (sentColumns) {
-            SentColumn own = new SentColumn(decoded);
+            SentColumn own = new SentColumn(decoded, bedrockDecoded);
             sentColumns.put(columnKey(chunkX, chunkZ), own);
             for (int side = 0; side < Java776Connections.SIDES; side++) {
                 int neighbourX = chunkX + (side == Java776Connections.SIDE_WEST ? -1
@@ -1148,11 +1188,14 @@ final class JavaPlaySession {
     /** A column the client already has, kept only until every seam it has has been settled. */
     private static final class SentColumn {
         private final int[][] sections;
+        /** The backend's own runtime ids for the same blocks; see {@code BedrockChunkReader}. */
+        private final int[][] bedrockSections;
         /** One bit per side whose seam has been settled against a delivered neighbour. */
         private int settled;
 
-        private SentColumn(int[][] sections) {
+        private SentColumn(int[][] sections, int[][] bedrockSections) {
             this.sections = sections;
+            this.bedrockSections = bedrockSections;
         }
     }
 
@@ -1163,12 +1206,14 @@ final class JavaPlaySession {
     /** One column of sections while the backend is still delivering them. */
     private static final class PendingColumn {
         private final int[][] sections;
+        private final int[][] bedrockSections;
         /** Every section's block entities, gathered as the sections land. */
         private final List<NbtMap> blockEntities = new ArrayList<>();
         private int outstanding;
 
-        private PendingColumn(int[][] sections, int outstanding) {
+        private PendingColumn(int[][] sections, int[][] bedrockSections, int outstanding) {
             this.sections = sections;
+            this.bedrockSections = bedrockSections;
             this.outstanding = outstanding;
         }
     }
@@ -1632,7 +1677,13 @@ final class JavaPlaySession {
             return;
         }
         if (packet instanceof PlayerHotbarPacket hotbar) {
-            onBackendHeldSlot(hotbar.getSelectedHotbarSlot());
+            // The flag is the whole meaning of the packet clientbound: a backend resyncing the
+            // inventory sends this beside it with the flag clear, which is a statement of what the
+            // player holds rather than an instruction to hold something else. Following one of
+            // those moves the Java client's hand for it, on to a slot it never chose.
+            if (hotbar.isSelectHotbarSlot()) {
+                onBackendHeldSlot(hotbar.getSelectedHotbarSlot());
+            }
             return;
         }
         if (packet instanceof ItemStackResponsePacket response) {
@@ -3244,11 +3295,35 @@ final class JavaPlaySession {
             slot = inventory.heldHotbarSlot();
             held = inventory.rawHotbarItem(slot);
         }
+        // A real client names the block its ray hit and the backend's own id for it, and the
+        // backend decides from there whether the new block goes into that block or onto the face -
+        // into it for air, water, a plant or a snow layer. Naming the block is what makes it act:
+        // a use that names a block it does not agree is there is discarded whole.
+        //
+        // When this side cannot name it - a column that arrived before the ones kept around the
+        // player, at the far end of the view - the old shape is sent instead: the position one step
+        // off the face, which the backend reads as a block going into empty space and accepts. That
+        // is every placement that worked before this, so nothing that worked stops working, and it
+        // is wrong only where the block being aimed at is one a placement would have replaced.
+        int clickedId = bedrockIdAt(use.blockX(), use.blockY(), use.blockZ());
+        Vector3i where = clickedId != 0
+                ? Vector3i.from(use.blockX(), use.blockY(), use.blockZ())
+                : Vector3i.from(
+                        use.blockX() + FACE_X[use.face()],
+                        use.blockY() + FACE_Y[use.face()],
+                        use.blockZ() + FACE_Z[use.face()]);
+        int requestId;
+        synchronized (bedrockLock) {
+            legacyRequestId = BedrockItemActions.nextLegacyRequestId(legacyRequestId);
+            requestId = legacyRequestId;
+        }
         frontend.sendToProxy(BedrockItemActions.useOnBlock(
+                requestId,
                 slot,
                 held,
                 eyePosition(),
-                Vector3i.from(use.blockX(), use.blockY(), use.blockZ()),
+                where,
+                clickedId,
                 use.face(),
                 Vector3f.from(use.cursorX(), use.cursorY(), use.cursorZ())));
     }
@@ -3797,6 +3872,9 @@ final class JavaPlaySession {
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        // Remembered whatever it translates to, and remembered even when it is the client's own
+        // prediction being confirmed: what a use names has to be what is really there.
+        rememberBlock(x, y, z, runtimeId);
         if (state == BedrockBlockMapping.UNMAPPED) {
             logOnce("unmapped block update",
                     "has no Java block for a changed block, backend id " + runtimeId);
@@ -4599,6 +4677,92 @@ final class JavaPlaySession {
             // One at a time: a later sequence releases every earlier one anyway, so the one being
             // replaced is answered now rather than dropped.
             acknowledge(previous);
+        }
+    }
+
+    /**
+     * Keeps one column's backend block ids, and drops whichever kept column is furthest away.
+     *
+     * <p>Furthest from the player rather than oldest, so walking somewhere does not throw away the
+     * ground being walked on. Columns arrive as a player moves, so this runs often enough to follow
+     * them without watching their position itself.
+     */
+    private void rememberBedrockColumn(int chunkX, int chunkZ, int[][] bedrockSections) {
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        synchronized (bedrockColumns) {
+            bedrockColumns.put(columnKey(chunkX, chunkZ), bedrockSections);
+            while (bedrockColumns.size() > BEDROCK_COLUMNS) {
+                long furthest = 0;
+                long distance = -1;
+                for (Long key : bedrockColumns.keySet()) {
+                    int keyX = (int) (key >> 32);
+                    int keyZ = (int) (long) key;
+                    long spread = (long) (keyX - centreX) * (keyX - centreX)
+                            + (long) (keyZ - centreZ) * (keyZ - centreZ);
+                    if (spread > distance) {
+                        distance = spread;
+                        furthest = key;
+                    }
+                }
+                bedrockColumns.remove(furthest);
+            }
+        }
+    }
+
+    /**
+     * The backend's own id for the block at a position, or zero when nothing here knows it.
+     *
+     * <p>Zero is "no block", which is what a use of something on nothing carries, and a use that
+     * names it for a block that is really there is refused by the backend - so a caller has to have
+     * something else to do when this returns zero.
+     */
+    private int bedrockIdAt(int blockX, int blockY, int blockZ) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null) {
+            return 0;
+        }
+        int local = blockY - bedrockDimension.minimumY();
+        int section = local >> 4;
+        if (local < 0 || section >= bedrockDimension.sections()) {
+            return 0;
+        }
+        synchronized (bedrockColumns) {
+            int[][] column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
+            if (column == null || section >= column.length || column[section] == null) {
+                return 0;
+            }
+            return column[section][
+                    ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15)];
+        }
+    }
+
+    /**
+     * Records a block the backend has changed, so what is remembered stays what is there.
+     *
+     * <p>Without it a player who places a block and then builds on top of it names the block that
+     * was there before, which the backend refuses.
+     */
+    private void rememberBlock(int blockX, int blockY, int blockZ, int runtimeId) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null) {
+            return;
+        }
+        int local = blockY - bedrockDimension.minimumY();
+        int section = local >> 4;
+        if (local < 0 || section >= bedrockDimension.sections()) {
+            return;
+        }
+        synchronized (bedrockColumns) {
+            int[][] column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
+            if (column == null || section >= column.length || column[section] == null) {
+                return;
+            }
+            column[section][ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15)] = runtimeId;
         }
     }
 

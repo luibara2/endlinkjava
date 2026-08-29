@@ -62,12 +62,19 @@ final class BedrockChunkReader {
      *
      * @param sections      Java block-state ids per section in Java index order, bottom section
      *                      first; a null element is a section the payload did not carry
+     * @param bedrockSections the backend's own runtime id for the same block of the same section,
+     *                      in the same index order. Kept because a use names the block it acted on
+     *                      in the backend's terms and nothing else on this side can say what that
+     *                      is: the Java state is the end of a mapping that does not run backwards,
+     *                      and the states this side then works out for itself - a stair's corner, a
+     *                      fence's arms - were never in the mapping at all
      * @param lowestIndex   the section index the first entry corresponds to, relative to the payload
      * @param unmapped      how many palette entries had no Java counterpart and were rendered as air
      * @param blockEntities the Bedrock block entity compounds that followed the sections
      */
     record Column(
             int[][] sections,
+            int[][] bedrockSections,
             int lowestIndex,
             int unmapped,
             java.util.Set<Integer> unmappedIds,
@@ -88,6 +95,7 @@ final class BedrockChunkReader {
             throw new JavaProtocolException("Bedrock chunk declares " + sectionCount + " sections");
         }
         int[][] sections = new int[sectionCount][];
+        int[][] bedrockSections = new int[sectionCount][];
         int[] unmapped = new int[1];
         // The ids themselves, not only how many. A block that renders as air is invisible by
         // definition, so the runtime id is the only thing that says *which* block is missing - and
@@ -118,11 +126,16 @@ final class BedrockChunkReader {
             }
 
             int[] javaStates = null;
+            int[] bedrockIds = null;
             for (int storage = 0; storage < storages; storage++) {
-                int[] decoded = readStorage(data, airStateId, unmapped, unmappedIds);
+                // Only the block layer's own ids are kept. The liquid layer is what makes a block
+                // waterlogged rather than what the block is, and a use names the block.
+                int[] runtimeIds = storage == 0 ? new int[SECTION_BLOCKS] : null;
+                int[] decoded = readStorage(data, airStateId, unmapped, unmappedIds, runtimeIds);
                 if (storage == 0) {
                     // The block layer.
                     javaStates = decoded;
+                    bedrockIds = runtimeIds;
                 } else if (storage == 1 && javaStates != null) {
                     // The liquid layer. Bedrock has no waterlogged property: a block standing in
                     // water keeps its own state in layer 0 and the water goes here, so without this
@@ -132,8 +145,10 @@ final class BedrockChunkReader {
                 }
             }
             sections[index] = javaStates;
+            bedrockSections[index] = bedrockIds;
         }
-        return new Column(sections, lowest, unmapped[0], java.util.Set.copyOf(unmappedIds),
+        return new Column(sections, bedrockSections, lowest, unmapped[0],
+                java.util.Set.copyOf(unmappedIds),
                 blockEntities ? readBlockEntities(data) : List.of());
     }
 
@@ -204,9 +219,15 @@ final class BedrockChunkReader {
         }
     }
 
-    /** Reads one paletted storage and returns its 4,096 Java state ids in Java index order. */
+    /**
+     * Reads one paletted storage and returns its 4,096 Java state ids in Java index order.
+     *
+     * @param runtimeIds filled with the backend's own id for each block, in the same order, or null
+     *                   when this storage's ids are not wanted
+     */
     private int[] readStorage(
-            ByteBuf data, int airStateId, int[] unmapped, java.util.Set<Integer> unmappedIds)
+            ByteBuf data, int airStateId, int[] unmapped, java.util.Set<Integer> unmappedIds,
+            int[] runtimeIds)
             throws JavaProtocolException {
         int header = data.readUnsignedByte();
         int bitsPerBlock = header >>> 1;
@@ -233,8 +254,10 @@ final class BedrockChunkReader {
             throw new JavaProtocolException("Bedrock storage palette holds " + paletteSize + " entries");
         }
         int[] palette = new int[paletteSize];
+        int[] runtimePalette = new int[paletteSize];
         for (int index = 0; index < paletteSize; index++) {
             int runtimeId = readVarInt(data);
+            runtimePalette[index] = runtimeId;
             int javaState = mapping.javaState(runtimeId, hashedRuntimeIds);
             if (javaState == BedrockBlockMapping.UNMAPPED) {
                 unmapped[0]++;
@@ -265,6 +288,9 @@ final class BedrockChunkReader {
             int z = (bedrockIndex >> 4) & 0xf;
             int y = bedrockIndex & 0xf;
             javaStates[(y << 8) | (z << 4) | x] = palette[paletteIndex];
+            if (runtimeIds != null) {
+                runtimeIds[(y << 8) | (z << 4) | x] = runtimePalette[paletteIndex];
+            }
         }
         return javaStates;
     }

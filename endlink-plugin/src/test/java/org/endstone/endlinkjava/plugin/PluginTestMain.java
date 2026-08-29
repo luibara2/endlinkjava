@@ -2904,18 +2904,75 @@ public final class PluginTestMain {
         equal(ItemUseTransaction.PredictedResult.FAILURE, air.getClientInteractPrediction(),
                 "and predicted nothing, which is what a real client sends here");
         equal(0, air.getBlockDefinition().getRuntimeId(), "the block is no block");
-        check(air.getItemInHand() == bow, "the backend's own item goes back, not a translation of it");
+        equal(bow.getDefinition(), air.getItemInHand().getDefinition(),
+                "the backend's own item goes back, not a translation of it");
+        equal(0, air.getItemInHand().getNetId(),
+                "named without its stack network id, which is what every captured use carries");
         check(air.getActions().isEmpty(), "and a use carries no legacy actions");
 
         // Using it on a block. The capture: actionType=0 block=(0, 97, 0) face=1
-        // click=(0.5, 1.0, 0.4972043).
+        // click=(0.5, 1.0, 0.4972043) prediction=SUCCESS, on every place the backend applied.
+        ItemData held = bedrockItem("minecraft:dirt", 7).toBuilder()
+                .usingNetId(true)
+                .netId(306)
+                .blockDefinition(() -> -2108756090)
+                .build();
+        // The block named is the one the ray hit, together with the backend's own id for it: a use
+        // naming a block the backend does not agree is there is discarded whole, and this side sent
+        // no id at all. A capture beside a real client carries the id of a grass block, then of a
+        // short grass twice, then of the dirt that had replaced one of them.
         InventoryTransactionPacket onBlock = BedrockItemActions.useOnBlock(
-                0, bow, eye, Vector3i.from(0, 97, 0), 1, Vector3f.from(0.5F, 1F, 0.4972043F));
+                -292, 0, held, eye, Vector3i.from(0, 97, 0), -567203660, 1,
+                Vector3f.from(0.5F, 1F, 0.4972043F));
         equal(0, onBlock.getActionType(), "using on a block is action type 0");
-        equal(Vector3i.from(0, 97, 0), onBlock.getBlockPosition(), "and names the block");
-        equal(1, onBlock.getBlockFace(), "the face it was hit on");
+        equal(Vector3i.from(0, 97, 0), onBlock.getBlockPosition(), "and names the block that was hit");
+        equal(-567203660, onBlock.getBlockDefinition().getRuntimeId(),
+                "by the backend's own id for it, which is what it checks before acting on any of it");
+        equal(1, onBlock.getBlockFace(), "and the face it was hit on, which is where it goes from there");
         equal(Vector3f.from(0.5F, 1F, 0.4972043F), onBlock.getClickPosition(),
                 "and where on that face, which Java measures the same way and so crosses unchanged");
+        equal(ItemUseTransaction.PredictedResult.SUCCESS, onBlock.getClientInteractPrediction(),
+                "and says the placement worked, which is the only thing a backend that simulates "
+                        + "the player will act on");
+        equal(held.getDefinition(), onBlock.getItemInHand().getDefinition(),
+                "holding the backend's own item");
+        equal(7, onBlock.getItemInHand().getCount(), "with the count the backend gave it");
+        equal(0, onBlock.getItemInHand().getNetId(),
+                "and its stack network id dropped, the way a real client's own use does");
+        // The capture: legacySlots=1 legacyRequest=-292 actions=1, on every place the backend
+        // applied and on none of the ones it ignored. The backend runs a server authoritative
+        // inventory, so a use that will cost the player something has to name the slot it comes
+        // out of and carry an id to be answered by.
+        equal(-292, onBlock.getLegacyRequestId(), "a placement is asked for under a legacy id");
+        equal(1, onBlock.getLegacySlots().size(), "naming one slot list");
+        equal(0, onBlock.getLegacySlots().get(0).getContainerId(), "of the carried inventory");
+        equal(1, onBlock.getLegacySlots().get(0).getSlots().length, "holding the one slot");
+        equal((byte) 0, onBlock.getLegacySlots().get(0).getSlots()[0], "which is the held one");
+        equal(1, onBlock.getActions().size(), "and one action");
+        equal(7, onBlock.getActions().get(0).getFromItem().getCount(), "seven before");
+        equal(306, onBlock.getActions().get(0).getFromItem().getNetId(),
+                "the stack being spent keeps the id the backend gave it");
+        equal(6, onBlock.getActions().get(0).getToItem().getCount(), "and six after");
+        equal(0, onBlock.getActions().get(0).getToItem().getNetId(),
+                "and the stack that comes after it has no id, because only the backend issues one");
+
+        // A door, a button and a chest are opened by a use of something that is not a block, and
+        // that use has always worked. Nothing about it changes: an item with no block behind it
+        // costs the player nothing, so it declares nothing.
+        ItemData compass = bedrockItem("minecraft:compass", 1);
+        InventoryTransactionPacket opening = BedrockItemActions.useOnBlock(
+                -294, 2, compass, eye, Vector3i.from(0, 97, 0), -567203660, 1,
+                Vector3f.from(0.5F, 1F, 0.5F));
+        equal(0, opening.getLegacyRequestId(), "a use that places nothing carries no legacy id");
+        check(opening.getLegacySlots().isEmpty(), "names no slot");
+        check(opening.getActions().isEmpty(), "and claims no inventory change");
+
+        // Descending in twos from -2: below -1 and even, which is the pair of conditions the codec
+        // writes the slot list under, and never repeating within a session.
+        equal(-2, BedrockItemActions.nextLegacyRequestId(0), "the first id is -2");
+        equal(-4, BedrockItemActions.nextLegacyRequestId(-2), "and they descend in twos");
+        equal(-2, BedrockItemActions.nextLegacyRequestId(Integer.MIN_VALUE + 1),
+                "and start again rather than wrapping into ids whose slots are never written");
 
         // Loosing it. The capture: ITEM_RELEASE actionType=0 head=(0.5, 99.62001, 0.5), and the
         // player position field empty - it is a different branch of the same packet.
