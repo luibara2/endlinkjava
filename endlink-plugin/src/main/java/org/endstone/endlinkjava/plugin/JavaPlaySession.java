@@ -4387,7 +4387,26 @@ final class JavaPlaySession {
                 stationItemId == NO_ITEM
                         ? Java776ClientboundEncoder.RecipeSlot.empty()
                         : Java776ClientboundEncoder.RecipeSlot.of(stationItemId),
-                tabOf(resultItemId));
+                tabOf(resultItemId),
+                groupOf(resultItemId));
+    }
+
+    /**
+     * Which entries are drawn as one, decided by what they make.
+     *
+     * <p>Java draws every kind of plank, every boat and every door as a single icon that cycles, and
+     * keeps that grouping in each recipe's own definition. Bedrock's list has none, and without it
+     * the book is ninety pages of near-identical entries - and its craftable filter can never show a
+     * recipe you cannot make, because that only happens to a recipe drawn beside one you can.
+     */
+    private int groupOf(int resultItemId) {
+        try {
+            return facts.recipeBookGroup(resultItemId).orElse(Java776ClientboundEncoder.NO_GROUP);
+        } catch (JavaProtocolException exception) {
+            logOnce("recipe groups unreadable",
+                    "could not read the recipe book groups: " + exception.getMessage());
+            return Java776ClientboundEncoder.NO_GROUP;
+        }
     }
 
     /**

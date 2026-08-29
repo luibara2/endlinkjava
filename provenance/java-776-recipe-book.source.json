@@ -1,0 +1,63 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-recipe-book",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-recipe-book.txt",
+  "description": "The two things Java's recipe book needs that a Bedrock backend never sends: which tab each crafted item is filed under, and which items' recipes are drawn as one entry. Both live in Java's own recipe definitions and Bedrock's recipe list carries neither; the join is by result. The group is what collapses hundreds of pages of near-identical entries into vanilla's handful, and is the only reason the craftable filter ever shows a recipe that cannot be made - a group is drawn when any recipe in it can be, and the rest are drawn red as its icon cycles. An item with no tab falls to the miscellaneous one, which is where an uncategorised recipe goes on both editions; an item with no group is drawn on its own.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJava776RecipeBook.java",
+    "tool_revision": "generator:java-776-recipe-book-v2",
+    "command": "java tools/GenerateJava776RecipeBook.java --server-jar <server.jar> --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-recipe-book.txt",
+    "environment": "JDK 21 single-file source launch; the published bundler jar is verified against its pinned SHA-1 before any value is read, and the versioned server jar inside it against the bundler's own manifest",
+    "steps": [
+      "Verify the input bundler jar's SHA-1 against the pinned value and refuse any other artifact.",
+      "Read the vanilla recipe definitions out of the versioned jar as zip entries and JSON. The game is never loaded, so an ordinary JDK runs this.",
+      "Keep only the two recipe kinds laid out in a crafting grid, which are the only ones a crafting book tab or group applies to; a furnace recipe's own cooking categories are not crafting tabs and are discarded.",
+      "Map each recipe's tab name to the numeric minecraft:recipe_book_category the game's own registry gives it, read by building the game's registries and asking: crafting_building_blocks 0, crafting_redstone 1, crafting_equipment 2, crafting_misc 3.",
+      "Key both the tab and the group on the recipe's result item identifier and discard everything else about the recipe: no shape, no ingredient, no count and no recipe identity is carried out of the jar.",
+      "Emit nothing for the miscellaneous tab, which is the fallback for an item with no entry, and nothing for an item with no group, which is drawn on its own.",
+      "Where two recipes for one item disagree, keep the lower-numbered tab and the first group name in sorted order, so the output does not depend on zip entry order.",
+      "Write the groups sorted and grouped rather than numbered, so a reader numbers them by the order it meets them and both ends agree without a number being written down.",
+      "Emit a line-oriented UTF-8 file with LF endings and no timestamp, path or environment value."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "2227fe3df69445f839b56f7689c748586b5b8422cd1ef7e2d6517746e72c0516",
+    "size_bytes": 46183
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava recipe-book provenance review",
+    "reviewed_on": "2026-08-29",
+    "redistribution_approved": true,
+    "notes": "Factual classification only: which of four drawers a player looks in for an item, and which items the book draws as one icon. No recipe shape, ingredient list, count or identity is carried across, and every one of those stays the Bedrock backend's own."
+  }
+}

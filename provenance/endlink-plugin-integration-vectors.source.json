@@ -97,13 +97,14 @@
       "Prove the book lists what can really be made: a recipe whose ingredient Java has no item for is left out rather than listed with a shorter requirement list than it really has - a one-ingredient recipe listed that way carries no requirements at all and every client reads it as craftable - and a recipe the backend sends twice over is listed once, because Bedrock's list carries several a Java player would see as one and Java draws every entry it is given.",
       "Lay out two recipe book entries in a row and prove the second is laid out rather than refused: a plan that has run to its end is not a plan in progress, and leaving the spent moves in place made the book work exactly once per session - the first entry filled the grid and every entry after it was answered by silence.",
       "Draw a recipe the player has not got the makings of as a ghost rather than doing nothing, and give every entry its own tab: assert the ghost against the official server's own ClientboundPlaceGhostRecipePacket codec, which is the window and then the same recipe display a book entry carries, and assert the tab of a piston, a stair and a pickaxe against the generated table, with an uncategorised recipe falling to the miscellaneous tab.",
-      "Prove a recipe that asks for less than another already asks for is not listed as a second entry: the backend carries a general recipe and narrower copies of it - a crafting table from any plank and one from an oak plank - which are not equal and are the same entry to a player, while one asking for something no other entry accepts stays."
+      "Prove a recipe that asks for less than another already asks for is not listed as a second entry: the backend carries a general recipe and narrower copies of it - a crafting table from any plank and one from an oak plank - which are not equal and are the same entry to a player, while one asking for something no other entry accepts stays.",
+      "Give the book its groups, which is what makes it behave the way a player expects rather than merely work: prove every kind of plank is drawn as one entry and a boat is not a plank, that a recipe Java groups with nothing is drawn on its own, and that an entry's group goes out as the group plus one so that group zero and no group are different bytes."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "24c097fec0bc7816de57e3278ccdc231a9e2b0686d2be4e90f0098203c3a458b",
-    "size_bytes": 348273
+    "sha256": "c208b63ad86b5632de4cef7821bf9f919cdb3d0f693d2085fa4b03f6285598e5",
+    "size_bytes": 349726
   },
   "review": {
     "status": "approved",

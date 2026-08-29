@@ -1010,6 +1010,10 @@ public final class Java776ClientboundEncoder {
      * <p>{@code width} and {@code height} are read only for a shaped recipe. {@code category} is the
      * numeric id of a {@code minecraft:recipe_book_category}, which decides which tab of the book
      * the entry appears under.
+     *
+     * <p>{@code group} is {@link #NO_GROUP} for an entry drawn on its own, and otherwise a number
+     * shared with every entry drawn beside it: the book draws a group as one icon cycling through
+     * its recipes. The number itself means nothing to the client beyond which entries share it.
      */
     public record RecipeBookEntry(
             int displayId,
@@ -1019,7 +1023,8 @@ public final class Java776ClientboundEncoder {
             List<RecipeSlot> ingredients,
             RecipeSlot result,
             RecipeSlot craftingStation,
-            int category
+            int category,
+            int group
     ) {
         public RecipeBookEntry {
             ingredients = List.copyOf(ingredients);
@@ -1047,6 +1052,9 @@ public final class Java776ClientboundEncoder {
      * category, so nothing is hidden by this.
      */
     public static final int RECIPE_BOOK_CRAFTING_MISC = 3;
+
+    /** What {@link RecipeBookEntry#group()} carries for an entry drawn on its own. */
+    public static final int NO_GROUP = -1;
 
     /** How many recipes one Recipe Book Add packet carries before the next one starts. */
     public static final int MAX_RECIPE_BOOK_ENTRIES = 512;
@@ -1111,10 +1119,9 @@ public final class Java776ClientboundEncoder {
             throws JavaProtocolException {
         output.writeVarInt(entry.displayId());
         writeRecipeDisplay(output, entry);
-        // The recipe group, which puts several entries behind one icon in the book. Written as a
-        // varint where zero is no group at all and any other value is the group plus one, so a
-        // group of zero and no group are different bytes. Nothing here groups anything.
-        output.writeVarInt(0);
+        // The group, written as a varint where zero is no group at all and any other value is
+        // the group plus one - so group zero and no group are different bytes.
+        output.writeVarInt(entry.group() == NO_GROUP ? 0 : entry.group() + 1);
         output.writeVarInt(entry.category());
         // The crafting requirements, which is what the client greys an entry out by. One per square
         // that wants something, in the same order, each a set of the items that satisfy it.

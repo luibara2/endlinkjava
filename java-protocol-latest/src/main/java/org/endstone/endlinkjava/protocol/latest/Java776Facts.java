@@ -113,10 +113,13 @@ public final class Java776Facts {
     }
 
     /** The generated table of which tab of the recipe book each crafted item is filed under. */
-    static final String RECIPE_TABS_RESOURCE = "java-776-recipe-tabs.txt";
+    static final String RECIPE_BOOK_RESOURCE = "java-776-recipe-book.txt";
 
     /** The recipe book tabs, indexed on first use: only a session that draws the book asks. */
     private volatile Map<Integer, Integer> recipeBookTabs;
+
+    /** The recipe groups, numbered by the order the generated file lists them in. */
+    private volatile Map<Integer, Integer> recipeBookGroups;
 
     /**
      * Which tab of the recipe book an item is filed under, or empty for the miscellaneous one.
@@ -134,20 +137,41 @@ public final class Java776Facts {
      * official server artifact as everything else here.
      */
     public OptionalInt recipeBookTab(int javaItemId) throws JavaProtocolException {
-        Map<Integer, Integer> local = recipeBookTabs;
-        if (local == null) {
-            local = indexRecipeBookTabs();
-            recipeBookTabs = local;
-        }
-        Integer tab = local.get(javaItemId);
+        readRecipeBook();
+        Integer tab = recipeBookTabs.get(javaItemId);
         return tab == null ? OptionalInt.empty() : OptionalInt.of(tab);
     }
 
-    private Map<Integer, Integer> indexRecipeBookTabs() throws JavaProtocolException {
-        Map<Integer, Integer> indexed = new LinkedHashMap<>();
-        try (InputStream stream = Java776Facts.class.getResourceAsStream(RECIPE_TABS_RESOURCE)) {
+    /**
+     * Which entries of the recipe book are drawn as one, or empty for one drawn on its own.
+     *
+     * <p>Java puts recipes that differ only in their materials - every kind of plank, every boat -
+     * into a named group, and the book draws a group as a single icon cycling through its recipes.
+     * Bedrock's recipe list has no such thing, and without it a translated book is hundreds of pages
+     * of near-identical entries. It is also the only reason the craftable filter ever shows a recipe
+     * you cannot make: a group is drawn when any recipe in it can be made, and the rest are drawn
+     * red as its icon cycles.
+     *
+     * <p>The number is this side's own and only has to be the same for entries meant to be drawn
+     * together. It is the order the generated file lists the groups in, which is sorted, so nothing
+     * has to be written down for the two ends to agree.
+     */
+    public OptionalInt recipeBookGroup(int javaItemId) throws JavaProtocolException {
+        readRecipeBook();
+        Integer group = recipeBookGroups.get(javaItemId);
+        return group == null ? OptionalInt.empty() : OptionalInt.of(group);
+    }
+
+    private void readRecipeBook() throws JavaProtocolException {
+        if (recipeBookTabs != null) {
+            return;
+        }
+        Map<Integer, Integer> tabs = new LinkedHashMap<>();
+        Map<Integer, Integer> groups = new LinkedHashMap<>();
+        Map<String, Integer> groupNumbers = new LinkedHashMap<>();
+        try (InputStream stream = Java776Facts.class.getResourceAsStream(RECIPE_BOOK_RESOURCE)) {
             if (stream == null) {
-                throw new JavaProtocolException("generated recipe tab resource is missing");
+                throw new JavaProtocolException("generated recipe book resource is missing");
             }
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(stream, StandardCharsets.UTF_8));
@@ -155,28 +179,49 @@ public final class Java776Facts {
             int lineNumber = 0;
             while ((line = reader.readLine()) != null) {
                 if (++lineNumber > MAX_LINES || line.length() > MAX_LINE_CHARACTERS) {
-                    throw new JavaProtocolException("generated recipe tabs are oversized");
+                    throw new JavaProtocolException("generated recipe book facts are oversized");
                 }
                 if (line.isBlank() || line.startsWith("#")) {
                     continue;
                 }
                 String[] fields = line.split(" ");
-                if (fields.length != 3 || !"recipetab".equals(fields[0])) {
+                if (fields.length != 3) {
                     throw new JavaProtocolException(
-                            "malformed generated recipe tab on line " + lineNumber);
+                            "malformed generated recipe book fact on line " + lineNumber);
                 }
-                // An item this catalog has no id for is skipped rather than refused: the table is
-                // keyed by name and the two files are generated from the same jar, so a miss is a
-                // recipe for something that is not an item here and belongs in no tab.
-                OptionalInt itemId = itemId(fields[1]);
-                if (itemId.isPresent()) {
-                    indexed.put(itemId.getAsInt(), parseNonNegative(fields[2], lineNumber));
+                // An item this catalog has no id for is skipped rather than refused: both files
+                // are generated from the same jar, so a miss is a recipe for something that is not
+                // an item here and belongs in no tab and no group.
+                switch (fields[0]) {
+                    case "recipetab" -> {
+                        OptionalInt itemId = itemId(fields[1]);
+                        if (itemId.isPresent()) {
+                            tabs.put(itemId.getAsInt(), parseNonNegative(fields[2], lineNumber));
+                        }
+                    }
+                    case "recipegroup" -> {
+                        OptionalInt itemId = itemId(fields[2]);
+                        if (itemId.isPresent()) {
+                            // Numbered by the order the file names them in, which is sorted, so the
+                            // numbering is the same every time without one being written down.
+                            Integer number = groupNumbers.get(fields[1]);
+                            if (number == null) {
+                                number = groupNumbers.size();
+                                groupNumbers.put(fields[1], number);
+                            }
+                            groups.put(itemId.getAsInt(), number);
+                        }
+                    }
+                    default -> throw new JavaProtocolException(
+                            "unknown generated recipe book fact on line " + lineNumber);
                 }
             }
         } catch (IOException exception) {
-            throw new JavaProtocolException("generated recipe tabs could not be read", exception);
+            throw new JavaProtocolException("generated recipe book could not be read", exception);
         }
-        return Map.copyOf(indexed);
+        recipeBookGroups = Map.copyOf(groups);
+        // Written last: it is the flag the other two are published behind.
+        recipeBookTabs = Map.copyOf(tabs);
     }
 
     private Map<String, int[]> indexItemTags() {

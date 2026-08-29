@@ -4037,7 +4037,8 @@ public final class PluginTestMain {
                                         new int[] {oakPlanks, birchPlanks})),
                         Java776ClientboundEncoder.RecipeSlot.of(stick),
                         Java776ClientboundEncoder.RecipeSlot.of(craftingTable),
-                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC)),
+                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC,
+                        Java776ClientboundEncoder.NO_GROUP)),
                 false);
         String expected = "4a" + "010701010202043f0a02043f044104ce0704e802000301" + "02023f033f41"
                 + "0000";
@@ -4273,7 +4274,9 @@ public final class PluginTestMain {
             equal(974, book.readVarInt(), "which is the stick");
             equal(4, book.readVarInt(), "made at one item");
             equal(360, book.readVarInt(), "which is the crafting table");
-            equal(0, book.readVarInt(), "in no group");
+            equal(Java776Facts.load().recipeBookGroup(974).getAsInt() + 1, book.readVarInt(),
+                    "drawn beside every other recipe Java groups with the stick, written as the"
+                            + " group plus one so that group zero and no group differ");
             equal(Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC, book.readVarInt(),
                     "under the miscellaneous crafting tab");
             equal(1, book.readVarInt(), "carrying its requirements, which is what greys it out");
@@ -4303,7 +4306,8 @@ public final class PluginTestMain {
                                 new Java776ClientboundEncoder.RecipeSlot(new int[] {63, 65})),
                         Java776ClientboundEncoder.RecipeSlot.of(974),
                         Java776ClientboundEncoder.RecipeSlot.of(360),
-                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC));
+                        Java776ClientboundEncoder.RECIPE_BOOK_CRAFTING_MISC,
+                        Java776ClientboundEncoder.NO_GROUP));
         equal("3f" + "02" + "01010202043f0a02043f044104ce0704e802",
                 java.util.HexFormat.of().formatHex(ghost),
                 "the ghost matches what the official server's own codec wrote: the window, and the"
@@ -4321,6 +4325,21 @@ public final class PluginTestMain {
         check(facts.recipeBookTab(facts.itemId("minecraft:crafting_table").getAsInt()).isEmpty(),
                 "and an uncategorised recipe has no tab of its own, which is the miscellaneous one"
                         + " on both editions");
+
+        // The group is what makes the book behave the way a player expects rather than merely work.
+        // Java draws every kind of plank as one icon that cycles; without it the book is hundreds of
+        // pages of near-identical entries, and its craftable filter can never show a recipe you
+        // cannot make - which only happens to a recipe drawn beside one you can.
+        int oakPlanks = facts.itemId("minecraft:oak_planks").getAsInt();
+        int birchPlanks = facts.itemId("minecraft:birch_planks").getAsInt();
+        equal(facts.recipeBookGroup(oakPlanks).getAsInt(),
+                facts.recipeBookGroup(birchPlanks).getAsInt(),
+                "every kind of plank is drawn as one entry");
+        check(facts.recipeBookGroup(facts.itemId("minecraft:oak_boat").getAsInt()).getAsInt()
+                        != facts.recipeBookGroup(oakPlanks).getAsInt(),
+                "and a boat is not a plank");
+        check(facts.recipeBookGroup(facts.itemId("minecraft:crafting_table").getAsInt()).isEmpty(),
+                "while a recipe Java groups with nothing is drawn on its own");
     }
 
     /**
