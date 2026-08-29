@@ -311,8 +311,58 @@ final class JavaPlaySession {
      * {@code put the Java client where the backend has them (teleport TELEPORT), 0.0 blocks away}.
      */
     private static final double REPOSITION_DEADBAND = 0.1;
-    /** How often the reposition log may repeat, so a persistent disagreement is visible but bounded. */
-    private static final long REPOSITION_LOG_INTERVAL_MILLIS = 5_000L;
+    /**
+     * How long after a launch the two editions are left to disagree, in milliseconds.
+     *
+     * <p><b>A launch is applied by both sides and not at the same instant, and the backend is
+     * always first.</b> Measured on the hub's plate, eight milliseconds apart:
+     *
+     * <pre>
+     * 21:45:11.357  forwarded the backend's own velocity to the Java client: (0.000, 0.850, -2.717)
+     * 21:45:11.365  put the Java client where the backend has them (movement correction):
+     *               (0.50, 98.85, -9.58) rather than (0.50, 98.00, -7.02), 2.7 blocks apart
+     * </pre>
+     *
+     * <p>That disagreement <em>is</em> the launch: 2.56 in Z and 0.85 in Y, which is one tick of the
+     * very velocity on the line above it. The backend had already advanced its own simulation by a
+     * tick and the Java client had not yet been handed the packet. Obeying it teleports the player
+     * a tick's worth <em>forward</em> and then the velocity arrives and carries them the same tick
+     * again - the launch applied twice - and for the rest of the flight the backend stays about a
+     * tick ahead, which is outside the tolerance for the whole of it. Four hard teleports a second,
+     * on the one manoeuvre in the game where the player is least able to absorb one. Reported as
+     * "after the boost pad it's very unstable and corrects the movement a few times".
+     *
+     * <p>So a launch is left alone. The two editions' air physics are not the same and a player in
+     * the air <em>must</em> come apart from a simulation of them; a hard teleport in the middle of
+     * that also throws away the client's velocity, which makes the next tick's disagreement worse
+     * rather than better. The landing is where they are put back together, in one correction rather
+     * than a dozen.
+     *
+     * <p>This is the settling time, which covers the round trip and the first ticks and applies
+     * whether or not the player has left the ground yet - at the moment the plate fires they are
+     * still standing on it.
+     */
+    private static final long LAUNCH_SETTLE_MILLIS =
+            (long) positiveProperty("endlinkjava.launchSettleMillis", 500.0);
+    /**
+     * The longest a launch may go on suppressing corrections, in milliseconds.
+     *
+     * <p>Past the settling time the suppression lasts only while the player is off the ground, so
+     * this is the bound on a player who never lands - thrown into a hole, or a backend that stopped
+     * answering. The hub's own plates are airborne for about 1.3 seconds.
+     */
+    private static final long LAUNCH_FLIGHT_MILLIS =
+            (long) positiveProperty("endlinkjava.launchFlightMillis", 4_000.0);
+    /**
+     * How often the reposition log may repeat, so a persistent disagreement is visible but bounded.
+     *
+     * <p>One a second rather than one every five. At five seconds a burst of corrections shows only
+     * its first, and the burst is the interesting thing: the launch-plate session logged one line
+     * out of the four corrections it obeyed in that window, and the 41-block one that mattered most
+     * was among the three that were not printed. A correction firing four times a second still
+     * cannot write more than one line a second.
+     */
+    private static final long REPOSITION_LOG_INTERVAL_MILLIS = 1_000L;
     /**
      * How often the movement summary is written, in milliseconds.
      *
@@ -736,8 +786,12 @@ final class JavaPlaySession {
     private int correctionsObeyed;
     private int correctionsInsideTolerance;
     private int correctionsTooSoon;
+    private int correctionsMidLaunch;
+    private int correctionsUnmatched;
     private double correctionWorstApart;
     private int launchesForwarded;
+    /** When the backend last threw the player, or zero. See {@link #LAUNCH_SETTLE_MILLIS}. */
+    private long lastLaunchAt;
 
     private long keepAliveId;
     private long keepAliveSentAt;
@@ -1790,6 +1844,24 @@ final class JavaPlaySession {
     }
 
     /**
+     * Whether the player is still in a launch the backend gave them.
+     *
+     * <p>Called under {@link #positionLock}. True for the settling time whatever they are standing
+     * on - the tick the plate fires they are still standing on it - and after that only while they
+     * are off the ground, up to a bound. See {@link #LAUNCH_SETTLE_MILLIS}.
+     */
+    private boolean beingLaunched() {
+        if (lastLaunchAt == 0) {
+            return false;
+        }
+        long since = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastLaunchAt);
+        if (since < LAUNCH_SETTLE_MILLIS) {
+            return true;
+        }
+        return !onGround && since < LAUNCH_FLIGHT_MILLIS;
+    }
+
+    /**
      * What the client is holding, with sprint taken from what it says rather than from its key.
      *
      * <p>Called under {@link #positionLock}. See {@link #javaSprinting}.
@@ -1836,7 +1908,8 @@ final class JavaPlaySession {
         String line = String.format(
                 "EndlinkJava movement over %.1fs: %d input ticks (%.1f/s, a real Bedrock client sends"
                         + " 20.0), tick gap mean %.1fms worst %.1fms; corrections %d seen, %d obeyed,"
-                        + " %d inside %.1f blocks, %d too soon, worst %.2f blocks; %d launches",
+                        + " %d inside %.1f blocks, %d mid-launch, %d too soon, %d unmatched, worst"
+                        + " %.2f blocks; %d launches",
                 elapsedMillis / 1000.0,
                 inputTicksSent,
                 inputTicksSent * 1000.0 / elapsedMillis,
@@ -1846,7 +1919,9 @@ final class JavaPlaySession {
                 correctionsObeyed,
                 correctionsInsideTolerance,
                 MOVEMENT_CORRECTION_TOLERANCE,
+                correctionsMidLaunch,
                 correctionsTooSoon,
+                correctionsUnmatched,
                 correctionWorstApart,
                 launchesForwarded);
         movementWindowStartedNanos = now;
@@ -1856,7 +1931,9 @@ final class JavaPlaySession {
         correctionsSeen = 0;
         correctionsObeyed = 0;
         correctionsInsideTolerance = 0;
+        correctionsMidLaunch = 0;
         correctionsTooSoon = 0;
+        correctionsUnmatched = 0;
         correctionWorstApart = 0;
         launchesForwarded = 0;
         return line;
@@ -3405,6 +3482,7 @@ final class JavaPlaySession {
                 return;
             }
             launchesForwarded++;
+            lastLaunchAt = System.nanoTime();
             int teleportId = nextTeleportId();
             try {
                 // Every position bit relative and the deltas absolute: the player does not move, and
@@ -3473,7 +3551,20 @@ final class JavaPlaySession {
                 replayX = x - reported.getX();
                 replayY = y - reportedFeetY;
                 replayZ = z - reported.getZ();
+            } else if (atTick != null) {
+                // A correction naming a tick that is no longer remembered cannot be measured, and
+                // measuring it against *now* is the fight this file already describes: it is the
+                // disagreement plus everything the player has honestly done since. It is worst
+                // exactly where it was seen - straight after the hub teleported the player back to
+                // spawn, where a stale correction about the old place reads as 41 blocks of
+                // disagreement and yanks them back out of the spawn they were just put in. So it is
+                // refused rather than guessed at. The history is ten seconds deep and a correction
+                // has been measured arriving three seconds late, so this is rare by construction.
+                correctionsUnmatched++;
+                return;
             } else {
+                // A reposition about now rather than about a past tick - a MovePlayerPacket. Now is
+                // the right thing to measure that against.
                 apart = Math.sqrt(square(newX - x) + square(newY - y) + square(newZ - z));
             }
             if (apart < REPOSITION_DEADBAND) {
@@ -3486,6 +3577,11 @@ final class JavaPlaySession {
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
                 if (apart <= MOVEMENT_CORRECTION_TOLERANCE) {
                     correctionsInsideTolerance++;
+                    return;
+                }
+                if (beingLaunched()) {
+                    // The plate threw them and the backend applied it first. See LAUNCH_SETTLE_MILLIS.
+                    correctionsMidLaunch++;
                     return;
                 }
                 long since = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastCorrectionAt);

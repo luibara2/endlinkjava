@@ -2696,21 +2696,10 @@ public final class PluginTestMain {
             client.send(tickEnd(), FRAME_BYTES);
             awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
 
-            // A launch plate. It is an event, not a disagreement, so there is no distance to clear:
-            // the player stood on the plate and the plate threw them.
-            SetEntityMotionPacket launch = new SetEntityMotionPacket();
-            launch.setRuntimeEntityId(42L);
-            launch.setMotion(Vector3f.from(-0.36F, 0.85F, -2.67F));
-            acceptor.transport.get().sendToFrontend(launch);
-            Reposition launched = readReposition(client);
-            equal(0x1f, launched.relativeFlags(),
-                    "a launch moves the player nowhere and sets their velocity outright");
-            check(Math.abs(launched.deltaZ() + 2.67) < 1e-3, "and the velocity is the backend's own");
-            check(Math.abs(launched.deltaY() - 0.85) < 1e-3, "on every axis");
-
             // The backend's own correction of where it has the player, far enough out to be worth
-            // interrupting the client's prediction for.
-            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40F));
+            // interrupting the client's prediction for. It names tick 1, which is the one just
+            // reported at (8.5, 65.62, 8.5), so the disagreement is measured against that.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40F, 1L));
             Reposition pulled = readReposition(client);
             equal(0, pulled.relativeFlags(), "a correction is absolute");
             check(Math.abs(pulled.z() + 40) < 1e-3, "and puts the client where the backend has them");
@@ -2730,12 +2719,34 @@ public final class PluginTestMain {
 
             // A second correction just behind the first is a backend that disagrees persistently,
             // and turning that into a teleport every tick is a fight rather than a correction.
-            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -80F));
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -80F, 2L));
             // A correction inside the tolerance is the ordinary state of two editions predicting the
-            // same player, and is left to stand.
-            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40.4F));
+            // same player, and is left to stand. Tick 2 was reported at (8.5, 65.62, -40), so this
+            // one is four tenths of a block out.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40.4F, 2L));
 
-            // A teleport the backend meant outright is obeyed however small and whenever it comes.
+            // A launch plate. It is an event, not a disagreement, so there is no distance to clear:
+            // the player stood on the plate and the plate threw them. Reading it also proves the two
+            // corrections above sent nothing, because it is the next thing the client is told.
+            SetEntityMotionPacket launch = new SetEntityMotionPacket();
+            launch.setRuntimeEntityId(42L);
+            launch.setMotion(Vector3f.from(-0.36F, 0.85F, -2.67F));
+            acceptor.transport.get().sendToFrontend(launch);
+            Reposition launched = readReposition(client);
+            equal(0x1f, launched.relativeFlags(),
+                    "a launch moves the player nowhere and sets their velocity outright");
+            check(Math.abs(launched.deltaZ() + 2.67) < 1e-3, "and the velocity is the backend's own");
+            check(Math.abs(launched.deltaY() - 0.85) < 1e-3, "on every axis");
+
+            // And now the one that made the plate unusable. The backend applies a launch to its own
+            // simulation a tick before the client can - measured live, the correction arrived eight
+            // milliseconds after the velocity and disagreed by exactly one tick of it - so obeying
+            // it teleports the player a tick's worth forward and then the velocity carries them the
+            // same tick again. A launch is left alone until it lands.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -80F, 2L));
+
+            // A teleport the backend meant outright is obeyed however small and whenever it comes,
+            // launch or no launch.
             MovePlayerPacket teleport = new MovePlayerPacket();
             teleport.setRuntimeEntityId(42L);
             teleport.setMode(MovePlayerPacket.Mode.TELEPORT);
@@ -5531,13 +5542,21 @@ public final class PluginTestMain {
         return reposition;
     }
 
-    private static CorrectPlayerMovePredictionPacket correction(float x, float y, float z) {
+    /**
+     * A correction naming the tick it is answering about.
+     *
+     * <p>The tick is the whole point of the packet: the backend answers about a tick that is already
+     * seconds old, and the disagreement is what it says about <em>that</em> tick against what was
+     * reported for it. A correction naming a tick this side no longer remembers cannot be measured
+     * at all and is refused rather than measured against now.
+     */
+    private static CorrectPlayerMovePredictionPacket correction(float x, float y, float z, long tick) {
         CorrectPlayerMovePredictionPacket packet = new CorrectPlayerMovePredictionPacket();
         packet.setPredictionType(PredictionType.PLAYER);
         packet.setPosition(Vector3f.from(x, y, z));
         packet.setDelta(Vector3f.ZERO);
         packet.setOnGround(true);
-        packet.setTick(1L);
+        packet.setTick(tick);
         return packet;
     }
 
