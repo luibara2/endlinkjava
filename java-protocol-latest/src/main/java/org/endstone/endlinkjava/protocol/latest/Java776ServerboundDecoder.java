@@ -154,6 +154,11 @@ public final class Java776ServerboundDecoder {
             case 0x1f -> decodePositionRotation(input);
             case 0x20 -> decodeRotation(input);
             case 0x21 -> decodeMovementStatus(input);
+            // Picking a block, and picking an entity. Both are a plain flag after their subject,
+            // and the block's position is the packed long rather than three VarInts.
+            case 0x24 -> decodePickFromBlock(input);
+            case 0x25 -> new Java776Packets.PickItemFromEntity(
+                    nonNegative(input.readVarInt(), "entity id"), input.readBoolean());
             // Player Abilities: one byte, of which only the flying bit is ever meant. The client
             // sends it when the player toggles their own flight and at no other time.
             case 0x28 -> new Java776Packets.PlayerAbilities(
@@ -437,6 +442,13 @@ public final class Java776ServerboundDecoder {
     }
 
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
+    private Java776Packets.PickItemFromBlock decodePickFromBlock(JavaPacketReader input)
+            throws JavaProtocolException {
+        long packed = input.readLong();
+        return new Java776Packets.PickItemFromBlock(
+                blockX(packed), blockY(packed), blockZ(packed), input.readBoolean());
+    }
+
     private static int blockX(long packed) {
         return (int) (packed >> 38);
     }

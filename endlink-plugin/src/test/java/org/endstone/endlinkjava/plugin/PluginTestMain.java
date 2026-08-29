@@ -6270,6 +6270,23 @@ public final class PluginTestMain {
         // itself from being relayed on every repeat.
         check(!abilities.applyAbilities(fast), "the same abilities again are not a change");
 
+        // What a mode allowed does not outlive the mode. This is the live bug: leaving creative for
+        // survival, the backend said nothing further, and the instant building it had granted was
+        // resent on top of the survival defaults the client had just derived.
+        BedrockAbilities modes = new BedrockAbilities();
+        modes.applyStartGame(GameType.CREATIVE, GameType.SURVIVAL);
+        modes.applyAbilities(abilitiesPacket(11L, baseLayer(
+                Set.of(Ability.MAY_FLY, Ability.INSTABUILD, Ability.INVULNERABLE),
+                Set.of(Ability.MAY_FLY, Ability.INSTABUILD, Ability.INVULNERABLE), 0.05f, 0.1f)));
+        equal(Java776Packets.ABILITY_MAY_FLY | Java776Packets.ABILITY_INSTABUILD
+                        | Java776Packets.ABILITY_INVULNERABLE,
+                modes.state().flags(), "creative is granted all three");
+        check(modes.applyGameType(GameType.SURVIVAL), "and then the mode changes");
+        modes.forgetAbilities();
+        check(!modes.abilitiesKnown(), "so nothing is claimed for the new mode");
+        equal(0, modes.state().flags(), "and the old mode's instant building is not resent");
+        equal(0, modes.javaGameMode(), "in survival");
+
         // What a backend granted belongs to that backend. Arriving at the next one, the player is
         // not still flying because the server they left let them.
         abilities.applyStartGame(GameType.CREATIVE, GameType.SURVIVAL);
@@ -6288,6 +6305,13 @@ public final class PluginTestMain {
      * real one is negative - {@code uniqueEntityId=-493921238969} in the capture this was built
      * from.
      */
+    /** The reason byte of a Change Game State, so its float can be read as the thing under test. */
+    private static float skipReason(JavaPacketReader reader) throws Exception {
+        equal(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, reader.readUnsignedByte(),
+                "as a change of game mode");
+        return reader.readFloat();
+    }
+
     private static UpdatePlayerGameTypePacket updateGameType(GameType type, long uniqueEntityId) {
         UpdatePlayerGameTypePacket packet = new UpdatePlayerGameTypePacket();
         packet.setGameType(type);
@@ -6365,19 +6389,26 @@ public final class PluginTestMain {
 
             JavaPacketReader event = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x26, event.readVarInt(), "game_event reaches the client");
-            equal(Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, event.readUnsignedByte(),
-                    "as a change of game mode");
-            equal((float) Java776Packets.GAME_MODE_CREATIVE, event.readFloat(),
+            equal((float) Java776Packets.GAME_MODE_CREATIVE, skipReason(event),
                     "naming Java's own creative");
             event.requireFullyRead();
 
-            // And the abilities behind it again, because a Java client derives the mode's own
-            // defaults from that event and would otherwise lose the speeds the backend set.
+            // And nothing behind it. What the last mode allowed does not outlive that mode, so the
+            // may-fly granted under adventure is not resent on top of the creative defaults the
+            // client has just derived for itself.
+            //
+            // The backend's own word for the new mode is what refines it, and it arrives next.
+            acceptor.transport.get().sendToFrontend(abilitiesPacket(77L,
+                    baseLayer(Set.of(Ability.MAY_FLY, Ability.INSTABUILD, Ability.INVULNERABLE,
+                                    Ability.FLY_SPEED, Ability.WALK_SPEED),
+                            Set.of(Ability.MAY_FLY, Ability.INSTABUILD, Ability.INVULNERABLE),
+                            0.1f, 0.2f)));
             JavaPacketReader after = new JavaPacketReader(client.read(FRAME_BYTES));
-            equal(0x40, after.readVarInt(), "player_abilities follows the mode");
-            equal(Java776Packets.ABILITY_MAY_FLY, after.readUnsignedByte(),
-                    "still saying what the backend said");
-            equal(0.1f, after.readFloat(), "with the speeds the mode change would have reset");
+            equal(0x40, after.readVarInt(), "the backend's word for the new mode reaches the client");
+            equal(Java776Packets.ABILITY_MAY_FLY | Java776Packets.ABILITY_INSTABUILD
+                            | Java776Packets.ABILITY_INVULNERABLE,
+                    after.readUnsignedByte(), "all three of creative");
+            equal(0.1f, after.readFloat(), "at the speeds that layer decided");
             equal(0.2f, after.readFloat(), "both of them");
             after.requireFullyRead();
 
@@ -6395,6 +6426,20 @@ public final class PluginTestMain {
                     "a request to stop flying");
             check(!stopped.isBoolValue(), "landing is the same request the other way round");
 
+            // Leaving creative for survival, which is what was broken live. The backend does not
+            // necessarily say what the new mode allows - going the other way it said nothing at all
+            // - so what the old mode allowed must not be resent on top of the new mode's defaults.
+            // Held on to, this is a player shown as survival whose blocks still break in one hit.
+            acceptor.transport.get().sendToFrontend(updateGameType(GameType.SURVIVAL, 77L));
+            JavaPacketReader down = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x26, down.readVarInt(), "the mode change reaches the client");
+            equal((float) Java776Packets.GAME_MODE_SURVIVAL, skipReason(down), "naming survival");
+            down.requireFullyRead();
+            // Nothing behind this one either, which is the whole of the live bug: creative's
+            // instant building must not be handed back on top of the survival defaults the client
+            // has just derived. A backend restating the mode has nothing to say either.
+            acceptor.transport.get().sendToFrontend(updateGameType(GameType.SURVIVAL, 77L));
+
             // The older packet means the same thing and is answered the same way.
             SetPlayerGameTypePacket older = new SetPlayerGameTypePacket();
             older.setGamemode(GameType.ADVENTURE.ordinal());
@@ -6405,10 +6450,9 @@ public final class PluginTestMain {
                     "as the same event");
             equal((float) Java776Packets.GAME_MODE_ADVENTURE, back.readFloat(), "naming adventure");
             back.requireFullyRead();
-            expectPacketId(client, 0x40, "and the abilities behind it");
 
-            // Nothing was applied on this side by either request: what the client is told is what
-            // the backend answers with, which here is the backend agreeing.
+            // Nothing was applied on this side by either flight request: what the client is told is
+            // what the backend answers with, which here is the backend agreeing.
             acceptor.transport.get().sendToFrontend(abilitiesPacket(77L,
                     baseLayer(Set.of(Ability.MAY_FLY, Ability.FLYING, Ability.FLY_SPEED,
                                     Ability.WALK_SPEED),

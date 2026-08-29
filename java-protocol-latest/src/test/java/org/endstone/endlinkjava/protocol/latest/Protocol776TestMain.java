@@ -1802,6 +1802,32 @@ public final class Protocol776TestMain {
         check(((Java776Packets.PlayerAbilities) decoder
                 .decode(JavaConnectionPhase.PLAY, hex("28" + "02")).packet()).flying(),
                 "a serverbound abilities packet of two is flying");
+        // ServerboundPickItemFromBlockPacket(new BlockPos(1, 2, 3), false) = 0000004000003002 00,
+        // which is the packed block position every position on this wire is, then a plain flag.
+        Java776Packets.PickItemFromBlock picked = (Java776Packets.PickItemFromBlock) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("24" + "0000004000003002" + "00")).packet();
+        equal(1, picked.x(), "picked block x");
+        equal(2, picked.y(), "picked block y");
+        equal(3, picked.z(), "picked block z");
+        check(!picked.includeData(), "without the block's contents");
+        // ServerboundPickItemFromBlockPacket(new BlockPos(-5, 70, -9), true) = fffffeffffff7046 01,
+        // which is what pins the sign extension of all three fields at once.
+        Java776Packets.PickItemFromBlock negative = (Java776Packets.PickItemFromBlock) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("24" + "fffffeffffff7046" + "01")).packet();
+        equal(-5, negative.x(), "a negative x");
+        equal(70, negative.y(), "a positive y beside it");
+        equal(-9, negative.z(), "and a negative z");
+        check(negative.includeData(), "with the block's contents");
+        // ServerboundPickItemFromEntityPacket(42, false) = 2a00, and (300, true) = ac0201.
+        Java776Packets.PickItemFromEntity entity = (Java776Packets.PickItemFromEntity) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("25" + "2a" + "00")).packet();
+        equal(42, entity.entityId(), "picked entity id");
+        check(!entity.includeData(), "without its data");
+        Java776Packets.PickItemFromEntity far = (Java776Packets.PickItemFromEntity) decoder
+                .decode(JavaConnectionPhase.PLAY, hex("25" + "ac02" + "01")).packet();
+        equal(300, far.entityId(), "an entity id past one VarInt byte");
+        check(far.includeData(), "with its data");
+
         // A client that set every bit still means only the flying one, and one that set the other
         // three means none of them.
         check(((Java776Packets.PlayerAbilities) decoder

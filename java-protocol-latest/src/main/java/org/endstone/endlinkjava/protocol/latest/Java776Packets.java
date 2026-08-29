@@ -210,6 +210,21 @@ public final class Java776Packets {
     }
 
     /**
+     * The middle mouse button on a block: put what this block is into the hand.
+     *
+     * <p>Java asks its server for it rather than doing it itself, which is why nothing happened at
+     * all while this was undecoded - in creative as much as in survival. The position is the packed
+     * long every block position on this wire is; {@code includeData} is the control-click that asks
+     * for the block's contents with it.
+     */
+    public record PickItemFromBlock(int x, int y, int z, boolean includeData) implements Serverbound {
+    }
+
+    /** The same on an entity, which names it by the entity id Java gave it. */
+    public record PickItemFromEntity(int entityId, boolean includeData) implements Serverbound {
+    }
+
+    /**
      * The player toggling their own flight, which is the whole of what this packet says.
      *
      * <p>Java's clientbound Player Abilities carries four bits and its serverbound answer carries

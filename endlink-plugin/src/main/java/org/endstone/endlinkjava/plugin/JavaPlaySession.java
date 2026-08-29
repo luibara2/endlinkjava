@@ -16,7 +16,9 @@ import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.packet.BlockPickRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.DeathInfoPacket;
+import org.cloudburstmc.protocol.bedrock.packet.EntityPickRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RequestAbilityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
@@ -1523,6 +1525,10 @@ final class JavaPlaySession {
             sendMovementToBackend();
         } else if (packet instanceof Java776Packets.PlayerAbilities toggled) {
             onJavaAbilities(toggled);
+        } else if (packet instanceof Java776Packets.PickItemFromBlock pick) {
+            onJavaPickBlock(pick);
+        } else if (packet instanceof Java776Packets.PickItemFromEntity pick) {
+            onJavaPickEntity(pick);
         } else if (packet instanceof PlayerLoaded
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
@@ -1807,10 +1813,11 @@ final class JavaPlaySession {
                 // by the server being left is not a flight the next one agreed to. The client keeps
                 // the new mode's own defaults until that backend says otherwise.
                 abilities.forgetAbilities();
-                abilities.applyStartGame(handshake.playerGameType(), handshake.levelGameType());
                 // A switch sends Start Game again, and by then the client is already in a world:
-                // the mode it arrives in is its own packet rather than a field of a join.
-                announceMode = joined;
+                // the mode it arrives in is its own packet rather than a field of a join. Only a
+                // mode that differs is worth a packet; the respawn that follows carries it anyway.
+                announceMode = abilities.applyStartGame(
+                        handshake.playerGameType(), handshake.levelGameType()) && joined;
             }
             if (announceMode) {
                 writeGameMode();
@@ -2185,11 +2192,26 @@ final class JavaPlaySession {
         boolean changed;
         synchronized (bedrockLock) {
             changed = abilities.applyGameType(type);
+            if (changed) {
+                // What the last mode allowed is not what this one allows, and a backend does not
+                // necessarily say so again: leaving creative for survival, nothing further arrived
+                // at all. Held on to, the old mode's instant building was then resent on top of the
+                // new mode's own defaults, which is a player shown as survival whose blocks still
+                // break in one hit - the mode had crossed and the abilities had not been let go of.
+                //
+                // So the mode decides the baseline and the backend only refines it, and a
+                // refinement never outlives the mode it was granted under.
+                abilities.forgetAbilities();
+            }
             ready = joined;
         }
-        if (changed) {
-            logOnce("backend game mode " + type, "was put in game mode " + type + " by the backend");
+        if (!changed) {
+            // A backend restating the mode the player is already in has nothing to tell the client,
+            // and saying it anyway would make the client throw away its abilities and derive them
+            // again for no reason.
+            return;
         }
+        logOnce("backend game mode " + type, "was put in game mode " + type + " by the backend");
         if (ready) {
             writeGameMode();
         }
@@ -2232,6 +2254,8 @@ final class JavaPlaySession {
         synchronized (bedrockLock) {
             state = abilities.state();
         }
+        logOnce("told game mode " + state.javaGameMode(),
+                "told the Java client it is in game mode " + state.javaGameMode());
         try {
             channel.write(encoder.gameEvent(
                     Java776Packets.GAME_EVENT_CHANGE_GAME_MODE, state.javaGameMode()));
@@ -2251,6 +2275,9 @@ final class JavaPlaySession {
             }
             state = abilities.state();
         }
+        logOnce("told abilities " + state.flags(),
+                "told the Java client abilities flags=" + state.flags()
+                        + " fly=" + state.flyingSpeed() + " walk=" + state.walkingSpeed());
         try {
             channel.write(encoder.playerAbilities(
                     state.flags(), state.flyingSpeed(), state.walkingSpeed()));
@@ -2277,6 +2304,50 @@ final class JavaPlaySession {
         request.setType(Ability.Type.BOOLEAN);
         request.setBoolValue(packet.flying());
         frontend.sendToProxy(request);
+    }
+
+    /**
+     * The middle mouse button on a block, which asks for what that block is.
+     *
+     * <p>Neither edition does this in the client: both ask the server, which is why an undecoded
+     * request was a button that did nothing at all, in creative as much as in survival. Bedrock
+     * names the slot the answer should land in, so the one the player is holding is what is asked
+     * for; the backend decides whether they may have it and answers by filling that slot.
+     */
+    private void onJavaPickBlock(Java776Packets.PickItemFromBlock pick) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        BlockPickRequestPacket request = new BlockPickRequestPacket();
+        request.setBlockPosition(Vector3i.from(pick.x(), pick.y(), pick.z()));
+        request.setAddUserData(pick.includeData());
+        synchronized (bedrockLock) {
+            request.setHotbarSlot(inventory.heldHotbarSlot());
+        }
+        frontend.sendToProxy(request);
+        // The answer is the backend filling a hotbar slot, which is an inventory change this side
+        // did not make and must not mistake for one of its own.
+        notePredictedInventoryChange();
+    }
+
+    /** The same on an entity, whose Java id has to become the runtime id the backend knows it by. */
+    private void onJavaPickEntity(Java776Packets.PickItemFromEntity pick) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        EntityPickRequestPacket request = new EntityPickRequestPacket();
+        request.setWithData(pick.includeData());
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked tracked = entities.byEntityId(pick.entityId());
+            if (tracked == null) {
+                logOnce("pick an unknown entity", "was asked to pick an entity it never drew");
+                return;
+            }
+            request.setRuntimeEntityId(tracked.runtimeEntityId());
+            request.setHotbarSlot(inventory.heldHotbarSlot());
+        }
+        frontend.sendToProxy(request);
+        notePredictedInventoryChange();
     }
 
     private void writeBossBars(List<BedrockBossBars.Change> changes) {
