@@ -317,6 +317,27 @@ final class JavaPlaySession {
     private static final double CORRECTION_DIVERGENCE_TICKS =
             positiveProperty("endlinkjava.correctionDivergenceTicks", 3.0);
     /**
+     * The fastest the player may be counted as going when that tolerance is worked out, in blocks
+     * per tick.
+     *
+     * <p><b>The speed is the client's own, so without this the thing being checked would set the
+     * size of the check.</b> A client that reports a leap of forty blocks in one tick reports a
+     * speed of forty, which would buy it a hundred-and-twenty-block tolerance and with it silence
+     * from the very correction that leap should have produced - each lie making the next one
+     * cheaper. That is a bad shape whether or not anything ever walks through it, and the clamp
+     * costs nothing: a sprint-jump is about 0.6 blocks a tick and this is well above anything a
+     * player reaches on their own feet, so no honest movement is affected by it and no dishonest
+     * one is worth more than an honest sprint-jump.
+     *
+     * <p>None of this is what stops a cheat - the backend simulates the player from the input and
+     * ignores the position it is sent, which is a thing this project learned the hard way and wrote
+     * down in *The movement fault*. Suppressing a correction only decides whether the Java client is
+     * pulled back on its own screen. It is bounded anyway, because a bound nobody has to reason
+     * about is worth more than one that is merely probably fine.
+     */
+    private static final double CORRECTION_SPEED_CEILING =
+            positiveProperty("endlinkjava.correctionSpeedCeiling", 1.0);
+    /**
      * The least time between two corrections of the player's own position, in milliseconds.
      *
      * <p>A correction is a hard teleport on the Java side - it stops the client's own prediction
@@ -377,6 +398,15 @@ final class JavaPlaySession {
      */
     private static final long LAUNCH_FLIGHT_MILLIS =
             (long) positiveProperty("endlinkjava.launchFlightMillis", 4_000.0);
+    /**
+     * How fast the player must still be going for a launch to count as going on, in blocks a tick.
+     *
+     * <p>A grounded client reports the gravity it had before the floor took it, which is 0.0784, and
+     * a walk is 0.13. This sits between the two, so a player who has come to rest ends the launch
+     * window whatever they claim about the ground under them.
+     */
+    private static final double LAUNCH_MOVING_BLOCKS_PER_TICK =
+            positiveProperty("endlinkjava.launchMovingBlocksPerTick", 0.1);
     /**
      * How often the reposition log may repeat, so a persistent disagreement is visible but bounded.
      *
@@ -1868,6 +1898,16 @@ final class JavaPlaySession {
     }
 
     /**
+     * How fast the player counts as going, which is their own reported speed under a ceiling.
+     *
+     * <p>See {@link #CORRECTION_SPEED_CEILING}: the speed comes from the client, so it is capped
+     * before anything is decided from it.
+     */
+    private double countedSpeed() {
+        return Math.min(CORRECTION_SPEED_CEILING, handshake.reportedSpeed());
+    }
+
+    /**
      * Whether the player is still in a launch the backend gave them.
      *
      * <p>Called under {@link #positionLock}. True for the settling time whatever they are standing
@@ -1882,7 +1922,16 @@ final class JavaPlaySession {
         if (since < LAUNCH_SETTLE_MILLIS) {
             return true;
         }
-        return !onGround && since < LAUNCH_FLIGHT_MILLIS;
+        // Past the settling time it takes both of the client's own claims to keep this open, and
+        // one of them is not a claim it can make for free. "I am not on the ground" is a bit, and a
+        // client that simply never sets it would otherwise hold the window open for the whole
+        // four seconds after every plate it stepped on. Still travelling is not: a launch that has
+        // not carried the player anywhere for a tick is over, whatever they say they are standing
+        // on, and a client that reports enough speed to keep this open is reporting a leap the
+        // correction it is dodging was about anyway.
+        return !onGround
+                && handshake.reportedSpeed() > LAUNCH_MOVING_BLOCKS_PER_TICK
+                && since < LAUNCH_FLIGHT_MILLIS;
     }
 
     /**
@@ -1943,8 +1992,8 @@ final class JavaPlaySession {
                 correctionsObeyed,
                 correctionsInsideTolerance,
                 MOVEMENT_CORRECTION_TOLERANCE
-                        + handshake.reportedSpeed() * CORRECTION_DIVERGENCE_TICKS,
-                handshake.reportedSpeed(),
+                        + countedSpeed() * CORRECTION_DIVERGENCE_TICKS,
+                countedSpeed(),
                 correctionsMidLaunch,
                 correctionsTooSoon,
                 correctionsUnmatched,
@@ -3603,7 +3652,7 @@ final class JavaPlaySession {
                 correctionsSeen++;
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
-                        + handshake.reportedSpeed() * CORRECTION_DIVERGENCE_TICKS;
+                        + countedSpeed() * CORRECTION_DIVERGENCE_TICKS;
                 if (apart <= tolerance) {
                     correctionsInsideTolerance++;
                     return;
@@ -3627,7 +3676,7 @@ final class JavaPlaySession {
                             + " %.1f at %.2f blocks a tick), replaying (%.2f, %.2f, %.2f) of"
                             + " movement since",
                     why, newX + replayX, newY + replayY, newZ + replayZ, x, y, z, apart,
-                    atTick == null ? "now" : atTick, tolerance, handshake.reportedSpeed(),
+                    atTick == null ? "now" : atTick, tolerance, countedSpeed(),
                     replayX, replayY, replayZ);
             x = newX + replayX;
             y = newY + replayY;

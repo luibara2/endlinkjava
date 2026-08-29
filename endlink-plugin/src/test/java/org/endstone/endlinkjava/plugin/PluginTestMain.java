@@ -258,6 +258,10 @@ public final class PluginTestMain {
                 this::statedSprintBeatsTheSprintKey);
         test("how far the two editions may disagree depends on how fast the player is going",
                 this::correctionToleranceScalesWithSpeed);
+        test("a client that claims an impossible speed does not widen its own tolerance",
+                this::claimedSpeedCannotWidenTheTolerance);
+        test("a client that claims it never lands does not stay immune to corrections",
+                this::claimedFlightDoesNotOutlastALaunch);
         test("a Bedrock inventory becomes a Java one, hotbar and all", this::bedrockInventoryLayout);
         test("the inventory, the held slot and the time relay to the Java client",
                 this::inventoryAndClockRelay);
@@ -6763,6 +6767,105 @@ public final class PluginTestMain {
             check(Math.abs(teleported.z() - 100.5) < 1e-3,
                     "the next thing the client is told is the teleport, so the correction was left"
                             + " to stand");
+        }
+    }
+
+    /**
+     * The speed the tolerance is scaled by comes from the client, so it is capped before anything is
+     * decided from it.
+     *
+     * <p>Without the cap the thing being checked would set the size of the check: a client reporting
+     * a forty-block leap reports a speed of forty, which would buy it a hundred-and-twenty-block
+     * tolerance and with it silence from the very correction that leap should have produced. Each
+     * lie would make the next one cheaper. Here the leap is reported and a correction well inside
+     * what that speed would have bought is still obeyed.
+     */
+    private void claimedSpeedCannotWidenTheTolerance() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the standing tick");
+
+            // Forty blocks in one tick, which is what a client that has stopped simulating itself
+            // looks like from here.
+            client.send(positionRotation(8.5, 64, -31.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket leap = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "the leaping tick");
+            check(Math.abs(leap.getDelta().getZ() + 40) < 0.5F,
+                    "the leap is reported to the backend as the velocity it claims to be");
+
+            // Nine blocks out, which is outside the five the ceiling allows and far inside the
+            // hundred and twenty that forty blocks a tick would have bought uncapped.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -40.5F, 2L));
+            Reposition pulled = readReposition(client);
+            check(Math.abs(pulled.z() + 40.5) < 1e-3,
+                    "a claimed speed does not buy silence from the correction it should have caused");
+        }
+    }
+
+    /**
+     * A launch is left alone until it lands, and "I have not landed" is a bit the client sets.
+     *
+     * <p>So past the settling time it takes two claims rather than one, and the second is not free:
+     * a client that says it is still off the ground but has stopped travelling has ended its launch
+     * whatever it says it is standing on. Otherwise never setting that bit would buy four seconds of
+     * immunity after every plate stepped on.
+     */
+    private void claimedFlightDoesNotOutlastALaunch() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the standing tick");
+
+            // A plate throws them, which opens the window.
+            SetEntityMotionPacket launch = new SetEntityMotionPacket();
+            launch.setRuntimeEntityId(42L);
+            launch.setMotion(Vector3f.from(0F, 0.85F, -2.67F));
+            acceptor.transport.get().sendToFrontend(launch);
+            readReposition(client);
+
+            // Now the client reports that it is airborne and going nowhere, for longer than the
+            // settling time.
+            for (int step = 0; step < 8; step++) {
+                client.send(positionRotation(8.5, 64, 8.5, 0, 0, false), FRAME_BYTES);
+                client.send(tickEnd(), FRAME_BYTES);
+                awaitPacket(acceptor, PlayerAuthInputPacket.class, "a hovering tick");
+            }
+            drain(acceptor, 600);
+
+            // The launch is over, so a correction lands the way it would for anyone else.
+            acceptor.transport.get().sendToFrontend(correction(8.5F, 65.62F, -20F, 9L));
+            Reposition pulled = readReposition(client);
+            check(Math.abs(pulled.z() + 20) < 1e-3,
+                    "a launch that has carried the player nowhere for a tick is over, whatever the"
+                            + " client says it is standing on");
         }
     }
 
