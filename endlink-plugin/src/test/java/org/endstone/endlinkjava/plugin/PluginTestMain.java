@@ -337,6 +337,8 @@ public final class PluginTestMain {
                 this::takingACraftingResultAsksForTheRecipe);
         test("shift-clicking an anvil result renames the whole stack rather than one of it",
                 this::shiftClickingAnAnvilResultTakesTheWholeStack);
+        test("a click that fills an anvil is not refused for the result the client draws beside it",
+                this::fillingAnAnvilIgnoresThePredictedResult);
         test("shift-clicking a crafting result makes as many as the grid allows",
                 this::shiftClickingAResultCraftsAllOfThem);
         test("the recipe book is encoded the way the game encodes it",
@@ -4997,6 +4999,92 @@ public final class PluginTestMain {
                     "onto the cursor, which is what makes it a TAKE rather than a PLACE");
         }
     }
+
+    /**
+     * A click that fills an anvil is not refused for the result the client invents beside it.
+     *
+     * <p>A Java client works out an anvil's result itself and reports it in the <em>same</em> click
+     * that filled the input, so a diamond dropped into an anvil arrives as two changes - one of them
+     * an item appearing in a slot that nothing left. That is the exact shape the plan refuses, and it
+     * refused the whole click: the diamond sprang back and nothing could be repaired. The plan's own
+     * words for it were "a slot gained an item that left no other slot".
+     *
+     * <p>A result slot is dropped from the comparison instead. Nothing on this side is ever true
+     * about it - the backend does not fill it, and taking what it offers is a craft rather than a
+     * move.
+     */
+    private void fillingAnAnvilIgnoresThePredictedResult() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:diamond", 1, 988));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(carried);
+            acceptor.transport.get().sendToFrontend(inventory);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the player's own window arrives first");
+
+            ContainerOpenPacket open = new ContainerOpenPacket();
+            open.setId((byte) 5);
+            open.setType(ContainerType.ANVIL);
+            open.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.from(1, 2, 3));
+            acceptor.transport.get().sendToFrontend(open);
+
+            InventoryContentPacket contents = new InventoryContentPacket();
+            contents.setContainerId(5);
+            contents.setContents(List.of(
+                    itemWithNetId("minecraft:diamond_pickaxe", 1, 982), ItemData.AIR, ItemData.AIR));
+            acceptor.transport.get().sendToFrontend(contents);
+            equal(0x3b, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the anvil opens");
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "and its contents follow");
+
+            Java776Facts facts = Java776Facts.load();
+            int diamond = facts.itemId("minecraft:diamond").getAsInt();
+            int pickaxe = facts.itemId("minecraft:diamond_pickaxe").getAsInt();
+            // Shift-click the diamond out of the hotbar. The client reports three changes: the
+            // hotbar slot emptying, the material slot filling, and the repaired pickaxe it has
+            // decided the anvil would make - which nothing gave it.
+            client.send(containerClick(5, ANVIL_HOTBAR_FIRST_SLOT, 0,
+                    Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{ANVIL_HOTBAR_FIRST_SLOT, 0, 0}, {1, diamond, 1}, {2, pickaxe, 1}},
+                    null), FRAME_BYTES);
+
+            ItemStackRequestPacket request = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "the click reaches the backend rather than being refused whole");
+            ItemStackRequestAction[] actions = request.getRequests().get(0).getActions();
+            check(actions[0] instanceof PlaceAction, "the diamond is placed");
+            PlaceAction place = (PlaceAction) actions[0];
+            equal(1, place.getCount(), "one of it");
+            equal(ContainerSlotType.ANVIL_MATERIAL, place.getDestination().getContainerName().getContainer(),
+                    "into the anvil's material slot, which is where the client put it");
+            equal(2, place.getDestination().getSlot(),
+                    "at the index a real client names that slot by");
+        }
+    }
+
+    /**
+     * Where the player's hotbar begins in an anvil window: three of the anvil's own slots, then the
+     * twenty-seven of the pack, then the nine of the hotbar.
+     */
+    private static final int ANVIL_HOTBAR_FIRST_SLOT = 30;
 
     /**
      * Shift-clicking an anvil's result renames the whole stack, not one of it.

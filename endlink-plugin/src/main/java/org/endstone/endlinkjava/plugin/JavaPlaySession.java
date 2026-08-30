@@ -5936,6 +5936,10 @@ final class JavaPlaySession {
             return;
         }
         JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
+        // The one slot of this window whose contents the client invents. See the loop below.
+        int resultSlot = combiner != null
+                ? combiner.resultSlot()
+                : (grid != null ? JavaWindow.JAVA_RESULT_SLOT : NOWHERE);
         if (grid != null && click.slot() == JavaWindow.JAVA_RESULT_SLOT) {
             // Not a stack moving out of a slot: nothing was ever in that slot, and taking what it
             // offers is the recipe being made. Read before the comparison below, which would see a
@@ -5952,6 +5956,24 @@ final class JavaPlaySession {
                         + window.slotCount());
                 itemRequestsMovedSomething = true;
                 return;
+            }
+            if (slot == resultSlot) {
+                /*
+                 * A result slot is not a slot, and what the client says about it is a prediction of
+                 * something the backend has not made yet.
+                 *
+                 * A Java client works out an anvil's or a grid's result itself and reports it in the
+                 * same click that filled the input - so a diamond dropped into an anvil arrives here
+                 * as two changes, one of them an item appearing in a slot nothing left. That is
+                 * exactly the shape the plan refuses, and it refused the whole click: the diamond
+                 * went back and the player could not repair anything. Found live, with the plan's
+                 * own words for it - "a slot gained an item that left no other slot".
+                 *
+                 * Dropped rather than modelled. Nothing on this side is ever true about that slot:
+                 * the backend does not fill it, and taking what it offers is a craft rather than a
+                 * move, which is what the two branches above are for.
+                 */
+                continue;
             }
             before.put(slot, stackOfLocked(window, slot));
             after.put(slot, stackOf(changed.stack()));
