@@ -5217,6 +5217,32 @@ public final class PluginTestMain {
             equal(3, ((ConsumeAction) actions[2]).getCount(),
                     "and three of the four diamonds, which is what the client says the repair costs"
                             + " - one of them is what the backend refuses");
+
+            /*
+             * And what lands is repaired, in the one case this side can state exactly.
+             *
+             * How much a unit of material mends is a quarter of that item's maximum durability and
+             * this side has no maximum for anything - but the game's own loop stops when either the
+             * damage reaches zero or the material runs out, so spending three of four means it
+             * stopped on the damage. The item came out with none left.
+             */
+            acceptor.transport.get().sendToFrontend(accepted(
+                    craft.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.CURSOR,
+                            List.of(new ItemStackResponseSlot(0, 0, 1, 1129, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.CURSOR, null))));
+            JavaPacketReader landed = windowFor(client, 7);
+            landed.readVarInt();
+            int slots = landed.readVarInt();
+            for (int slot = 0; slot < slots; slot++) {
+                readOptionalItemCount(landed);
+            }
+            equal(1, landed.readVarInt(), "one tool is on the cursor");
+            landed.readVarInt();
+            equal(0, landed.readVarInt(),
+                    "carrying no components at all - which is to say no damage, because the craft"
+                            + " spent fewer units than were there and so ran the wear out");
+            equal(0, landed.readVarInt(), "and none removed");
         }
     }
 

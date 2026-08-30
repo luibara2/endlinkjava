@@ -5932,7 +5932,7 @@ final class JavaPlaySession {
             // An anvil's result is not a stack in a slot: nothing was ever put there, and taking it
             // is the backend making it. Read before the comparison below, which would see an item
             // arriving from nowhere and refuse the whole click.
-            planCombinerCraftLocked(click);
+            planCombinerCraftLocked(window, click);
             return;
         }
         JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
@@ -6028,7 +6028,7 @@ final class JavaPlaySession {
      * <p>It is decided in {@link #sendCombinerCraftLocked} instead, from the input the craft spends,
      * which is a fact rather than a claim and is the same for both kinds of click.
      */
-    private void planCombinerCraftLocked(ContainerClick click) {
+    private void planCombinerCraftLocked(JavaWindow window, ContainerClick click) {
         int destination = click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
                 ? WindowClickPlan.ANYWHERE
                 : WindowClickPlan.CURSOR;
@@ -6049,6 +6049,14 @@ final class JavaPlaySession {
         combinerSpend.clear();
         for (Java776Packets.ChangedSlot changed : click.changedSlots()) {
             combinerSpend.put(changed.slot(), stackOf(changed.stack()).count());
+        }
+        // The take empties the result slot, and the client says so in this same click. Without
+        // this the window sent back afterwards goes on drawing the thing that was just taken.
+        BedrockContainerWindow.Combiner taken = window instanceof BedrockContainerWindow container
+                ? container.combiner()
+                : null;
+        if (taken != null && combinerSpend.containsKey(taken.resultSlot())) {
+            ((BedrockContainerWindow) window).predictResult(null);
         }
         currentMoves = List.of(List.of(
                 new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false)));
@@ -6115,6 +6123,8 @@ final class JavaPlaySession {
         boolean renameOnly = combiner.named() && occupied.size() == 1;
         int count = renameOnly ? Math.max(1, window.rawItem(occupied.get(0)).getCount()) : 1;
         int consumed = count;
+        int materialHeld = 0;
+        int materialSpent = 0;
         ItemData first = null;
         for (int inputSlot : occupied) {
             ItemData held = window.rawItem(inputSlot);
@@ -6129,6 +6139,12 @@ final class JavaPlaySession {
             int spend = leaves == null
                     ? (renameOnly ? Math.min(consumed, held.getCount()) : 1)
                     : Math.max(1, Math.min(held.getCount(), held.getCount() - leaves));
+            if (inputSlot != occupied.get(0)) {
+                // The second occupied input is the material a repair or a combine spends. How much
+                // of it went is the only measure of how far the repair got - see `landed` below.
+                materialHeld = held.getCount();
+                materialSpent = spend;
+            }
             actions.add(BedrockItemActions.consume(spend, from));
             undo.add(new PositionBefore(inputSlot, held));
             int remaining = held.getCount() - spend;
@@ -6155,9 +6171,33 @@ final class JavaPlaySession {
         // slot*, and says nothing about the inventory afterwards - the corrected stack arrives only
         // with the next container it opens. A live test found exactly that: the renamed item came
         // out under its old name and stayed wrong until the anvil was opened again.
+        /*
+         * What lands, and the one thing about it this side can state.
+         *
+         * A rename is exact: the item that went in, under the name that was typed. A repair is not -
+         * how much of the damage a unit of material mends is a quarter of that item's maximum
+         * durability, and this side has no maximum for anything. So the item would land still
+         * carrying the wear it went in with, and look unrepaired until the backend next stated it,
+         * which is what a player reported: "it looks the same until I reopen the anvil".
+         *
+         * There is one case that *is* exact, and it comes out of the game's own loop rather than a
+         * guess. `AnvilMenu.createResult` repairs a step at a time and stops when either the damage
+         * reaches zero or the material runs out:
+         *
+         *     step = min(damage, maxDamage / 4)
+         *     while (step > 0 && units < material.getCount()) { damage -= step; units++; ... }
+         *
+         * So <b>if the craft spent fewer units than were there, the loop ended on the damage rather
+         * than on the material, and the item came out with none left</b>. Read out of the pinned
+         * client's bytecode. When every unit was spent the answer is unknown and the wear is left
+         * alone, which the first correction after that will put right.
+         */
         ItemData landed = combiner.named()
                 ? BedrockItemText.renamed(first, typedItemName)
                 : first;
+        if (materialHeld > 0 && materialSpent > 0 && materialSpent < materialHeld) {
+            landed = BedrockItemWear.worn(landed, 0);
+        }
         setAtLocked(window, destination, landed.toBuilder().count(count).build());
         nextItemRequestId -= 2;
         outstandingRequestId = requestId;
