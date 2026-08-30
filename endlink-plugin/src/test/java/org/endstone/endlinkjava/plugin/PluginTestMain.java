@@ -339,6 +339,8 @@ public final class PluginTestMain {
                 this::shiftClickingAnAnvilResultTakesTheWholeStack);
         test("a click that fills an anvil is not refused for the result the client draws beside it",
                 this::fillingAnAnvilIgnoresThePredictedResult);
+        test("a repair spends as many of the material as the client says it does",
+                this::aRepairSpendsWhatTheClientSaysItSpends);
         test("shift-clicking a crafting result makes as many as the grid allows",
                 this::shiftClickingAResultCraftsAllOfThem);
         test("the recipe book is encoded the way the game encodes it",
@@ -5138,6 +5140,84 @@ public final class PluginTestMain {
             throw new AssertionError("these vectors do not carry components: " + added + "/" + removed);
         }
         return count;
+    }
+
+    /**
+     * A repair spends as many of the material as the craft really costs, not one.
+     *
+     * <p>A damaged tool eats as much material as the damage needs - three diamonds out of four to
+     * mend a pickaxe, one plank to mend a barely-worn wooden one - and working that out here would
+     * need every item's maximum durability, which this side does not have. The Java client runs the
+     * anvil's menu locally and has already done the arithmetic, and it reports the answer in the
+     * changed slots of the very click that takes the result.
+     *
+     * <p>Spending one of each is what this did before, and it is why a wooden pickaxe and a plank
+     * repaired while a diamond pickaxe and four diamonds came back
+     * {@code ITEM_REQUEST_ACTION_HANDLER_COMMIT_FAILED} - the two requests were identical in shape
+     * and differed only in a number.
+     */
+    private void aRepairSpendsWhatTheClientSaysItSpends() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            for (int slot = 0; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(carried);
+            acceptor.transport.get().sendToFrontend(inventory);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the player's own window arrives first");
+
+            ContainerOpenPacket open = new ContainerOpenPacket();
+            open.setId((byte) 7);
+            open.setType(ContainerType.ANVIL);
+            open.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.from(1, 2, 3));
+            acceptor.transport.get().sendToFrontend(open);
+
+            NbtMap worn = NbtMap.builder().putInt("Damage", 1004).build();
+            InventoryContentPacket contents = new InventoryContentPacket();
+            contents.setContainerId(7);
+            contents.setContents(List.of(
+                    ItemData.builder()
+                            .definition(new SimpleItemDefinition("minecraft:diamond_pickaxe", 40, false))
+                            .count(1).netId(1082).usingNetId(true).tag(worn).build(),
+                    itemWithNetId("minecraft:diamond", 4, 1083),
+                    ItemData.AIR));
+            acceptor.transport.get().sendToFrontend(contents);
+            equal(0x3b, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(), "the anvil opens");
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(), "with its contents");
+
+            int pickaxe = Java776Facts.load().itemId("minecraft:diamond_pickaxe").getAsInt();
+            int diamond = Java776Facts.load().itemId("minecraft:diamond").getAsInt();
+            // Take the result. The client says the tool goes and three of the four diamonds with it.
+            client.send(containerClick(7, 2, 0, Java776Packets.ContainerClickKind.PICKUP,
+                    new int[][] {{0, 0, 0}, {1, diamond, 1}},
+                    new int[] {pickaxe, 1}), FRAME_BYTES);
+
+            ItemStackRequestPacket craft = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "the craft reaches the backend");
+            ItemStackRequestAction[] actions = craft.getRequests().get(0).getActions();
+            equal(4, actions.length, "a recipe, two consumes and a take");
+            equal(1, ((ConsumeAction) actions[1]).getCount(),
+                    "one of the tool, because there is only one of it");
+            equal(3, ((ConsumeAction) actions[2]).getCount(),
+                    "and three of the four diamonds, which is what the client says the repair costs"
+                            + " - one of them is what the backend refuses");
+        }
     }
 
     /**

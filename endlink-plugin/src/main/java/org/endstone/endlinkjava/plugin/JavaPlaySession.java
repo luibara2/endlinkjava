@@ -6032,9 +6032,35 @@ final class JavaPlaySession {
         int destination = click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
                 ? WindowClickPlan.ANYWHERE
                 : WindowClickPlan.CURSOR;
+        /*
+         * How much of each input the craft spends is the client's to say, and only the client's.
+         *
+         * A repair eats as many of the material as the damage needs - three diamonds out of four to
+         * mend a pickaxe that is 1004 worn, one plank to mend a wooden one that is 11 worn - and
+         * working that out here would need every item's maximum durability, which this side does not
+         * have and cannot derive. The Java client runs the anvil's own menu locally, so it has
+         * already done the arithmetic, and it reports the result in the changed slots of this very
+         * click.
+         *
+         * Spending one of each is what this did before, and it is why a wooden pickaxe and a plank
+         * repaired while a diamond pickaxe and four diamonds came back
+         * ITEM_REQUEST_ACTION_HANDLER_COMMIT_FAILED: one diamond is not what that craft costs.
+         */
+        combinerSpend.clear();
+        for (Java776Packets.ChangedSlot changed : click.changedSlots()) {
+            combinerSpend.put(changed.slot(), stackOf(changed.stack()).count());
+        }
         currentMoves = List.of(List.of(
                 new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false)));
     }
+
+    /**
+     * What the client says each slot of a combiner will hold once its result has been taken.
+     *
+     * <p>Filled by the click that takes the result and read by the request that answers it. Empty
+     * for anything the client said nothing about, which falls back to spending one.
+     */
+    private final Map<Integer, Integer> combinerSpend = new LinkedHashMap<>();
 
     /**
      * The request an anvil's result is taken with.
@@ -6099,7 +6125,10 @@ final class JavaPlaySession {
             if (first == null) {
                 first = held;
             }
-            int spend = renameOnly ? Math.min(consumed, held.getCount()) : 1;
+            Integer leaves = combinerSpend.get(inputSlot);
+            int spend = leaves == null
+                    ? (renameOnly ? Math.min(consumed, held.getCount()) : 1)
+                    : Math.max(1, Math.min(held.getCount(), held.getCount() - leaves));
             actions.add(BedrockItemActions.consume(spend, from));
             undo.add(new PositionBefore(inputSlot, held));
             int remaining = held.getCount() - spend;
