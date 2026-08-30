@@ -1606,22 +1606,35 @@ public final class PluginTestMain {
                         .orElseThrow().enchantments().size(),
                 "an item with no list carries none");
 
-        // Wear rides the same path, and Bedrock's damage field is not always wear.
+        /*
+         * Wear rides the same path, and it is *not* the damage field beside the count.
+         *
+         * Bedrock has two things that both get called damage. The wire field is an aux value - a
+         * name, saying which bed or which banner - and the wear of a tool is an int called Damage
+         * inside the item's own tag. Reading the first is what an earlier version of this did, and
+         * it meant a worn sword was never worn and a red bed was drawn nearly broken. A live
+         * session settled it: a real Bedrock client wore a pickaxe down and every item it sent
+         * carried the tag with the wire field at zero throughout.
+         */
+        NbtMap worn = NbtMap.builder().putInt("Damage", 137).build();
         equal(137, inventory.translate(ItemData.builder()
-                        .definition(sword).count(1).damage(137).build())
+                        .definition(sword).count(1).tag(worn).build())
                         .orElseThrow().damage(),
-                "a worn sword carries how worn it is");
+                "a worn sword carries how worn it is, out of its own tag");
+        equal(0, inventory.translate(ItemData.builder().definition(sword).count(1).build())
+                        .orElseThrow().damage(),
+                "an item with no tag is not worn");
         ItemDefinition bed = new SimpleItemDefinition("minecraft:bed", 4, false);
         ItemStack red = inventory.translate(
                 ItemData.builder().definition(bed).count(1).damage(14).build()).orElseThrow();
         equal(facts.itemId("minecraft:red_bed").getAsInt(), red.itemId(),
                 "a bed's damage names which bed it is");
         equal(0, red.damage(),
-                "so it is not also sent as wear, which would draw a bed as nearly broken");
+                "and the aux value is never read as wear, which would draw a bed as nearly broken");
         equal(0, inventory.translate(ItemData.builder()
                         .definition(sword).count(1).damage(BedrockItemNames.ANY_DAMAGE).build())
                         .orElseThrow().damage(),
-                "and the wildcard a recipe uses is not a number of hit points");
+                "nor is the wildcard a recipe uses to mean any of them");
     }
 
     /**

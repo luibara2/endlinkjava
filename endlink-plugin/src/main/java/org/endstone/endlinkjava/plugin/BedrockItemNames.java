@@ -170,20 +170,6 @@ final class BedrockItemNames {
         return List.of(bedrockIdentifier);
     }
 
-    /**
-     * Whether this item's damage value names which item it is rather than how worn it is.
-     *
-     * <p>Bedrock's damage field carries two unrelated things. On a sword it is wear; on a bed, a
-     * banner or a piece of coloured wool it is <em>which one</em> - the value this file's tables
-     * read to pick a Java name. So it is only durability for the items no table here claims, and
-     * forwarding it for a bed would be telling a Java client a bed is nearly broken.
-     */
-    static boolean damageNamesTheItem(String bedrockIdentifier) {
-        return bedrockIdentifier != null
-                && (VARIANTS_BY_DAMAGE.containsKey(bedrockIdentifier)
-                        || COLOURED_BY_DAMAGE.containsKey(bedrockIdentifier));
-    }
-
     private static List<String> oneOrAll(List<String> family, int damage) {
         if (damage == ANY_DAMAGE) {
             return family;

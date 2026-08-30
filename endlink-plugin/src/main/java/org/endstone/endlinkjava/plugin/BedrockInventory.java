@@ -480,22 +480,39 @@ final class BedrockInventory implements JavaWindow {
     }
 
     /**
-     * How worn the item is, or zero for an item whose damage value is not wear at all.
+     * How worn the item is, out of the item's own NBT.
      *
-     * <p>Bedrock's damage field carries two unrelated things - a sword's wear and a bed's colour -
-     * and {@link BedrockItemNames} is the one place that knows which items use it as a name. The
-     * wildcard value a recipe uses to mean "any of them" is not a number of hit points either.
+     * <p><b>Not {@code ItemData.getDamage()}</b>, which is what this read first and was wrong.
+     * Bedrock has two fields that both get called damage and they are unrelated: the one on the
+     * wire beside the count is the aux value, which is a <em>name</em> - which bed, which banner,
+     * which wool - and the wear of a tool is an int called {@code Damage} inside the item's tag.
+     *
+     * <p>Measured, after a live session said otherwise: a real Bedrock client broke blocks with a
+     * wooden pickaxe until its bar moved, and every item it sent back carried
+     * {@code tag={"Damage": ...}} with the wire field at zero throughout. Reading the wire field
+     * meant a worn sword was never worn and a red bed was very nearly broken.
+     *
+     * <p>The bed problem disappears with the field rather than being guarded against, because an
+     * aux value is never in the tag - so this no longer has to know which items name themselves
+     * with it.
      */
     private static int wear(ItemData item) {
-        if (item == null || item.getDefinition() == null) {
+        if (item == null) {
             return 0;
         }
-        int damage = item.getDamage();
-        if (damage <= 0 || damage == BedrockItemNames.ANY_DAMAGE) {
+        org.cloudburstmc.nbt.NbtMap tag = item.getTag();
+        if (tag == null) {
             return 0;
         }
-        return BedrockItemNames.damageNamesTheItem(item.getDefinition().getIdentifier()) ? 0 : damage;
+        Object stored = tag.get(BEDROCK_WEAR);
+        if (!(stored instanceof Number worn)) {
+            return 0;
+        }
+        return Math.max(0, worn.intValue());
     }
+
+    /** Bedrock's name for how worn a tool is, inside the item's own tag. */
+    private static final String BEDROCK_WEAR = "Damage";
 
     /** The Bedrock enchantment ids named in the log so far, so each is named once and not per slot. */
     private final java.util.Set<Integer> unnamedEnchantments = new java.util.LinkedHashSet<>();
