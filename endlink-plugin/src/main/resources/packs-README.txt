@@ -59,8 +59,30 @@ Setting "resource-pack-port" to 0 stops EndlinkJava listening at all. Host endli
 put its address in pack.properties below.
 
 
-A pack of your own, on top of EndlinkJava's
-------------------------------------------
+A pack of your own, served from here
+------------------------------------
+
+Drop the .zip in this directory. That is all of it.
+
+Every .zip found here - anything except endlinkjava.zip, which EndlinkJava writes itself - is read once
+on start, hashed, served from the same port the shipped pack is served on, and pushed to every Java
+player on top of it. There is nothing to host and no address to write down.
+
+They are pushed in file-name order, and a client applies packs in the order it is sent them, so a
+later name wins where two packs name the same thing. Name them 10-blocks.zip, 20-entities.zip and so
+on if that matters to you.
+
+Each is treated the same way as the shipped pack, so "resource-pack-required" decides whether a
+player who refuses one can play. A pack is at most 32 MB and all of them together at most 96 MB,
+because they are held in memory rather than read from disk per request; a file over that is refused
+with a line in the log and every other pack still goes out.
+
+The proxy logs each one it serves, with its address, its hash and its size. If the address it works
+out is wrong for your players, "resource-pack-url" fixes it for all of them at once.
+
+
+A pack you host yourself
+------------------------
 
 Create pack.properties in this directory:
 
@@ -70,7 +92,8 @@ Create pack.properties in this directory:
     prompt   = What this pack is for
 
 This one is yours to host - Java fetches a pack from a URL itself, so EndlinkJava only carries the
-address. It is pushed on top of the one above rather than instead of it, so both apply.
+address. It is pushed last, on top of everything above rather than instead of it, so all of them
+apply. Use it for a pack that already lives on a CDN, or one too large to hold in memory here.
 
 `sha1sum yours.zip` prints the hash. Without it a client re-downloads the pack every join. "required"
 true disconnects a client that refuses it. "prompt" is the line shown in the accept dialog.

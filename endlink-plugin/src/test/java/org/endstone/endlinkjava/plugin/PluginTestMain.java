@@ -252,8 +252,10 @@ public final class PluginTestMain {
         test("an item carries the enchantments the backend put on it",
                 this::bedrockItemEnchantments);
         test("the content directories are created and read", this::endlinkJavaContentDirectories);
-        test("the resource pack server answers one path and refuses everything else",
+        test("the resource pack server answers its own paths and refuses everything else",
                 this::endlinkJavaPackServer);
+        test("packs an operator drops in packs/ are read and served",
+                this::endlinkJavaServedPacks);
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
@@ -1663,13 +1665,30 @@ public final class PluginTestMain {
     private void endlinkJavaPackServer() throws Exception {
         byte[] pack = "not really a zip, but bytes are bytes".getBytes(StandardCharsets.UTF_8);
         String sha1 = "0123456789abcdef0123456789abcdef01234567";
+        byte[] operatorPack = "a second pack, the operator's own".getBytes(StandardCharsets.UTF_8);
+        String operatorSha1 = "89abcdef0123456789abcdef0123456789abcdef";
+        String route = EndlinkJavaPackServer.routeFor(sha1);
+        String operatorRoute = EndlinkJavaPackServer.routeFor(operatorSha1);
+        java.util.Map<String, byte[]> served = new java.util.LinkedHashMap<>();
+        served.put(route, pack);
+        served.put(operatorRoute, operatorPack);
         try (EndlinkJavaPackServer server =
-                EndlinkJavaPackServer.start("127.0.0.1", 0, pack, sha1, detail -> { })) {
-            equal("/endlinkjava-" + sha1 + ".zip", server.route(),
+                EndlinkJavaPackServer.start("127.0.0.1", 0, served, detail -> { })) {
+            equal("/endlinkjava-" + sha1 + ".zip", route,
                     "the address carries the pack's own hash, so a new pack is a new address");
+            check(server.routes().contains(route) && server.routes().contains(operatorRoute),
+                    "and every pack served has one of its own");
             check(server.port() > 0, "and it bound to a port");
 
-            String ok = request(server.port(), "GET " + server.route() + " HTTP/1.1");
+            // More than one pack on the one socket: a server whose own content needs a Java pack
+            // puts the file in packs/ and needs no web server of its own.
+            String second = request(server.port(), "GET " + operatorRoute + " HTTP/1.1");
+            check(second.startsWith("HTTP/1.1 200 OK"),
+                    "the operator's own pack is answered too: " + second);
+            check(second.endsWith(new String(operatorPack, StandardCharsets.UTF_8)),
+                    "and it is that pack's bytes, not the other's");
+
+            String ok = request(server.port(), "GET " + route + " HTTP/1.1");
             check(ok.startsWith("HTTP/1.1 200 OK"), "the pack's own path is answered: " + ok);
             check(ok.contains("Content-Length: " + pack.length),
                     "with the length of the pack, exactly");
@@ -1678,7 +1697,7 @@ public final class PluginTestMain {
             check(ok.endsWith(new String(pack, StandardCharsets.UTF_8)),
                     "and the pack itself after the headers");
 
-            String head = request(server.port(), "HEAD " + server.route() + " HTTP/1.1");
+            String head = request(server.port(), "HEAD " + route + " HTTP/1.1");
             check(head.startsWith("HTTP/1.1 200 OK"), "a HEAD is answered");
             check(!head.endsWith(new String(pack, StandardCharsets.UTF_8)),
                     "and carries no body");
@@ -1690,9 +1709,9 @@ public final class PluginTestMain {
                     "GET /endlinkjava-0000000000000000000000000000000000000000.zip HTTP/1.1",
                     "GET /../../etc/passwd HTTP/1.1",
                     "GET /..%2f..%2fetc%2fpasswd HTTP/1.1",
-                    "POST " + server.route() + " HTTP/1.1",
-                    "PUT " + server.route() + " HTTP/1.1",
-                    "DELETE " + server.route() + " HTTP/1.1",
+                    "POST " + route + " HTTP/1.1",
+                    "PUT " + route + " HTTP/1.1",
+                    "DELETE " + route + " HTTP/1.1",
                     "nonsense")) {
                 String refused = request(server.port(), line);
                 check(refused.startsWith("HTTP/1.1 404 Not Found"),
@@ -1702,7 +1721,7 @@ public final class PluginTestMain {
             }
 
             // A query string does not make a different path of it.
-            check(request(server.port(), "GET " + server.route() + "?x=1 HTTP/1.1")
+            check(request(server.port(), "GET " + route + "?x=1 HTTP/1.1")
                             .startsWith("HTTP/1.1 200 OK"),
                     "a query string is not part of the path");
         }
@@ -1818,6 +1837,60 @@ public final class PluginTestMain {
         } finally {
             deleteTree(root);
         }
+    }
+
+    /**
+     * The packs an operator drops in {@code packs/} for this side to serve.
+     *
+     * <p>A server whose own content needs a Java resource pack would otherwise have to host that
+     * pack somewhere and write its address down. Dropping the file in is the whole of it instead:
+     * every zip is read once, hashed, and answered from the socket the shipped pack is already on.
+     */
+    private void endlinkJavaServedPacks() throws Exception {
+        Path root = Files.createTempDirectory("endlinkjava-served");
+        try {
+            EndlinkJavaContent.load(root);
+            Path packs = root.resolve(EndlinkJavaContent.PACKS_DIRECTORY);
+            List<String> notes = new java.util.ArrayList<>();
+            check(EndlinkJavaContent.readServedPacks(root, notes).isEmpty(),
+                    "an empty directory serves nothing");
+
+            byte[] first = "the first pack".getBytes(StandardCharsets.UTF_8);
+            byte[] second = "the second pack".getBytes(StandardCharsets.UTF_8);
+            Files.write(packs.resolve("b-second.zip"), second);
+            Files.write(packs.resolve("a-first.zip"), first);
+            // The pack EndlinkJava writes there itself is pushed by its own route and must not be
+            // read back out of the directory as though an operator had put it there.
+            Files.write(packs.resolve(EndlinkJavaContent.SHIPPED_PACK_FILE), first);
+            Files.writeString(packs.resolve("notes.txt"), "not a pack", StandardCharsets.UTF_8);
+
+            List<EndlinkJavaContent.LoadedPack> loaded = EndlinkJavaContent.readServedPacks(root, notes);
+            equal(2, loaded.size(), "both zips are read and nothing else is: " + notes);
+            equal("a-first.zip", loaded.get(0).fileName(),
+                    "in name order, which is the order a client applies them in");
+            equal("b-second.zip", loaded.get(1).fileName(), "so a later file wins");
+            equal(sha1Of(first), loaded.get(0).sha1(), "each carries its own hash");
+            check(!loaded.get(0).sha1().equals(loaded.get(1).sha1()),
+                    "and two different packs are two different addresses");
+
+            check(EndlinkJavaContent.served().isEmpty(), "nothing is published until it is served");
+            EndlinkJavaContent.publishServed(List.of(new EndlinkJavaContent.ServedPack(
+                    java.util.UUID.nameUUIDFromBytes("test".getBytes(StandardCharsets.UTF_8)),
+                    loaded.get(0).fileName(),
+                    "http://127.0.0.1:1/" + loaded.get(0).sha1() + ".zip",
+                    loaded.get(0).sha1())));
+            equal(1, EndlinkJavaContent.served().size(), "and once served, every session sees it");
+            EndlinkJavaContent.uninstall();
+            check(EndlinkJavaContent.served().isEmpty(), "a disable puts that back");
+        } finally {
+            EndlinkJavaContent.uninstall();
+            deleteTree(root);
+        }
+    }
+
+    private static String sha1Of(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-1").digest(bytes));
     }
 
     /**

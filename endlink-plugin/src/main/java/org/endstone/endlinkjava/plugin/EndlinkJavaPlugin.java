@@ -107,6 +107,11 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         if (built == null) {
             return;
         }
+        java.util.List<EndlinkJavaContent.LoadedPack> operatorPacks =
+                EndlinkJavaContent.readServedPacks(context.dataFolder(), notes);
+        for (String note : notes) {
+            context.info("EndlinkJava resource pack: " + note);
+        }
         if (config.resourcePackPort() == 0) {
             context.info("Wrote packs/" + EndlinkJavaContent.SHIPPED_PACK_FILE + ", SHA-1 "
                     + built.sha1() + ". Serving it here is turned off (resource-pack-port=0), so"
@@ -115,12 +120,17 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     config.resourcePackAddress(0, ""), built.sha1(), config.resourcePackRequired());
             return;
         }
+        String shippedRoute = EndlinkJavaPackServer.routeFor(built.sha1());
+        java.util.Map<String, byte[]> routes = new java.util.LinkedHashMap<>();
+        routes.put(shippedRoute, built.bytes());
+        for (EndlinkJavaContent.LoadedPack pack : operatorPacks) {
+            routes.putIfAbsent(EndlinkJavaPackServer.routeFor(pack.sha1()), pack.bytes());
+        }
         try {
             packServer = EndlinkJavaPackServer.start(
                     config.resourcePackBindAddress(),
                     config.resourcePackPort(),
-                    built.bytes(),
-                    built.sha1(),
+                    routes,
                     context::info);
         } catch (Exception exception) {
             context.info("EndlinkJava could not serve its resource pack on port "
@@ -128,7 +138,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     + " line: " + exception);
             return;
         }
-        String url = config.resourcePackAddress(packServer.port(), packServer.route());
+        String url = config.resourcePackAddress(packServer.port(), shippedRoute);
         if (url.isEmpty()) {
             context.info("EndlinkJava is serving its resource pack on port " + packServer.port()
                     + " but cannot work out an address a client could fetch it from, because"
@@ -141,6 +151,40 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                 + ")" + (config.resourcePackRequired()
                         ? "; players who refuse it cannot join"
                         : "; it is offered rather than required"));
+        publishOperatorPacks(operatorPacks);
+    }
+
+    /**
+     * Points clients at the operator's own packs, which are served from the same socket.
+     *
+     * <p>A server whose own content needs a Java resource pack - custom blocks, custom items, an
+     * entity that is not one of Java's - would otherwise have to host that pack somewhere and write
+     * its address down. Dropping the file in {@code packs/} is the whole of it instead.
+     *
+     * <p>They are pushed after the shipped pack and in name order, which is the order a client
+     * applies them in, so a later file wins. They carry the same requirement as the shipped one: a
+     * server that needs a pack to be seen correctly needs it as much as EndlinkJava needs its fonts.
+     */
+    private void publishOperatorPacks(java.util.List<EndlinkJavaContent.LoadedPack> packs) {
+        java.util.List<EndlinkJavaContent.ServedPack> published = new java.util.ArrayList<>();
+        for (EndlinkJavaContent.LoadedPack pack : packs) {
+            String address = config.resourcePackAddress(
+                    packServer.port(), EndlinkJavaPackServer.routeFor(pack.sha1()));
+            if (address.isEmpty()) {
+                continue;
+            }
+            published.add(new EndlinkJavaContent.ServedPack(
+                    // Named after the hash, so a rebuilt pack is a different pack to the client
+                    // rather than the same one it thinks it already has.
+                    java.util.UUID.nameUUIDFromBytes(("endlinkjava:served:" + pack.sha1())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    pack.fileName(),
+                    address,
+                    pack.sha1()));
+            context.info("Serving " + pack.fileName() + " at " + address + " (SHA-1 "
+                    + pack.sha1() + ", " + pack.bytes().length + " bytes)");
+        }
+        EndlinkJavaContent.publishServed(published);
     }
 
     @Override

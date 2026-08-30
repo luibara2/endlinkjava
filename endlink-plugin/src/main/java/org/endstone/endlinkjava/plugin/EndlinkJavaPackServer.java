@@ -12,13 +12,15 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * Serves one file, over HTTP, to the clients this proxy has pushed a resource pack to.
+ * Serves the resource packs, over HTTP, to the clients this proxy has pushed one to.
  *
  * <p>Java fetches a resource pack itself, from a URL, so a pack that ships with the proxy needs
  * somewhere to be fetched from. Asking every operator to host a file before their players can join
@@ -31,19 +33,21 @@ import java.util.function.Consumer;
  * this class rather than left to a review to notice:
  *
  * <ul>
- *   <li>It answers exactly one path, matched whole, and 404s everything else. There is no path to
- *       traverse: the route is a constant and nothing from a request ever reaches a file system.</li>
+ *   <li>It answers a fixed set of paths, each matched whole, and 404s everything else. There is no
+ *       path to traverse: every route is a constant worked out before the socket opened, and nothing
+ *       from a request ever reaches a file system.</li>
  *   <li>It answers {@code GET} and {@code HEAD} and nothing else.</li>
- *   <li>The body is one immutable byte array held in memory, prepared before the socket was opened.
- *       No request can make it read, write, or name a file.</li>
+ *   <li>Every body is an immutable byte array held in memory, read before the socket was opened. No
+ *       request can make it read, write, or name a file.</li>
  *   <li>A request is bounded in bytes, in lines and in time, and the connection is closed after one
  *       answer - there is no keep-alive to hold open and no second request to smuggle.</li>
  *   <li>Connections in flight are capped, and a request over the cap is closed without being read.</li>
  *   <li>Nothing from a request is echoed into a response or into the log.</li>
  * </ul>
  *
- * <p>The path carries the pack's own hash, so a changed pack is a changed URL and a client's cache
- * can never hold a stale one.
+ * <p>A path carries its pack's own hash, so a changed pack is a changed URL and a client's cache can
+ * never hold a stale one. That is also what keeps several packs apart: what is served is a map from
+ * a hash to the bytes that hash, and a request either names one of them exactly or is refused.
  */
 final class EndlinkJavaPackServer implements AutoCloseable {
     /** How long a client has to send its request line and headers before it is dropped. */
@@ -62,18 +66,16 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     private static final int BACKLOG = 32;
 
     private final ServerSocket socket;
-    private final byte[] pack;
-    private final String route;
+    private final Map<String, byte[]> packs;
     private final Consumer<String> logger;
     private final AtomicInteger inFlight = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread acceptor;
 
     private EndlinkJavaPackServer(
-            ServerSocket socket, byte[] pack, String route, Consumer<String> logger) {
+            ServerSocket socket, Map<String, byte[]> packs, Consumer<String> logger) {
         this.socket = socket;
-        this.pack = pack;
-        this.route = route;
+        this.packs = packs;
         this.logger = logger;
         this.acceptor = new Thread(this::accept, "endlinkjava-pack-server");
         this.acceptor.setDaemon(true);
@@ -84,14 +86,20 @@ final class EndlinkJavaPackServer implements AutoCloseable {
      *
      * @param bindAddress the address to listen on, or blank for every address
      * @param port        the port to listen on
-     * @param pack        the bytes to serve, which are never read from disk again
-     * @param sha1        the pack's hash, which names the route
+     * @param packs       route to bytes, which are never read from disk again
      */
     static EndlinkJavaPackServer start(
-            String bindAddress, int port, byte[] pack, String sha1, Consumer<String> logger)
+            String bindAddress, int port, Map<String, byte[]> packs, Consumer<String> logger)
             throws IOException {
-        if (pack == null || pack.length == 0) {
+        if (packs == null || packs.isEmpty()) {
             throw new IOException("there is no pack to serve");
+        }
+        Map<String, byte[]> held = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> entry : packs.entrySet()) {
+            if (entry.getValue() == null || entry.getValue().length == 0) {
+                throw new IOException("there are no bytes for " + entry.getKey());
+            }
+            held.put(entry.getKey(), entry.getValue().clone());
         }
         ServerSocket serverSocket = new ServerSocket();
         boolean started = false;
@@ -101,7 +109,7 @@ final class EndlinkJavaPackServer implements AutoCloseable {
                     ? new InetSocketAddress(port)
                     : new InetSocketAddress(InetAddress.getByName(bindAddress), port), BACKLOG);
             EndlinkJavaPackServer server = new EndlinkJavaPackServer(
-                    serverSocket, pack.clone(), routeFor(sha1), logger);
+                    serverSocket, Map.copyOf(held), logger);
             server.acceptor.start();
             started = true;
             return server;
@@ -127,9 +135,9 @@ final class EndlinkJavaPackServer implements AutoCloseable {
         return socket.getLocalPort();
     }
 
-    /** The path it answers, to be put after the host in the address clients are given. */
-    String route() {
-        return route;
+    /** The paths it answers, each to be put after the host in the address clients are given. */
+    java.util.Set<String> routes() {
+        return packs.keySet();
     }
 
     private void accept() {
@@ -169,9 +177,9 @@ final class EndlinkJavaPackServer implements AutoCloseable {
             String requestLine = readRequestLine(open.getInputStream());
             boolean head = requestLine != null && requestLine.startsWith("HEAD ");
             boolean get = requestLine != null && requestLine.startsWith("GET ");
-            boolean wanted = (head || get) && route.equals(pathOf(requestLine));
+            byte[] pack = head || get ? packs.get(pathOf(requestLine)) : null;
             OutputStream out = open.getOutputStream();
-            if (!wanted) {
+            if (pack == null) {
                 // Nothing of the request is repeated back. A 404 says only that this is not it.
                 out.write(header(404, "Not Found", 0));
                 out.flush();

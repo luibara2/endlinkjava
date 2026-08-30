@@ -169,6 +169,7 @@ final class EndlinkJavaContent {
     static void uninstall() {
         active = empty();
         shipped = null;
+        served = List.of();
     }
 
     /**
@@ -186,6 +187,94 @@ final class EndlinkJavaContent {
     /** The shipped pack, or null when nothing is serving it and no address was configured. */
     static ShippedPack shipped() {
         return shipped;
+    }
+
+    /**
+     * A pack of the operator's own that EndlinkJava is serving, alongside the one it ships.
+     *
+     * <p>Distinct from {@link ResourcePack}, which an operator hosts themselves and which this side
+     * only carries the address of. This one is a file in {@code packs/}, read once on enable, held
+     * in memory and answered from the same socket the shipped pack is - so a server whose own
+     * content needs a Java pack needs no web server, no upload and no second address.
+     */
+    record ServedPack(java.util.UUID id, String fileName, String url, String sha1) {
+    }
+
+    private static volatile List<ServedPack> served = List.of();
+
+    /** The operator's own packs this side is serving, in the order they are pushed. */
+    static List<ServedPack> served() {
+        return served;
+    }
+
+    /** Records where each of the operator's own packs can be fetched, once something serves them. */
+    static void publishServed(List<ServedPack> packs) {
+        served = packs == null ? List.of() : List.copyOf(packs);
+    }
+
+    /** One file out of {@code packs/}, with the hash that will name both its address and its version. */
+    record LoadedPack(String fileName, byte[] bytes, String sha1) {
+    }
+
+    /** The most one of the operator's own packs may be, over which it is refused rather than held. */
+    private static final long MAX_PACK_BYTES = 32L * 1024 * 1024;
+
+    /** The most every pack together may be, because all of them are held in memory at once. */
+    private static final long MAX_PACKS_BYTES = 96L * 1024 * 1024;
+
+    /** How many of the operator's own packs are read. */
+    private static final int MAX_PACKS = 16;
+
+    /**
+     * Every {@code .zip} in {@code packs/} except the one EndlinkJava writes there itself.
+     *
+     * <p>Read in name order, which is the order they are pushed to a client and therefore the order
+     * they override one another in: a client applies packs bottom to top, so a later file wins.
+     *
+     * <p>A pack that cannot be read is noted and stepped over. This is presentation: none of it may
+     * be able to stop a player joining.
+     */
+    static List<LoadedPack> readServedPacks(Path dataFolder, List<String> notes) {
+        Path directory = dataFolder.resolve(PACKS_DIRECTORY);
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        List<Path> files;
+        try (Stream<Path> listing = Files.list(directory)) {
+            files = listing.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".zip"))
+                    .filter(path -> !path.getFileName().toString().equals(SHIPPED_PACK_FILE))
+                    .sorted()
+                    .limit(MAX_PACKS)
+                    .toList();
+        } catch (IOException exception) {
+            note(notes, "could not list " + PACKS_DIRECTORY + ": " + exception);
+            return List.of();
+        }
+        List<LoadedPack> loaded = new ArrayList<>();
+        long total = 0;
+        for (Path file : files) {
+            String name = file.getFileName().toString();
+            try {
+                long size = Files.size(file);
+                if (size > MAX_PACK_BYTES) {
+                    note(notes, name + " is larger than " + MAX_PACK_BYTES + " bytes and was not served");
+                    continue;
+                }
+                if (total + size > MAX_PACKS_BYTES) {
+                    note(notes, name + " would take the packs over " + MAX_PACKS_BYTES + " bytes in"
+                            + " all and was not served");
+                    continue;
+                }
+                byte[] bytes = Files.readAllBytes(file);
+                total += bytes.length;
+                loaded.add(new LoadedPack(name, bytes,
+                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes))));
+            } catch (IOException | RuntimeException | NoSuchAlgorithmException exception) {
+                note(notes, "could not read " + name + ": " + exception);
+            }
+        }
+        return List.copyOf(loaded);
     }
 
     /** Records where the shipped pack can be fetched, once something is actually serving it. */

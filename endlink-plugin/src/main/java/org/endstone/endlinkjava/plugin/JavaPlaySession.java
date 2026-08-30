@@ -639,6 +639,8 @@ final class JavaPlaySession {
     private volatile String pushedResourcePackUrl;
     /** The same, for the pack EndlinkJava ships rather than the operator's own. */
     private volatile String pushedShippedPackUrl;
+    /** The addresses of the operator's own served packs already pushed, so none is pushed twice. */
+    private final Set<String> pushedServedPackUrls = ConcurrentHashMap.newKeySet();
     /** Which pack the fonts are in, so another pack's answer is not read as an answer about it. */
     private volatile UUID shippedPackId;
     /**
@@ -1160,6 +1162,23 @@ final class JavaPlaySession {
                 safeLog("Could not send the EndlinkJava resource pack: " + exception);
             }
         }
+        for (EndlinkJavaContent.ServedPack served : EndlinkJavaContent.served()) {
+            if (!pushedServedPackUrls.add(served.url())) {
+                continue;
+            }
+            try {
+                channel.write(encoder.resourcePackPush(
+                        served.id(),
+                        served.url(),
+                        served.sha1(),
+                        shipped != null && shipped.required(),
+                        Java776Text.literal(SERVED_PACK_PROMPT)));
+                logOnce("served pack " + served.fileName(),
+                        "was sent " + served.fileName() + ", which this proxy is serving");
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not send " + served.fileName() + ": " + exception);
+            }
+        }
         EndlinkJavaContent.ResourcePack pack = content.resourcePack().orElse(null);
         if (pack == null || pack.url().equals(pushedResourcePackUrl)) {
             return;
@@ -1187,6 +1206,10 @@ final class JavaPlaySession {
      * <p>Says what it is for rather than asking for trust: a player who is about to be disconnected
      * for refusing something deserves to know what the something does.
      */
+    /** What the accept dialog says about a pack the operator put in {@code packs/}. */
+    private static final String SERVED_PACK_PROMPT =
+            "This server has content of its own that a Java client cannot draw without this pack.";
+
     private static final String SHIPPED_PACK_PROMPT =
             "This server is running Minecraft: Bedrock Edition. "
                     + "The pack lets your client draw what Bedrock draws and nothing else.";

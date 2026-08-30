@@ -1,0 +1,1605 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * Turns a backend's own Bedrock resource pack into a Java resource pack plus the EndlinkJava mapping
+ * that points at it.
+ *
+ * <p>A Bedrock server draws its own blocks out of two files a Java client cannot read: a behaviour
+ * pack that declares the block, its states and which geometry each state uses, and a resource pack
+ * that holds that geometry and its texture. EndlinkJava already learns the <em>identity</em> of every
+ * such block at run time and draws a placeholder cube for it. What it cannot learn is the shape, so
+ * this converts the shape once, offline, into the only thing a Java client will take: a resource
+ * pack of block models plus a table saying which Java block state each of the backend's states is to
+ * be drawn as.
+ *
+ * <p><b>Nothing here knows any server.</b> Every identifier, geometry, texture and state comes out of
+ * the packs named on the command line. The output is specific to whichever packs those are; this
+ * program is not.
+ *
+ * <h2>Which Java block states the models are hung on</h2>
+ *
+ * <p>A Java client draws a block state the way its resource pack says to, so a backend's block is
+ * drawn by taking a Java block state the world does not otherwise use and giving it a new model.
+ * Which states may be taken is decided by two rules, and both matter:
+ *
+ * <ul>
+ *   <li><b>The state must not occlude.</b> A Java client hides the face of a block that touches an
+ *       opaque neighbour. A full cube standing in for a flowerpot would therefore delete the top
+ *       face of the floor under every pot, and a plaza would be full of holes. Only blocks the game
+ *       marks as not occluding may host a model, which is what {@link #DEFAULT_HOSTS} is a list
+ *       of.</li>
+ *   <li><b>The state must be one the edition mapping never produces.</b> Otherwise a real oak door
+ *       somewhere in the world would be drawn as a barrel. The generated Bedrock-to-Java mapping is
+ *       read for exactly this, and every Java state it can produce is struck off the pool. States
+ *       that are left keep their vanilla appearance: the host's own blockstate file is copied from
+ *       the client jar and only the taken variants are replaced.</li>
+ * </ul>
+ *
+ * <h2>Geometry</h2>
+ *
+ * <p>Bedrock block geometry is bones of axis-aligned cubes in a space whose origin is the centre of
+ * the block's bottom face; Java block models are axis-aligned elements in a space whose origin is
+ * the block's minimum corner. So a cube crosses as {@code from = origin + (8, 0, 8)}. That the two
+ * spaces agree on which way the axes point is not assumed: the packs this was written against
+ * declare a collision box beside every geometry, and the two agree in x and z to the pixel, which
+ * they could not if either axis were mirrored.
+ *
+ * <p>A permutation's {@code minecraft:transformation} carries a rotation about y and a translation.
+ * The rotation goes into the Java blockstate variant, where <b>the two editions turn opposite
+ * ways</b>: a Bedrock pack that answers {@code cardinal_direction == 'west'} with 90 degrees is
+ * answered here with 270, which is what vanilla Java's own furnace and ladder blockstates use for
+ * west. The translation is baked into the model, because a Java variant cannot carry one.
+ *
+ * <h2>Texture coordinates</h2>
+ *
+ * <p>Bedrock's box UV names no faces: it gives one corner and unwraps the cube around it, in the
+ * same layout Java's own entity models use. The layout is settled by the packs themselves - the
+ * humanoid geometry in them is the vanilla player rig, whose head sits at (0,0) and whose right arm
+ * sits at x = -5 with its texture at (40,16), exactly as Java's player model does - so the strip
+ * left to right is west, north, east, south, with the two square patches above it being up then
+ * down.
+ *
+ * <p>Java's own convention is that a texture drawn for a face appears unmirrored when the face is
+ * looked at from outside. Reading the unwrap around the box gives the opposite sense on all four
+ * sides, so every side face is emitted with its u reversed, and the up and down patches with their
+ * v reversed. {@link #SIDE_U_REVERSED} and {@link #UP_DOWN_V_REVERSED} are those two decisions and
+ * nothing else depends on them: a face that comes out mirrored is one constant, not a rewrite.
+ */
+public final class GenerateJavaPackFromBedrock {
+
+    /**
+     * Whether a side face's u runs opposite to the way Java reads it. See the class note.
+     */
+    private static final boolean SIDE_U_REVERSED = true;
+
+    /**
+     * Whether the up and down patches' v runs opposite to the way Java reads it. See the class note.
+     */
+    private static final boolean UP_DOWN_V_REVERSED = true;
+
+    /**
+     * The Java blocks whose spare states a model may be hung on, in the order they are used up.
+     *
+     * <p>Three things decide whether a block belongs here, and every one of them is a property of
+     * the game rather than of any world:
+     *
+     * <ul>
+     *   <li><b>It must not occlude.</b> A Java client hides the face of a block that touches an
+     *       opaque neighbour, so a full cube standing in for a flowerpot would delete the top face
+     *       of the floor under every pot and leave a plaza full of holes.</li>
+     *   <li><b>Vanilla must write it as variants rather than multipart.</b> Only the states this
+     *       takes are replaced and the rest have to keep the appearance they had, which cannot be
+     *       done for a file that composes several models per state.</li>
+     *   <li><b>It must have no block entity and no particles of its own</b>, either of which the
+     *       client would draw on top of the model whatever the pack says.</li>
+     * </ul>
+     *
+     * <p>They are ordered by how close their collision is to a piece of furniture, because that is
+     * the one thing a pack cannot change: a leaf block is a whole cube, a door or a trapdoor is a
+     * panel, and a button is nothing at all.
+     */
+    private static final List<String> DEFAULT_HOSTS = List.of(
+            "minecraft:oak_leaves",
+            "minecraft:spruce_leaves",
+            "minecraft:birch_leaves",
+            "minecraft:jungle_leaves",
+            "minecraft:acacia_leaves",
+            "minecraft:dark_oak_leaves",
+            "minecraft:pale_oak_leaves",
+            "minecraft:mangrove_leaves",
+            "minecraft:cherry_leaves",
+            "minecraft:azalea_leaves",
+            "minecraft:flowering_azalea_leaves",
+            "minecraft:oak_door",
+            "minecraft:spruce_door",
+            "minecraft:birch_door",
+            "minecraft:jungle_door",
+            "minecraft:acacia_door",
+            "minecraft:dark_oak_door",
+            "minecraft:pale_oak_door",
+            "minecraft:mangrove_door",
+            "minecraft:cherry_door",
+            "minecraft:oak_trapdoor",
+            "minecraft:spruce_trapdoor",
+            "minecraft:birch_trapdoor",
+            "minecraft:jungle_trapdoor",
+            "minecraft:acacia_trapdoor",
+            "minecraft:dark_oak_trapdoor",
+            "minecraft:pale_oak_trapdoor",
+            "minecraft:mangrove_trapdoor",
+            "minecraft:cherry_trapdoor",
+            "minecraft:oak_fence_gate",
+            "minecraft:spruce_fence_gate",
+            "minecraft:birch_fence_gate",
+            "minecraft:jungle_fence_gate",
+            "minecraft:acacia_fence_gate",
+            "minecraft:dark_oak_fence_gate",
+            "minecraft:pale_oak_fence_gate",
+            "minecraft:mangrove_fence_gate",
+            "minecraft:cherry_fence_gate",
+            "minecraft:bamboo_fence_gate",
+            "minecraft:crimson_fence_gate",
+            "minecraft:warped_fence_gate",
+            "minecraft:oak_button",
+            "minecraft:spruce_button",
+            "minecraft:birch_button",
+            "minecraft:jungle_button",
+            "minecraft:acacia_button",
+            "minecraft:dark_oak_button",
+            "minecraft:pale_oak_button",
+            "minecraft:mangrove_button",
+            "minecraft:cherry_button",
+            "minecraft:bamboo_button",
+            "minecraft:crimson_button",
+            "minecraft:warped_button",
+            "minecraft:stone_button",
+            "minecraft:polished_blackstone_button",
+            "minecraft:tripwire",
+            "minecraft:lever",
+            "minecraft:scaffolding",
+            "minecraft:mangrove_propagule");
+
+    /**
+     * Blocks whose <em>whole</em> state list may be taken, used only after the spare states run out.
+     *
+     * <p>Taking every state of a block means its own blockstate file is replaced outright, so a
+     * world holding one of these would draw a piece of furniture where it stands. That is a claim
+     * about a particular world rather than about the game, which is why these are last and why an
+     * operator can name their own with {@code --host-all}: the ones here are the woods and metals a
+     * server is least likely to have built its lobby out of, and the order is how unlikely.
+     */
+    private static final List<String> DEFAULT_WHOLE_HOSTS = List.of(
+            "minecraft:crimson_door",
+            "minecraft:warped_door",
+            "minecraft:crimson_trapdoor",
+            "minecraft:warped_trapdoor",
+            "minecraft:copper_door",
+            "minecraft:exposed_copper_door",
+            "minecraft:weathered_copper_door",
+            "minecraft:oxidized_copper_door",
+            "minecraft:waxed_copper_door",
+            "minecraft:waxed_exposed_copper_door",
+            "minecraft:waxed_weathered_copper_door",
+            "minecraft:waxed_oxidized_copper_door",
+            "minecraft:copper_trapdoor",
+            "minecraft:exposed_copper_trapdoor",
+            "minecraft:weathered_copper_trapdoor",
+            "minecraft:oxidized_copper_trapdoor",
+            "minecraft:waxed_copper_trapdoor",
+            "minecraft:waxed_exposed_copper_trapdoor",
+            "minecraft:waxed_weathered_copper_trapdoor",
+            "minecraft:waxed_oxidized_copper_trapdoor",
+            "minecraft:bamboo_door",
+            "minecraft:bamboo_trapdoor",
+            "minecraft:crimson_fence",
+            "minecraft:warped_fence",
+            "minecraft:bamboo_fence",
+            "minecraft:crimson_fence_gate",
+            "minecraft:warped_fence_gate",
+            "minecraft:bamboo_fence_gate",
+            "minecraft:crimson_button",
+            "minecraft:warped_button",
+            "minecraft:bamboo_button",
+            "minecraft:iron_door",
+            "minecraft:iron_trapdoor");
+
+    private GenerateJavaPackFromBedrock() {
+    }
+
+    public static void main(String[] arguments) throws Exception {
+        Options options = Options.parse(arguments);
+        new Runner(options).run();
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Options
+    // ------------------------------------------------------------------------------------------
+
+    /** Everything the run was told, already checked. */
+    record Options(
+            List<Path> resourcePacks,
+            List<Path> behaviourPacks,
+            Path clientJar,
+            Path blocksReport,
+            Path reservedStates,
+            String namespace,
+            Map<String, String> textureAliases,
+            Path packOutput,
+            Path mappingOutput,
+            String packDescription,
+            int packFormat,
+            List<String> hosts,
+            List<String> wholeHosts) {
+
+        static Options parse(String[] arguments) {
+            List<Path> resourcePacks = new ArrayList<>();
+            List<Path> behaviourPacks = new ArrayList<>();
+            Map<String, String> aliases = new LinkedHashMap<>();
+            List<String> hosts = new ArrayList<>();
+            List<String> wholeHosts = new ArrayList<>();
+            Path clientJar = null;
+            Path blocksReport = null;
+            Path reserved = null;
+            Path packOutput = null;
+            Path mappingOutput = null;
+            String namespace = null;
+            String description = "Generated by EndlinkJava";
+            int format = 88;
+            for (int index = 0; index < arguments.length; index++) {
+                String flag = arguments[index];
+                if (!flag.startsWith("--")) {
+                    throw new IllegalArgumentException("Unexpected argument " + flag);
+                }
+                if (index + 1 >= arguments.length) {
+                    throw new IllegalArgumentException("Missing value for " + flag);
+                }
+                String value = arguments[++index];
+                switch (flag) {
+                    case "--resource-pack" -> resourcePacks.add(Path.of(value));
+                    case "--behaviour-pack" -> behaviourPacks.add(Path.of(value));
+                    case "--client-jar" -> clientJar = Path.of(value);
+                    case "--blocks-report" -> blocksReport = Path.of(value);
+                    case "--reserved-states" -> reserved = Path.of(value);
+                    case "--namespace" -> namespace = value;
+                    case "--pack-output" -> packOutput = Path.of(value);
+                    case "--mapping-output" -> mappingOutput = Path.of(value);
+                    case "--pack-description" -> description = value;
+                    case "--pack-format" -> format = Integer.parseInt(value);
+                    case "--host" -> hosts.add(value);
+                    case "--host-all" -> wholeHosts.add(value);
+                    case "--texture-alias" -> {
+                        int split = value.indexOf('=');
+                        if (split <= 0) {
+                            throw new IllegalArgumentException(
+                                    "--texture-alias wants bedrockName=namespace:path, not " + value);
+                        }
+                        aliases.put(value.substring(0, split), value.substring(split + 1));
+                    }
+                    default -> throw new IllegalArgumentException("Unknown flag " + flag);
+                }
+            }
+            require(!resourcePacks.isEmpty(), "--resource-pack");
+            require(!behaviourPacks.isEmpty(), "--behaviour-pack");
+            require(clientJar != null, "--client-jar");
+            require(blocksReport != null, "--blocks-report");
+            require(reserved != null, "--reserved-states");
+            require(namespace != null, "--namespace");
+            require(packOutput != null, "--pack-output");
+            require(mappingOutput != null, "--mapping-output");
+            return new Options(
+                    List.copyOf(resourcePacks),
+                    List.copyOf(behaviourPacks),
+                    clientJar,
+                    blocksReport,
+                    reserved,
+                    namespace,
+                    Map.copyOf(aliases),
+                    packOutput,
+                    mappingOutput,
+                    description,
+                    format,
+                    hosts.isEmpty() ? DEFAULT_HOSTS : List.copyOf(hosts),
+                    wholeHosts.isEmpty() ? DEFAULT_WHOLE_HOSTS : List.copyOf(wholeHosts));
+        }
+
+        private static void require(boolean present, String flag) {
+            if (!present) {
+                throw new IllegalArgumentException("Missing required " + flag);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // The run
+    // ------------------------------------------------------------------------------------------
+
+    /** One conversion, from reading the packs to writing the zip. */
+    static final class Runner {
+        private final Options options;
+        private final Map<String, Object> geometries = new LinkedHashMap<>();
+        private final Map<String, String> terrainTextures = new LinkedHashMap<>();
+        private final Map<String, Path> packFiles = new LinkedHashMap<>();
+        private final Map<String, byte[]> output = new TreeMap<>();
+        private final Map<String, String> javaTextureOf = new LinkedHashMap<>();
+        private final Map<String, byte[]> models = new TreeMap<>();
+        private final Map<String, String> modelNameOf = new LinkedHashMap<>();
+        private final List<String> mappingLines = new ArrayList<>();
+        private final Set<String> hostsTakenWhole = new LinkedHashSet<>();
+        private final List<String> notes = new ArrayList<>();
+
+        Runner(Options options) {
+            this.options = options;
+        }
+
+        void run() throws Exception {
+            readGeometries();
+            readTerrainTextures();
+            Map<String, JavaBlockStates.Block> javaBlocks =
+                    JavaBlockStates.read(Files.readString(options.blocksReport(), StandardCharsets.UTF_8));
+            Set<Integer> reserved = readReservedStates();
+            Set<String> multipart = readMultipartHosts();
+            HostPool pool = HostPool.build(
+                    options.hosts(), options.wholeHosts(), javaBlocks, reserved, multipart);
+            List<BedrockBlock> blocks = readBehaviourBlocks();
+            blocks.sort(Comparator.comparing(BedrockBlock::identifier));
+
+            int stateCount = 0;
+            for (BedrockBlock block : blocks) {
+                stateCount += block.expand().size();
+            }
+            System.out.println("Read " + blocks.size() + " blocks declaring " + stateCount
+                    + " states, " + geometries.size() + " geometries and "
+                    + terrainTextures.size() + " textures.");
+            System.out.println("The host pool holds " + pool.size() + " Java block states: "
+                    + pool.spare() + " spare ones and " + (pool.size() - pool.spare())
+                    + " from blocks taken whole.");
+            if (stateCount > pool.size()) {
+                throw new IllegalStateException("The packs need " + stateCount
+                        + " Java block states and only " + pool.size()
+                        + " are available. Name more --host blocks that do not occlude, or more"
+                        + " --host-all blocks this world is known not to hold.");
+            }
+
+            Map<String, String> hostVariants = new LinkedHashMap<>();
+            for (BedrockBlock block : blocks) {
+                convert(block, pool, hostVariants);
+            }
+            writeBlockStateFiles(hostVariants, javaBlocks);
+            writeModels();
+            writeMeta();
+            writeZip();
+            writeMapping();
+            for (String note : notes) {
+                System.out.println("  note: " + note);
+            }
+        }
+
+        // -- inputs ---------------------------------------------------------------------------
+
+        private void readGeometries() throws IOException {
+            for (Path pack : options.resourcePacks()) {
+                Path models = pack.resolve("models");
+                if (!Files.isDirectory(models)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(models)) {
+                    for (Path file : files.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).toList()) {
+                        Object parsed = Json.parse(read(file));
+                        Object list = Json.get(parsed, "minecraft:geometry");
+                        if (!(list instanceof List<?> entries)) {
+                            continue;
+                        }
+                        for (Object entry : entries) {
+                            Object identifier = Json.get(Json.get(entry, "description"), "identifier");
+                            if (identifier instanceof String name) {
+                                geometries.putIfAbsent(name, entry);
+                            }
+                        }
+                    }
+                }
+                try (Stream<Path> files = Files.walk(pack)) {
+                    for (Path file : files.filter(Files::isRegularFile).toList()) {
+                        packFiles.putIfAbsent(
+                                pack.relativize(file).toString().replace('\\', '/'), file);
+                    }
+                }
+            }
+        }
+
+        private void readTerrainTextures() throws IOException {
+            for (Path pack : options.resourcePacks()) {
+                Path file = pack.resolve("textures").resolve("terrain_texture.json");
+                if (!Files.isRegularFile(file)) {
+                    continue;
+                }
+                Object data = Json.get(Json.parse(read(file)), "texture_data");
+                if (!(data instanceof Map<?, ?> entries)) {
+                    continue;
+                }
+                for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                    Object textures = Json.get(entry.getValue(), "textures");
+                    String path = textures instanceof String single
+                            ? single
+                            : textures instanceof List<?> many && !many.isEmpty()
+                                    ? String.valueOf(first(many.get(0)))
+                                    : null;
+                    if (path != null) {
+                        terrainTextures.putIfAbsent(String.valueOf(entry.getKey()), path);
+                    }
+                }
+            }
+        }
+
+        private static Object first(Object value) {
+            Object path = Json.get(value, "path");
+            return path != null ? path : value;
+        }
+
+        private Set<Integer> readReservedStates() throws IOException {
+            Set<Integer> reserved = new HashSet<>();
+            for (String line : Files.readAllLines(options.reservedStates(), StandardCharsets.UTF_8)) {
+                if (!line.startsWith("b ")) {
+                    continue;
+                }
+                String[] parts = line.split(" ");
+                if (parts.length >= 3) {
+                    int java = Integer.parseInt(parts[2]);
+                    if (java >= 0) {
+                        reserved.add(java);
+                    }
+                }
+            }
+            return reserved;
+        }
+
+        /** Which blocks vanilla writes as multipart, which is what a spare state cannot be taken from. */
+        private Set<String> readMultipartHosts() throws IOException {
+            Set<String> multipart = new HashSet<>();
+            try (ZipFile jar = new ZipFile(options.clientJar().toFile())) {
+                for (String host : options.hosts()) {
+                    String name = host.substring(host.indexOf(':') + 1);
+                    ZipEntry entry = jar.getEntry("assets/minecraft/blockstates/" + name + ".json");
+                    if (entry == null) {
+                        continue;
+                    }
+                    try (InputStream stream = jar.getInputStream(entry)) {
+                        if (Json.parse(new String(stream.readAllBytes(), StandardCharsets.UTF_8))
+                                instanceof Map<?, ?> parsed && parsed.containsKey("multipart")) {
+                            multipart.add(host);
+                        }
+                    }
+                }
+            }
+            return multipart;
+        }
+
+        private List<BedrockBlock> readBehaviourBlocks() throws IOException {
+            List<BedrockBlock> blocks = new ArrayList<>();
+            for (Path pack : options.behaviourPacks()) {
+                Path directory = pack.resolve("blocks");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.list(directory)) {
+                    for (Path file : files.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                        Object block = Json.get(Json.parse(read(file)), "minecraft:block");
+                        if (block != null) {
+                            blocks.add(BedrockBlock.of(block));
+                        }
+                    }
+                }
+            }
+            return blocks;
+        }
+
+        private static String read(Path file) throws IOException {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            return text.isEmpty() || text.charAt(0) != '﻿' ? text : text.substring(1);
+        }
+
+        // -- conversion -----------------------------------------------------------------------
+
+        private void convert(BedrockBlock block, HostPool pool, Map<String, String> hostVariants) {
+            for (Map<String, Object> state : block.expand()) {
+                Map<String, Object> components = block.componentsFor(state);
+                String geometry = geometryOf(components);
+                if (geometry == null || !geometries.containsKey(geometry)) {
+                    note(block.identifier() + " names the geometry " + geometry
+                            + ", which no resource pack holds");
+                    continue;
+                }
+                double[] rotation = doubles(Json.get(
+                        Json.get(components, "minecraft:transformation"), "rotation"), 3);
+                double[] translation = doubles(Json.get(
+                        Json.get(components, "minecraft:transformation"), "translation"), 3);
+                Map<String, String> faceTextures = facesOf(components);
+                String modelName = modelFor(geometry, faceTextures, translation);
+                HostPool.State host = pool.take();
+                if (host.whole()) {
+                    hostsTakenWhole.add(host.host());
+                }
+                // Bedrock turns one way about y and Java the other, which is settled by vanilla
+                // Java's own furnace and ladder blockstates against this pack's cardinal answers.
+                int yaw = Math.floorMod(-(int) Math.round(rotation[1]), 360);
+                hostVariants.put(host.variantKey(), variant(modelName, yaw));
+                mappingLines.add("block." + block.describe(state) + " = " + host.id());
+            }
+        }
+
+        private String variant(String modelName, int yaw) {
+            StringBuilder text = new StringBuilder("{\"model\": \"")
+                    .append(options.namespace()).append(":block/").append(modelName).append('"');
+            if (yaw != 0) {
+                text.append(", \"y\": ").append(yaw);
+            }
+            return text.append('}').toString();
+        }
+
+        private static String geometryOf(Map<String, Object> components) {
+            Object geometry = components.get("minecraft:geometry");
+            if (geometry instanceof String name) {
+                return name;
+            }
+            Object identifier = Json.get(geometry, "identifier");
+            return identifier instanceof String name ? name : null;
+        }
+
+        /** Which Bedrock texture name draws each face, by the material instance that names it. */
+        private static Map<String, String> facesOf(Map<String, Object> components) {
+            Map<String, String> faces = new LinkedHashMap<>();
+            Object instances = components.get("minecraft:material_instances");
+            if (!(instances instanceof Map<?, ?> entries)) {
+                return faces;
+            }
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                Object texture = Json.get(entry.getValue(), "texture");
+                if (texture instanceof String name) {
+                    faces.put(String.valueOf(entry.getKey()), name);
+                }
+            }
+            return faces;
+        }
+
+        private static double[] doubles(Object value, int length) {
+            double[] result = new double[length];
+            if (value instanceof List<?> entries) {
+                for (int index = 0; index < Math.min(length, entries.size()); index++) {
+                    result[index] = ((Number) entries.get(index)).doubleValue();
+                }
+            }
+            return result;
+        }
+
+        /** One model per shape, texture set and offset, however many states share it. */
+        private String modelFor(String geometry, Map<String, String> faces, double[] translation) {
+            String key = geometry + "|" + faces + "|" + Arrays.toString(translation);
+            String existing = modelNameOf.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            String base = geometry.startsWith("geometry.")
+                    ? geometry.substring("geometry.".length())
+                    : geometry;
+            String name = sanitise(base);
+            String candidate = name;
+            for (int suffix = 2; models.containsKey(candidate); suffix++) {
+                candidate = name + "_" + suffix;
+            }
+            byte[] model = Geometry.toJavaModel(
+                    geometries.get(geometry), faces, translation, this::javaTexture);
+            models.put(candidate, model);
+            modelNameOf.put(key, candidate);
+            return candidate;
+        }
+
+        /** The Java texture reference for one of the pack's Bedrock texture names. */
+        private String javaTexture(String bedrockName) {
+            String alias = options.textureAliases().get(bedrockName);
+            if (alias != null) {
+                return alias;
+            }
+            String cached = javaTextureOf.get(bedrockName);
+            if (cached != null) {
+                return cached;
+            }
+            String path = terrainTextures.getOrDefault(bedrockName, bedrockName);
+            String source = path.startsWith("textures/") ? path : "textures/" + path;
+            Path file = packFiles.get(source + ".png");
+            if (file == null) {
+                note("no texture file for " + bedrockName + " (" + source + ".png)");
+                javaTextureOf.put(bedrockName, "minecraft:block/stone");
+                return "minecraft:block/stone";
+            }
+            String name = sanitise(source.substring(source.lastIndexOf('/') + 1));
+            String reference = options.namespace() + ":block/" + name;
+            javaTextureOf.put(bedrockName, reference);
+            try {
+                output.put("assets/" + options.namespace() + "/textures/block/" + name + ".png",
+                        Files.readAllBytes(file));
+            } catch (IOException exception) {
+                throw new IllegalStateException("Could not read " + file, exception);
+            }
+            return reference;
+        }
+
+        private static String sanitise(String name) {
+            StringBuilder text = new StringBuilder(name.length());
+            for (char character : name.toLowerCase(Locale.ROOT).toCharArray()) {
+                text.append(Character.isLetterOrDigit(character) || character == '_'
+                        || character == '.' || character == '-' ? character : '_');
+            }
+            return text.toString();
+        }
+
+        private void note(String detail) {
+            if (!notes.contains(detail)) {
+                notes.add(detail);
+            }
+        }
+
+        // -- output ---------------------------------------------------------------------------
+
+        /**
+         * Writes one blockstate file per host, with the taken variants replaced and every other
+         * variant left exactly as the client jar has it.
+         */
+        private void writeBlockStateFiles(
+                Map<String, String> hostVariants, Map<String, JavaBlockStates.Block> javaBlocks)
+                throws IOException {
+            Map<String, Map<String, String>> byHost = new LinkedHashMap<>();
+            for (Map.Entry<String, String> entry : hostVariants.entrySet()) {
+                int split = entry.getKey().indexOf('#');
+                byHost.computeIfAbsent(entry.getKey().substring(0, split), key -> new LinkedHashMap<>())
+                        .put(entry.getKey().substring(split + 1), entry.getValue());
+            }
+            try (ZipFile jar = new ZipFile(options.clientJar().toFile())) {
+                for (Map.Entry<String, Map<String, String>> entry : byHost.entrySet()) {
+                    String host = entry.getKey();
+                    String name = host.substring(host.indexOf(':') + 1);
+                    String path = "assets/minecraft/blockstates/" + name + ".json";
+                    String source = null;
+                    if (!hostsTakenWhole.contains(host)) {
+                        ZipEntry vanilla = jar.getEntry(path);
+                        if (vanilla == null) {
+                            throw new IllegalStateException("The client jar has no " + path);
+                        }
+                        try (InputStream stream = jar.getInputStream(vanilla)) {
+                            source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                        }
+                    }
+                    output.put(path, patchBlockStates(
+                            source, entry.getValue(), javaBlocks.get(host))
+                            .getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        }
+
+        /**
+         * Rewrites a vanilla blockstate file as a plain variant map with the taken states replaced.
+         *
+         * <p>Vanilla writes some of these as {@code multipart}, which cannot have one state singled
+         * out of it, so the file is rebuilt from the block's own state list instead: every state the
+         * game declares gets a line, taken ones naming the new model and the rest naming what the
+         * vanilla file would have drawn. A multipart host therefore loses its vanilla appearance,
+         * which is why the pool prefers hosts vanilla writes as variants.
+         */
+        private String patchBlockStates(
+                String vanilla, Map<String, String> taken, JavaBlockStates.Block block) {
+            Object variants = vanilla == null ? null : Json.get(Json.parse(vanilla), "variants");
+            StringBuilder text = new StringBuilder("{\n  \"variants\": {\n");
+            List<String> lines = new ArrayList<>();
+            for (JavaBlockStates.State state : block.states()) {
+                String key = state.key();
+                String replacement = taken.get(key);
+                if (replacement != null) {
+                    lines.add("    " + Json.quote(key) + ": " + replacement);
+                    continue;
+                }
+                String kept = keptVariant(variants, key);
+                // A state of a host taken whole that nothing needed still has to name a model, or
+                // the client draws its missing-texture cube there. Nothing is the honest answer:
+                // the block was taken on the understanding that the world holds none of it.
+                lines.add("    " + Json.quote(key) + ": "
+                        + (kept != null ? kept : "{\"model\": \"" + options.namespace()
+                                + ":block/nothing\"}"));
+            }
+            text.append(String.join(",\n", lines));
+            return text.append("\n  }\n}\n").toString();
+        }
+
+        /** The vanilla variant for one state key, matched the way the game matches them. */
+        private String keptVariant(Object variants, String key) {
+            if (!(variants instanceof Map<?, ?> entries)) {
+                return null;
+            }
+            Map<String, String> wanted = properties(key);
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                String candidate = String.valueOf(entry.getKey());
+                if (candidate.isEmpty()) {
+                    return Json.write(entry.getValue());
+                }
+                Map<String, String> declared = properties(candidate);
+                boolean matches = true;
+                for (Map.Entry<String, String> property : declared.entrySet()) {
+                    if (!property.getValue().equals(wanted.get(property.getKey()))) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches) {
+                    Object value = entry.getValue();
+                    return Json.write(value instanceof List<?> many && !many.isEmpty()
+                            ? many.get(0)
+                            : value);
+                }
+            }
+            return null;
+        }
+
+        private static Map<String, String> properties(String key) {
+            Map<String, String> values = new LinkedHashMap<>();
+            if (key.isEmpty()) {
+                return values;
+            }
+            for (String part : key.split(",")) {
+                int split = part.indexOf('=');
+                if (split > 0) {
+                    values.put(part.substring(0, split), part.substring(split + 1));
+                }
+            }
+            return values;
+        }
+
+        private void writeModels() {
+            // A model with no elements, which is what an untaken state of a host taken whole draws.
+            models.put("nothing", "{\n  \"textures\": {},\n  \"elements\": []\n}\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            for (Map.Entry<String, byte[]> entry : models.entrySet()) {
+                output.put("assets/" + options.namespace() + "/models/block/" + entry.getKey()
+                        + ".json", entry.getValue());
+            }
+        }
+
+        private void writeMeta() {
+            String meta = "{\n  \"pack\": {\n    \"pack_format\": " + options.packFormat()
+                    + ",\n    \"description\": " + Json.quote(options.packDescription())
+                    + "\n  }\n}\n";
+            output.put("pack.mcmeta", meta.getBytes(StandardCharsets.UTF_8));
+        }
+
+        private void writeZip() throws Exception {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+                for (Map.Entry<String, byte[]> entry : output.entrySet()) {
+                    ZipEntry zipped = new ZipEntry(entry.getKey());
+                    // A fixed time, so the same packs always make the same bytes and the same hash.
+                    zipped.setTime(0L);
+                    zip.putNextEntry(zipped);
+                    zip.write(entry.getValue());
+                    zip.closeEntry();
+                }
+            }
+            byte[] pack = bytes.toByteArray();
+            Files.createDirectories(options.packOutput().toAbsolutePath().getParent());
+            Files.write(options.packOutput(), pack);
+            String sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(pack));
+            System.out.println("Wrote " + options.packOutput() + " (" + output.size() + " files, "
+                    + pack.length + " bytes, SHA-1 " + sha1 + ")");
+        }
+
+        private void writeMapping() throws IOException {
+            List<String> lines = new ArrayList<>();
+            lines.add("# EndlinkJava mapping generated by tools/GenerateJavaPackFromBedrock.java.");
+            lines.add("# One line per state the backend declares, naming the Java block state whose");
+            lines.add("# model the generated resource pack replaced. Do not edit by hand.");
+            lines.addAll(mappingLines);
+            Files.createDirectories(options.mappingOutput().toAbsolutePath().getParent());
+            Files.write(options.mappingOutput(), String.join("\n", lines).concat("\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            System.out.println("Wrote " + options.mappingOutput() + " (" + mappingLines.size()
+                    + " states)");
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Bedrock block definitions
+    // ------------------------------------------------------------------------------------------
+
+    /** One block a behaviour pack declares, with its states and permutations. */
+    record BedrockBlock(
+            String identifier,
+            Map<String, List<Object>> states,
+            Map<String, Object> components,
+            List<Permutation> permutations) {
+
+        record Permutation(String condition, Map<String, Object> components) {
+        }
+
+        @SuppressWarnings("unchecked")
+        static BedrockBlock of(Object block) {
+            Object description = Json.get(block, "description");
+            String identifier = String.valueOf(Json.get(description, "identifier"));
+            Map<String, List<Object>> states = new LinkedHashMap<>();
+            Object declared = Json.get(description, "states");
+            if (declared instanceof Map<?, ?> entries) {
+                for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                    if (entry.getValue() instanceof List<?> values) {
+                        states.put(String.valueOf(entry.getKey()), List.copyOf(values));
+                    }
+                }
+            }
+            // A trait adds states the block never lists. They change where a block is put rather
+            // than what it looks like, and every permutation that reads one also reads a declared
+            // state, so a run over the declared states still reaches every appearance.
+            Map<String, Object> components = Json.get(block, "components") instanceof Map<?, ?> map
+                    ? (Map<String, Object>) map
+                    : Map.of();
+            List<Permutation> permutations = new ArrayList<>();
+            if (Json.get(block, "permutations") instanceof List<?> entries) {
+                for (Object entry : entries) {
+                    Object condition = Json.get(entry, "condition");
+                    Object own = Json.get(entry, "components");
+                    permutations.add(new Permutation(
+                            condition == null ? "" : String.valueOf(condition),
+                            own instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of()));
+                }
+            }
+            return new BedrockBlock(identifier, states, components, permutations);
+        }
+
+        /** Every combination of the block's declared states, in the order the ids are hashed. */
+        List<Map<String, Object>> expand() {
+            List<Map<String, Object>> combinations = new ArrayList<>();
+            combinations.add(new LinkedHashMap<>());
+            for (Map.Entry<String, List<Object>> state : states.entrySet()) {
+                List<Map<String, Object>> next = new ArrayList<>();
+                for (Map<String, Object> partial : combinations) {
+                    for (Object value : state.getValue()) {
+                        Map<String, Object> extended = new LinkedHashMap<>(partial);
+                        extended.put(state.getKey(), value);
+                        next.add(extended);
+                    }
+                }
+                combinations = next;
+            }
+            return combinations;
+        }
+
+        /** The components that apply to one state: the base ones, then every permutation that hits. */
+        Map<String, Object> componentsFor(Map<String, Object> state) {
+            Map<String, Object> result = new LinkedHashMap<>(components);
+            for (Permutation permutation : permutations) {
+                if (Condition.matches(permutation.condition(), state)) {
+                    result.putAll(permutation.components());
+                }
+            }
+            return result;
+        }
+
+        /**
+         * The state as EndlinkJava names it: the identifier, then every state sorted by name.
+         *
+         * <p>This has to agree exactly with {@code BedrockCustomBlocks.CustomBlock.describe}, which
+         * is what the mapping is looked up by.
+         */
+        String describe(Map<String, Object> state) {
+            if (state.isEmpty()) {
+                return identifier;
+            }
+            StringBuilder text = new StringBuilder(identifier).append('[');
+            boolean first = true;
+            for (Map.Entry<String, Object> entry : new TreeMap<>(state).entrySet()) {
+                if (!first) {
+                    text.append(',');
+                }
+                first = false;
+                text.append(entry.getKey()).append('=').append(literal(entry.getValue()));
+            }
+            return text.append(']').toString();
+        }
+
+        /**
+         * One state value written the way the wire's own declaration comes out.
+         *
+         * <p>A backend sends a state's values as NBT, where a boolean arrives as a byte, so
+         * EndlinkJava names it {@code 1} or {@code 0}. A behaviour pack writes the same thing as
+         * {@code true}; spelling it that way here would make a key nothing ever looks up.
+         */
+        private static String literal(Object value) {
+            if (value instanceof Boolean flag) {
+                return flag ? "1" : "0";
+            }
+            if (value instanceof Number number) {
+                return String.valueOf(number.intValue());
+            }
+            return String.valueOf(value);
+        }
+    }
+
+    /**
+     * The one expression language a block permutation uses: equality, joined by and.
+     *
+     * <p>Everything else a condition may hold - inequality, or, arithmetic - is refused rather than
+     * guessed at, because a condition read wrongly draws the wrong shape silently.
+     */
+    static final class Condition {
+        private Condition() {
+        }
+
+        static boolean matches(String condition, Map<String, Object> state) {
+            String text = condition.trim();
+            if (text.isEmpty()) {
+                return true;
+            }
+            for (String clause : text.split("&&")) {
+                if (!clauseMatches(clause.trim(), state)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean clauseMatches(String clause, Map<String, Object> state) {
+            int equals = clause.indexOf("==");
+            if (equals < 0) {
+                throw new IllegalArgumentException("Unsupported permutation condition: " + clause);
+            }
+            String name = stateName(clause.substring(0, equals).trim());
+            String wanted = value(clause.substring(equals + 2).trim());
+            Object held = state.get(name);
+            if (held == null) {
+                // A state the block never declared: a placement trait, which does not change the
+                // shape. Treating it as a miss would drop every permutation that also names one.
+                return true;
+            }
+            return value(String.valueOf(held instanceof Number number
+                    ? String.valueOf(number.intValue())
+                    : held)).equals(wanted);
+        }
+
+        private static String stateName(String text) {
+            int open = text.indexOf('(');
+            int close = text.lastIndexOf(')');
+            if (open < 0 || close < open) {
+                throw new IllegalArgumentException("Unsupported permutation term: " + text);
+            }
+            return unquote(text.substring(open + 1, close).trim());
+        }
+
+        private static String value(String text) {
+            return unquote(text.trim());
+        }
+
+        private static String unquote(String text) {
+            if (text.length() >= 2 && (text.charAt(0) == '\'' || text.charAt(0) == '"')
+                    && text.charAt(text.length() - 1) == text.charAt(0)) {
+                return text.substring(1, text.length() - 1);
+            }
+            return text;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Geometry
+    // ------------------------------------------------------------------------------------------
+
+    /** Bedrock cubes to a Java block model. */
+    static final class Geometry {
+        private static final List<String> FACES =
+                List.of("north", "south", "east", "west", "up", "down");
+
+        private Geometry() {
+        }
+
+        interface Textures {
+            String javaName(String bedrockName);
+        }
+
+        static byte[] toJavaModel(
+                Object geometry,
+                Map<String, String> faceTextures,
+                double[] translation,
+                Textures textures) {
+            Object description = Json.get(geometry, "description");
+            double textureWidth = number(Json.get(description, "texture_width"), 16);
+            double textureHeight = number(Json.get(description, "texture_height"), 16);
+            Map<String, String> resolved = new LinkedHashMap<>();
+            Map<String, String> slots = new LinkedHashMap<>();
+            int slot = 0;
+            for (String face : FACES) {
+                String bedrockName = faceTextures.containsKey(face)
+                        ? faceTextures.get(face)
+                        : faceTextures.get("*");
+                String java = bedrockName == null ? "minecraft:block/stone" : textures.javaName(bedrockName);
+                String key = resolved.get(java);
+                if (key == null) {
+                    key = "t" + slot++;
+                    resolved.put(java, key);
+                }
+                slots.put(face, key);
+            }
+
+            StringBuilder text = new StringBuilder("{\n  \"textures\": {\n");
+            List<String> textureLines = new ArrayList<>();
+            for (Map.Entry<String, String> entry : resolved.entrySet()) {
+                textureLines.add("    \"" + entry.getValue() + "\": " + Json.quote(entry.getKey()));
+            }
+            textureLines.add("    \"particle\": \"#" + slots.get("north") + "\"");
+            text.append(String.join(",\n", textureLines)).append("\n  },\n  \"elements\": [\n");
+
+            List<String> elements = new ArrayList<>();
+            if (Json.get(geometry, "bones") instanceof List<?> bones) {
+                for (Object bone : bones) {
+                    double[] boneRotation = array(Json.get(bone, "rotation"), 3);
+                    double[] pivot = array(Json.get(bone, "pivot"), 3);
+                    if (Json.get(bone, "cubes") instanceof List<?> cubes) {
+                        for (Object cube : cubes) {
+                            elements.add(element(cube, boneRotation, pivot, translation,
+                                    textureWidth, textureHeight, slots));
+                        }
+                    }
+                }
+            }
+            text.append(String.join(",\n", elements)).append("\n  ]\n}\n");
+            return text.toString().getBytes(StandardCharsets.UTF_8);
+        }
+
+        private static String element(
+                Object cube,
+                double[] boneRotation,
+                double[] pivot,
+                double[] translation,
+                double textureWidth,
+                double textureHeight,
+                Map<String, String> slots) {
+            double[] origin = array(Json.get(cube, "origin"), 3);
+            double[] size = array(Json.get(cube, "size"), 3);
+            double inflate = number(Json.get(cube, "inflate"), 0);
+            double offsetY = translation[1] * 16.0;
+            double[] from = {
+                    origin[0] + 8 - inflate,
+                    origin[1] + offsetY - inflate,
+                    origin[2] + 8 - inflate};
+            double[] to = {
+                    origin[0] + size[0] + 8 + inflate,
+                    origin[1] + size[1] + offsetY + inflate,
+                    origin[2] + size[2] + 8 + inflate};
+
+            StringBuilder text = new StringBuilder("    {\n      \"from\": ")
+                    .append(point(from)).append(",\n      \"to\": ").append(point(to));
+            String rotation = rotation(boneRotation, pivot, offsetY);
+            if (rotation != null) {
+                text.append(",\n      \"rotation\": ").append(rotation);
+            }
+            text.append(",\n      \"faces\": {\n");
+            List<String> faces = new ArrayList<>();
+            Object uv = Json.get(cube, "uv");
+            boolean mirror = Boolean.TRUE.equals(Json.get(cube, "mirror"));
+            for (String face : FACES) {
+                double[] rect = uv instanceof Map<?, ?> perFace
+                        ? perFaceUv(perFace, face)
+                        : boxUv(array(uv, 2), size, face, mirror);
+                if (rect == null) {
+                    continue;
+                }
+                faces.add("        \"" + face + "\": {\"uv\": ["
+                        + trim(rect[0] * 16.0 / textureWidth) + ", "
+                        + trim(rect[1] * 16.0 / textureHeight) + ", "
+                        + trim(rect[2] * 16.0 / textureWidth) + ", "
+                        + trim(rect[3] * 16.0 / textureHeight) + "], \"texture\": \"#"
+                        + slots.get(face) + "\"}");
+            }
+            text.append(String.join(",\n", faces)).append("\n      }\n    }");
+            return text.toString();
+        }
+
+        /**
+         * A bone's rotation, as far as Java will take one.
+         *
+         * <p>Java allows one axis and one of five angles per element, which is enough for the only
+         * rotations these packs use. Anything else is dropped rather than approximated, and the cube
+         * stands unrotated: a shape that is a little wrong beats a shape somewhere else entirely.
+         */
+        private static String rotation(double[] boneRotation, double[] pivot, double offsetY) {
+            int axes = 0;
+            int axis = -1;
+            for (int index = 0; index < 3; index++) {
+                if (Math.abs(boneRotation[index]) > 1.0e-6) {
+                    axes++;
+                    axis = index;
+                }
+            }
+            if (axes != 1) {
+                return null;
+            }
+            // Bedrock turns the opposite way about y to Java, and about x and z its rotations are
+            // the negative of Java's too, which is the same handedness difference.
+            double angle = -boneRotation[axis];
+            double[] allowed = {-45, -22.5, 0, 22.5, 45};
+            double closest = allowed[0];
+            for (double candidate : allowed) {
+                if (Math.abs(candidate - angle) < Math.abs(closest - angle)) {
+                    closest = candidate;
+                }
+            }
+            if (Math.abs(closest - angle) > 1.0e-6) {
+                return null;
+            }
+            String name = axis == 0 ? "x" : axis == 1 ? "y" : "z";
+            double[] origin = {pivot[0] + 8, pivot[1] + offsetY, pivot[2] + 8};
+            return "{\"origin\": " + point(origin) + ", \"axis\": \"" + name + "\", \"angle\": "
+                    + trim(closest) + "}";
+        }
+
+        private static double[] perFaceUv(Map<?, ?> perFace, String face) {
+            Object entry = perFace.get(face);
+            if (entry == null) {
+                return null;
+            }
+            double[] corner = array(Json.get(entry, "uv"), 2);
+            double[] size = array(Json.get(entry, "uv_size"), 2);
+            return new double[] {corner[0], corner[1], corner[0] + size[0], corner[1] + size[1]};
+        }
+
+        /**
+         * The patch box UV gives one face, turned the way Java reads a face.
+         *
+         * <p>The unwrap runs west, north, east, south with up and down above it; see the class note
+         * for how that was settled and for why every side is reversed in u and the two square
+         * patches in v.
+         */
+        private static double[] boxUv(double[] corner, double[] size, String face, boolean mirror) {
+            double u = corner[0];
+            double v = corner[1];
+            double x = size[0];
+            double y = size[1];
+            double z = size[2];
+            double u0;
+            double u1;
+            double v0;
+            double v1;
+            switch (face) {
+                case "west" -> {
+                    u0 = u;
+                    u1 = u + z;
+                    v0 = v + z;
+                    v1 = v + z + y;
+                }
+                case "north" -> {
+                    u0 = u + z;
+                    u1 = u + z + x;
+                    v0 = v + z;
+                    v1 = v + z + y;
+                }
+                case "east" -> {
+                    u0 = u + z + x;
+                    u1 = u + z + x + z;
+                    v0 = v + z;
+                    v1 = v + z + y;
+                }
+                case "south" -> {
+                    u0 = u + z + x + z;
+                    u1 = u + z + x + z + x;
+                    v0 = v + z;
+                    v1 = v + z + y;
+                }
+                case "up" -> {
+                    u0 = u + z;
+                    u1 = u + z + x;
+                    v0 = v;
+                    v1 = v + z;
+                }
+                case "down" -> {
+                    u0 = u + z + x;
+                    u1 = u + z + x + x;
+                    v0 = v;
+                    v1 = v + z;
+                }
+                default -> {
+                    return null;
+                }
+            }
+            boolean side = !face.equals("up") && !face.equals("down");
+            boolean flipU = side ? SIDE_U_REVERSED : false;
+            boolean flipV = side ? false : UP_DOWN_V_REVERSED;
+            if (mirror && side) {
+                flipU = !flipU;
+            }
+            return new double[] {
+                    flipU ? u1 : u0,
+                    flipV ? v1 : v0,
+                    flipU ? u0 : u1,
+                    flipV ? v0 : v1};
+        }
+
+        private static String point(double[] values) {
+            return "[" + trim(values[0]) + ", " + trim(values[1]) + ", " + trim(values[2]) + "]";
+        }
+
+        private static String trim(double value) {
+            double rounded = Math.round(value * 10000.0) / 10000.0;
+            if (rounded == Math.rint(rounded)) {
+                return String.valueOf((long) rounded);
+            }
+            return String.valueOf(rounded);
+        }
+
+        private static double[] array(Object value, int length) {
+            double[] result = new double[length];
+            if (value instanceof List<?> entries) {
+                for (int index = 0; index < Math.min(length, entries.size()); index++) {
+                    if (entries.get(index) instanceof Number number) {
+                        result[index] = number.doubleValue();
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static double number(Object value, double fallback) {
+            return value instanceof Number number ? number.doubleValue() : fallback;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Java block states
+    // ------------------------------------------------------------------------------------------
+
+    /** The official block report, read for what it alone says: which id each Java state has. */
+    static final class JavaBlockStates {
+        record State(int id, String key) {
+        }
+
+        record Block(String name, List<State> states) {
+        }
+
+        private JavaBlockStates() {
+        }
+
+        static Map<String, Block> read(String json) {
+            Map<String, Block> blocks = new LinkedHashMap<>();
+            Object parsed = Json.parse(json);
+            if (!(parsed instanceof Map<?, ?> entries)) {
+                throw new IllegalArgumentException("The block report is not an object");
+            }
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                String name = String.valueOf(entry.getKey());
+                List<State> states = new ArrayList<>();
+                if (Json.get(entry.getValue(), "states") instanceof List<?> declared) {
+                    for (Object state : declared) {
+                        int id = (int) ((Number) Json.get(state, "id")).doubleValue();
+                        states.add(new State(id, key(Json.get(state, "properties"))));
+                    }
+                }
+                blocks.put(name, new Block(name, states));
+            }
+            return blocks;
+        }
+
+        /** The variant key a blockstate file uses: every property, sorted, {@code name=value}. */
+        private static String key(Object properties) {
+            if (!(properties instanceof Map<?, ?> entries) || entries.isEmpty()) {
+                return "";
+            }
+            Map<String, String> sorted = new TreeMap<>();
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+            List<String> parts = new ArrayList<>();
+            sorted.forEach((name, value) -> parts.add(name + "=" + value));
+            return String.join(",", parts);
+        }
+    }
+
+    /** The Java block states a model may be hung on, handed out one at a time. */
+    static final class HostPool {
+        record State(String host, String variantKey, int id, boolean whole) {
+        }
+
+        private final List<State> free;
+        private final int spare;
+        private int next;
+
+        private HostPool(List<State> free, int spare) {
+            this.free = free;
+            this.spare = spare;
+        }
+
+        /** How many of the pool are spare states of a block that keeps its vanilla appearance. */
+        int spare() {
+            return spare;
+        }
+
+        static HostPool build(
+                List<String> hosts,
+                List<String> wholeHosts,
+                Map<String, JavaBlockStates.Block> javaBlocks,
+                Set<Integer> reserved,
+                Set<String> multipart) {
+            Set<String> whole = new LinkedHashSet<>(wholeHosts);
+            List<State> free = new ArrayList<>();
+            for (String host : new LinkedHashSet<>(hosts)) {
+                if (whole.contains(host)) {
+                    // Named both ways: taking it whole subsumes taking its spare states, and
+                    // allocating from both pools would hand the same state out twice.
+                    continue;
+                }
+                if (multipart.contains(host)) {
+                    throw new IllegalArgumentException("Vanilla writes " + host
+                            + " as multipart, so a state cannot be singled out of it. Use"
+                            + " --host-all if this world holds none of them.");
+                }
+                for (JavaBlockStates.State state : states(javaBlocks, host)) {
+                    if (!reserved.contains(state.id())) {
+                        free.add(new State(host, host + "#" + state.key(), state.id(), false));
+                    }
+                }
+            }
+            int spare = free.size();
+            for (String host : whole) {
+                for (JavaBlockStates.State state : states(javaBlocks, host)) {
+                    free.add(new State(host, host + "#" + state.key(), state.id(), true));
+                }
+            }
+            return new HostPool(free, spare);
+        }
+
+        /** Every state of one host that could carry a model at all. */
+        private static List<JavaBlockStates.State> states(
+                Map<String, JavaBlockStates.Block> javaBlocks, String host) {
+            JavaBlockStates.Block block = javaBlocks.get(host);
+            if (block == null) {
+                throw new IllegalArgumentException("The block report has no " + host);
+            }
+            List<JavaBlockStates.State> usable = new ArrayList<>();
+            for (JavaBlockStates.State state : block.states()) {
+                // A waterlogged host would put water in the block, which no model says otherwise.
+                if (!state.key().contains("waterlogged=true")) {
+                    usable.add(state);
+                }
+            }
+            return usable;
+        }
+
+        int size() {
+            return free.size();
+        }
+
+        State take() {
+            if (next >= free.size()) {
+                throw new IllegalStateException("Every free Java block state has been used");
+            }
+            return free.get(next++);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // A small JSON reader and writer, so this needs nothing outside the JDK
+    // ------------------------------------------------------------------------------------------
+
+    /** Enough JSON to read a pack and write a model. Objects are maps, arrays lists, numbers doubles. */
+    static final class Json {
+        private final String text;
+        private int cursor;
+
+        private Json(String text) {
+            this.text = text;
+        }
+
+        static Object parse(String text) {
+            Json reader = new Json(text);
+            reader.skipSpace();
+            Object value = reader.value();
+            reader.skipSpace();
+            return value;
+        }
+
+        static Object get(Object holder, String name) {
+            return holder instanceof Map<?, ?> map ? map.get(name) : null;
+        }
+
+        static String quote(String value) {
+            StringBuilder text = new StringBuilder("\"");
+            for (char character : value.toCharArray()) {
+                switch (character) {
+                    case '"' -> text.append("\\\"");
+                    case '\\' -> text.append("\\\\");
+                    case '\n' -> text.append("\\n");
+                    case '\r' -> text.append("\\r");
+                    case '\t' -> text.append("\\t");
+                    default -> {
+                        if (character < 0x20) {
+                            text.append(String.format("\\u%04x", (int) character));
+                        } else {
+                            text.append(character);
+                        }
+                    }
+                }
+            }
+            return text.append('"').toString();
+        }
+
+        static String write(Object value) {
+            if (value == null) {
+                return "null";
+            }
+            if (value instanceof String string) {
+                return quote(string);
+            }
+            if (value instanceof Boolean flag) {
+                return String.valueOf(flag);
+            }
+            if (value instanceof Number number) {
+                double raw = number.doubleValue();
+                return raw == Math.rint(raw) ? String.valueOf((long) raw) : String.valueOf(raw);
+            }
+            if (value instanceof List<?> entries) {
+                List<String> parts = new ArrayList<>();
+                for (Object entry : entries) {
+                    parts.add(write(entry));
+                }
+                return "[" + String.join(", ", parts) + "]";
+            }
+            if (value instanceof Map<?, ?> entries) {
+                List<String> parts = new ArrayList<>();
+                for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                    parts.add(quote(String.valueOf(entry.getKey())) + ": " + write(entry.getValue()));
+                }
+                return "{" + String.join(", ", parts) + "}";
+            }
+            throw new IllegalArgumentException("Cannot write " + value.getClass());
+        }
+
+        private Object value() {
+            char character = text.charAt(cursor);
+            return switch (character) {
+                case '{' -> object();
+                case '[' -> array();
+                case '"' -> string();
+                case 't' -> literal("true", Boolean.TRUE);
+                case 'f' -> literal("false", Boolean.FALSE);
+                case 'n' -> literal("null", null);
+                default -> number();
+            };
+        }
+
+        private Object literal(String word, Object value) {
+            if (!text.startsWith(word, cursor)) {
+                throw new IllegalArgumentException("Bad JSON at " + cursor);
+            }
+            cursor += word.length();
+            return value;
+        }
+
+        private Map<String, Object> object() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            cursor++;
+            skipSpace();
+            if (text.charAt(cursor) == '}') {
+                cursor++;
+                return values;
+            }
+            while (true) {
+                skipSpace();
+                String name = string();
+                skipSpace();
+                expect(':');
+                skipSpace();
+                values.put(name, value());
+                skipSpace();
+                char character = text.charAt(cursor++);
+                if (character == '}') {
+                    return values;
+                }
+                if (character != ',') {
+                    throw new IllegalArgumentException("Bad JSON object at " + cursor);
+                }
+            }
+        }
+
+        private List<Object> array() {
+            List<Object> values = new ArrayList<>();
+            cursor++;
+            skipSpace();
+            if (text.charAt(cursor) == ']') {
+                cursor++;
+                return values;
+            }
+            while (true) {
+                skipSpace();
+                values.add(value());
+                skipSpace();
+                char character = text.charAt(cursor++);
+                if (character == ']') {
+                    return values;
+                }
+                if (character != ',') {
+                    throw new IllegalArgumentException("Bad JSON array at " + cursor);
+                }
+            }
+        }
+
+        private String string() {
+            expect('"');
+            StringBuilder value = new StringBuilder();
+            while (true) {
+                char character = text.charAt(cursor++);
+                if (character == '"') {
+                    return value.toString();
+                }
+                if (character != '\\') {
+                    value.append(character);
+                    continue;
+                }
+                char escape = text.charAt(cursor++);
+                switch (escape) {
+                    case '"' -> value.append('"');
+                    case '\\' -> value.append('\\');
+                    case '/' -> value.append('/');
+                    case 'b' -> value.append('\b');
+                    case 'f' -> value.append('\f');
+                    case 'n' -> value.append('\n');
+                    case 'r' -> value.append('\r');
+                    case 't' -> value.append('\t');
+                    case 'u' -> {
+                        value.append((char) Integer.parseInt(text.substring(cursor, cursor + 4), 16));
+                        cursor += 4;
+                    }
+                    default -> throw new IllegalArgumentException("Bad escape at " + cursor);
+                }
+            }
+        }
+
+        private Double number() {
+            int start = cursor;
+            while (cursor < text.length() && "+-.eE0123456789".indexOf(text.charAt(cursor)) >= 0) {
+                cursor++;
+            }
+            return Double.valueOf(text.substring(start, cursor));
+        }
+
+        private void expect(char character) {
+            if (text.charAt(cursor) != character) {
+                throw new IllegalArgumentException(
+                        "Expected " + character + " at " + cursor + " but found " + text.charAt(cursor));
+            }
+            cursor++;
+        }
+
+        private void skipSpace() {
+            while (cursor < text.length() && Character.isWhitespace(text.charAt(cursor))) {
+                cursor++;
+            }
+        }
+    }
+
+}
