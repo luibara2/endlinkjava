@@ -96,6 +96,10 @@ final class BedrockItemNames {
         Map<String, String> named = new LinkedHashMap<>();
         named.put("minecraft:brick_block", "minecraft:bricks");
         named.put("minecraft:end_bricks", "minecraft:end_stone_bricks");
+        // A blank map. Bedrock keeps the drawn one as minecraft:filled_map, which Java calls
+        // the same thing, and the blank one under a name Java does not use - so this is the
+        // one of the pair that needs saying. Named live: a player carrying one saw paper.
+        named.put("minecraft:empty_map", "minecraft:map");
         named.put("minecraft:hardened_clay", "minecraft:terracotta");
         named.put("minecraft:netherbrick", "minecraft:nether_brick");
         named.put("minecraft:normal_stone_slab", "minecraft:stone_slab");
@@ -164,6 +168,20 @@ final class BedrockItemNames {
             return oneOrAll(coloured, damage);
         }
         return List.of(bedrockIdentifier);
+    }
+
+    /**
+     * Whether this item's damage value names which item it is rather than how worn it is.
+     *
+     * <p>Bedrock's damage field carries two unrelated things. On a sword it is wear; on a bed, a
+     * banner or a piece of coloured wool it is <em>which one</em> - the value this file's tables
+     * read to pick a Java name. So it is only durability for the items no table here claims, and
+     * forwarding it for a bed would be telling a Java client a bed is nearly broken.
+     */
+    static boolean damageNamesTheItem(String bedrockIdentifier) {
+        return bedrockIdentifier != null
+                && (VARIANTS_BY_DAMAGE.containsKey(bedrockIdentifier)
+                        || COLOURED_BY_DAMAGE.containsKey(bedrockIdentifier));
     }
 
     private static List<String> oneOrAll(List<String> family, int damage) {

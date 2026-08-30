@@ -130,6 +130,47 @@ risk = "Raw generated reports and game content are not automatically relicensed 
 notes = "Size in official metadata: 60894273 bytes. A candidate generated-facts output still requires its own manifest and redistribution approval."
 
 [[source]]
+id = "mojang-java-26.2-client"
+description = "Official Java 26.2 client jar, read locally with javap to establish wire facts the server jar's reports do not carry"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar"
+revision = "sha1:2dc72797acbc1b63fc16a11c4ac393605f453754"
+digests = ["sha1:2dc72797acbc1b63fc16a11c4ac393605f453754"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-08-30"
+usage = [
+    "local disassembly to establish entity data indices and serializer ids",
+    "local disassembly to establish clientbound packet ids and data-component ids",
+]
+manifest_roles = ["authoritative-reference", "observation-subject"]
+distribution = "jar and disassembly output must not be committed or redistributed"
+transformation = "a numeric fact is read and written into original code with the derivation recorded beside it; no bytecode, source, prose or structure is copied"
+reviewer = "repository maintainer, recorded 2026-08-30"
+status = "approved-local-analysis-only"
+risk = "The jar is proprietary Mojang software. Only individual numeric wire facts are taken, and every one of them is checkable against packets the project already sends correctly."
+notes = "Size in official metadata: 39193383 bytes. The classes are not obfuscated, so a fact is read rather than inferred. Derivations taken this way must be cross-checked against an id this project already knows to be right - the derived clientbound packet ids reproduce set_entity_data 0x63, set_title_text 0x72 and take_item_entity 0x7c, and the derived serializer order reproduces ITEM_STACK 7."
+
+[[source]]
+id = "mojang-java-26.2-client-font"
+description = "The same official Java 26.2 client jar, in its second and wider role: the input a project-owned generator measures glyph advances and cell positions out of"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar"
+revision = "sha1:2dc72797acbc1b63fc16a11c4ac393605f453754"
+digests = ["sha1:2dc72797acbc1b63fc16a11c4ac393605f453754"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-08-30"
+usage = ["generator input for the glyph advances and cell positions the multi-line HUD needs"]
+manifest_roles = ["generator-input"]
+distribution = "the jar and its textures must not be committed or redistributed; only derived numeric advances and cell positions, under their own manifest"
+transformation = "a project-owned generator measures each glyph cell the way the game measures it and keeps an advance and a grid position; no glyph image is read out and no texture is copied"
+reviewer = "repository maintainer, recorded 2026-08-30"
+status = "approved-derived-redistribution"
+risk = "A wider role than the entry above, and separated from it because approval is role-specific. The advances ship in the plugin so a row can be centred, and the cell positions are written into a resource pack served to players, so Mojang-derived layout leaves this project in both a jar and a pack. The maintainer accepted this explicitly on 2026-08-30, having been shown the alternative - shipping our own glyphs, which needs no Mojang data but does not match the game's own typeface. The risk is recorded, not resolved."
+notes = "No glyph image is carried either way: the generated pack names the textures the client already has, by the paths it already knows them by. Reversing this means switching to our own glyphs, which changes how the rows above the first look and nothing else."
+
+[[source]]
 id = "mojang-bedrock-protocol-1.26.40"
 description = "Official Bedrock protocol documentation release for 1.26.40 / protocol 2168"
 classification = "authoritative-reference-only"

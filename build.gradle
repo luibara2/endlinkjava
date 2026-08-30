@@ -70,7 +70,12 @@ def manifestedTestArtifactTrees = rootProject.subprojects.collect { candidatePro
 // carries an external value; add to this list only after confirming a file is authored, not derived.
 def authoredMainResources = [
         "endlink-plugin.properties",
-        "endlinkjava.example.properties"
+        "endlinkjava.example.properties",
+        // Project-authored prose, copied into the operator's own mappings/ and packs/ directories on
+        // first run to explain what they are for. Neither carries an identifier, a mapping value or
+        // any other datum from outside this project - the example lines in them are invented.
+        "mappings-README.txt",
+        "packs-README.txt"
 ]
 def manifestedMainResourceTrees = rootProject.subprojects.collect { candidateProject ->
     fileTree(candidateProject.file("src/main/resources")) {

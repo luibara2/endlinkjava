@@ -43,18 +43,45 @@ final class BedrockChunkReader {
     /** How many distinct missing block ids one column will name. Enough to see a pattern. */
     private static final int MAX_REPORTED_UNMAPPED = 16;
 
+    /**
+     * The second chance a runtime id gets when the generated mapping has never heard of it.
+     *
+     * <p>Every block a server defines for itself lands here, because none of them is in a mapping
+     * generated from the vanilla palette. What answers is {@link BedrockCustomBlocks}, out of the
+     * declarations the backend itself sent at Start Game.
+     */
+    @FunctionalInterface
+    interface UnmappedBlocks {
+        /** A Java state for this backend id, or {@link BedrockBlockMapping#UNMAPPED} for none. */
+        int javaState(int runtimeId);
+    }
+
+    /** Answers nothing, which is what a backend that declared no blocks of its own leaves. */
+    static final UnmappedBlocks NO_CUSTOM_BLOCKS = runtimeId -> BedrockBlockMapping.UNMAPPED;
+
     private final BedrockBlockMapping mapping;
     private final boolean hashedRuntimeIds;
     private final Java776BlockStates blockStates;
+    private final UnmappedBlocks customBlocks;
 
     BedrockChunkReader(
             BedrockBlockMapping mapping,
             boolean hashedRuntimeIds,
             Java776BlockStates blockStates
     ) {
+        this(mapping, hashedRuntimeIds, blockStates, NO_CUSTOM_BLOCKS);
+    }
+
+    BedrockChunkReader(
+            BedrockBlockMapping mapping,
+            boolean hashedRuntimeIds,
+            Java776BlockStates blockStates,
+            UnmappedBlocks customBlocks
+    ) {
         this.mapping = mapping;
         this.hashedRuntimeIds = hashedRuntimeIds;
         this.blockStates = blockStates;
+        this.customBlocks = customBlocks == null ? NO_CUSTOM_BLOCKS : customBlocks;
     }
 
     /**
@@ -259,6 +286,12 @@ final class BedrockChunkReader {
             int runtimeId = readVarInt(data);
             runtimePalette[index] = runtimeId;
             int javaState = mapping.javaState(runtimeId, hashedRuntimeIds);
+            if (javaState == BedrockBlockMapping.UNMAPPED) {
+                // A block the vanilla mapping does not know is very often one the backend defined
+                // for itself, and the backend said so at Start Game. Only what neither can name is
+                // counted as missing.
+                javaState = customBlocks.javaState(runtimeId);
+            }
             if (javaState == BedrockBlockMapping.UNMAPPED) {
                 unmapped[0]++;
                 if (unmappedIds.size() < MAX_REPORTED_UNMAPPED) {

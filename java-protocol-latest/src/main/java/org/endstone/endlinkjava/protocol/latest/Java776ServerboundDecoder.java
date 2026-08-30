@@ -133,6 +133,15 @@ public final class Java776ServerboundDecoder {
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x12 -> decodeContainerClick(input);
             case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
+            // A button inside a window. Its id is the game's own registration order, which in the
+            // same read reproduces attack 0x01, container_click 0x12, container_close 0x13,
+            // custom_payload 0x16 and place_recipe 0x27 - five ids this codec already had right.
+            case 0x11 -> new Java776Packets.ContainerButtonClick(
+                    nonNegative(input.readVarInt(), "container id"),
+                    nonNegative(input.readVarInt(), "button id"));
+            // The name typed into an anvil, which is one string and nothing else.
+            case 0x30 -> new Java776Packets.RenameItem(
+                    input.readString(Java776Packets.RenameItem.MAX_NAME_LENGTH));
             // Place Recipe: a click on an entry of the recipe book, which asks the server to lay
             // the recipe out in the grid. A Java client fills nothing in itself.
             case 0x27 -> new Java776Packets.PlaceRecipe(
@@ -141,6 +150,12 @@ public final class Java776ServerboundDecoder {
                     input.readBoolean());
             case 0x01 -> new Java776Packets.Attack(nonNegative(input.readVarInt(), "entity id"));
             case 0x1a -> decodeInteract(input);
+            // What the client did with a pack it was pushed. Read because a font an operator's pack
+            // supplies can only be drawn with by a client that actually loaded it.
+            case 0x31 -> new Java776Packets.ResourcePackStatus(
+                    input.readUuid(),
+                    range(input.readVarInt(), 0,
+                            Java776Packets.ResourcePackStatus.MAX_ACTION, "resource pack action"));
             case 0x0c -> new Java776Packets.ClientCommand(
                     range(input.readVarInt(), 0, 2, "client command action"));
             case 0x0d -> new TickEnd();
@@ -431,17 +446,77 @@ public final class Java776ServerboundDecoder {
     /**
      * Right-clicking an entity: who, which hand, where on it, and whether they were sneaking.
      *
-     * <p>The position is {@code Vec3.LP_STREAM_CODEC} - three floats rather than three doubles,
-     * which is the low-precision form this packet has always used for a point on an entity.
+     * <p>The position is {@code Vec3.LP_STREAM_CODEC}, and <b>it is not three floats.</b> This
+     * decoder read it as three, which is twelve bytes where the wire carries six or seven, so every
+     * right-click on an entity ran off the end of its own packet and killed the connection with
+     * {@code Packet ended with 4 bytes required}. It was never noticed because there was nothing to
+     * right-click: a backend's own entities were dropped rather than drawn, and hitting a mob is
+     * {@code Attack}, a different packet that carries an id and nothing else.
+     *
+     * <p>See {@link #lowPrecisionVector} for what it is instead.
      */
     private Java776Packets.Interact decodeInteract(JavaPacketReader input)
             throws JavaProtocolException {
         int entityId = nonNegative(input.readVarInt(), "entity id");
         int hand = hand(input.readVarInt());
-        float x = finite(input.readFloat());
-        float y = finite(input.readFloat());
-        float z = finite(input.readFloat());
-        return new Java776Packets.Interact(entityId, hand, x, y, z, input.readBoolean());
+        double[] position = lowPrecisionVector(input);
+        return new Java776Packets.Interact(
+                entityId,
+                hand,
+                finite((float) position[0]),
+                finite((float) position[1]),
+                finite((float) position[2]),
+                input.readBoolean());
+    }
+
+    /**
+     * Java's low-precision vector: a point squeezed into six bytes, and seven when it is far out.
+     *
+     * <p>Three quantised components share one 48-bit word, fifteen bits each, with the bits left
+     * over carrying a scale that multiplies all three. Each component is a fraction of that scale in
+     * the range -1 to 1, so precision is relative to how far the point is from the origin - which is
+     * exactly right for a point on an entity, and is why the packet that carries one uses it.
+     *
+     * <ul>
+     *   <li>A first byte of zero is the whole encoding, and means the origin.</li>
+     *   <li>Otherwise two bytes and then a big-endian int, assembled <em>low byte first</em>: the
+     *       first byte is bits 0-7, the second bits 8-15, the int bits 16-47.</li>
+     *   <li>Bits 0-1 are the low two bits of the scale, bit 2 says a VarInt follows carrying the
+     *       rest of it, and the components sit at bits 3, 18 and 33.</li>
+     * </ul>
+     *
+     * <p>Read out of the game's own {@code LpVec3} and checked against vectors the game encoded, not
+     * worked out from the shape of the bytes. Only the reading is implemented: this side never
+     * writes one.
+     */
+    private double[] lowPrecisionVector(JavaPacketReader input) throws JavaProtocolException {
+        int first = input.readUnsignedByte();
+        if (first == 0) {
+            return new double[] {0, 0, 0};
+        }
+        long packed = ((long) input.readUnsignedByte() << 8) | first;
+        // A big-endian int holding the upper thirty-two bits, read as unsigned.
+        packed |= (input.readInt() & 0xFFFFFFFFL) << 16;
+        long scale = first & 0b11;
+        if ((first & LOW_PRECISION_CONTINUATION) != 0) {
+            scale |= (input.readVarInt() & 0xFFFFFFFFL) << 2;
+        }
+        return new double[] {
+                unpackLowPrecision(packed >>> 3) * scale,
+                unpackLowPrecision(packed >>> 18) * scale,
+                unpackLowPrecision(packed >>> 33) * scale,
+        };
+    }
+
+    /** The bit that says the scale did not fit in the two bits beside it. */
+    private static final int LOW_PRECISION_CONTINUATION = 0b100;
+
+    /** How many steps a quantised component is cut into, over the range -1 to 1. */
+    private static final double LOW_PRECISION_STEPS = 32_766.0;
+
+    /** One fifteen-bit component as the fraction of the scale it stands for, from -1 to 1. */
+    private static double unpackLowPrecision(long bits) {
+        return Math.min(bits & 0x7FFF, LOW_PRECISION_STEPS) * 2.0 / LOW_PRECISION_STEPS - 1.0;
     }
 
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */

@@ -320,6 +320,28 @@ public final class Java776Packets {
     }
 
     /**
+     * The name typed into an anvil, which is a packet of its own and not part of any click.
+     *
+     * <p>A Java client sends this as the text field changes and draws the renamed result itself,
+     * before any server has answered - which is why an anvil appeared to work and handed back the
+     * old item: the prediction is local and the name had nowhere to go.
+     */
+    public record RenameItem(String name) implements Serverbound {
+        /** What Java's own anvil menu will accept, and what this refuses beyond. */
+        public static final int MAX_NAME_LENGTH = 50;
+    }
+
+    /**
+     * A button inside a window rather than a slot of it: an enchanting table's three offers, a
+     * loom's patterns, a stonecutter's list, a beacon's effects.
+     *
+     * <p>Java has no other way to say any of those - none of them is a slot and none of them is a
+     * click on one - so a window with buttons in it cannot work at all until this is decoded.
+     */
+    public record ContainerButtonClick(int containerId, int buttonId) implements Serverbound {
+    }
+
+    /**
      * Hitting something, which 26.2 gives a packet of its own.
      *
      * <p>Older versions carried attacking and interacting in one {@code interact} packet with an
@@ -340,6 +362,29 @@ public final class Java776Packets {
             implements Serverbound {
         public Interact {
             requireHand(hand);
+        }
+    }
+
+    /**
+     * What the client did with a resource pack it was pushed.
+     *
+     * <p>It matters for one thing: whether the fonts an operator's pack supplies are there to be
+     * drawn with. A client that never loaded the pack must not be sent a component naming one of
+     * them - the rows would fall back to its default font and draw on top of each other, which is
+     * worse than the one flattened line it would otherwise get.
+     *
+     * <p>The actions are the game's own numbering, read out of its own enum:
+     * {@code SUCCESSFULLY_LOADED} first, then declined, failed, accepted, downloaded, an unusable
+     * address, a failed reload and discarded.
+     */
+    public record ResourcePackStatus(UUID packId, int action) implements Serverbound {
+        /** The pack is downloaded, applied and its fonts are live. Nothing else means that. */
+        public static final int SUCCESSFULLY_LOADED = 0;
+        /** The highest action the game declares, so a number past it is a client saying nonsense. */
+        public static final int MAX_ACTION = 7;
+
+        public ResourcePackStatus {
+            Objects.requireNonNull(packId, "packId");
         }
     }
 

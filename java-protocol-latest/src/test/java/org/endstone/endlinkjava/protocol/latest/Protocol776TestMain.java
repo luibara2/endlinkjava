@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment;
+import static org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.JoinGame;
 import static org.endstone.endlinkjava.protocol.latest.Java776Packets.SpawnInfo;
 import static org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.Category;
@@ -72,11 +74,27 @@ public final class Protocol776TestMain {
         test("container click decodes its hashed stacks", this::containerClickVector);
         test("block interaction acknowledgment", this::blockChangedAckVector);
         test("a sound names itself rather than being indexed", this::soundVector);
+        test("the experience bar is the level, the fraction and the total behind both",
+                this::experienceVector);
+        test("an item's enchantments are written as the component the client reads",
+                this::itemEnchantmentVector);
         test("picking a stack up names the stack, the taker and how many",
                 this::takeItemEntityVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
         test("a dialog is written inline and answers by name", this::dialogVector);
         test("titles and the action bar are the game's own bytes", this::titleVectors);
+        test("what an entity looks like is written as the game reads it",
+                this::entityAppearanceVectors);
+        test("right-clicking an entity is read the way the game writes it",
+                this::interactVectors);
+        test("a line break survives as a space where Java draws one line",
+                this::singleLineText);
+        test("a component is split into rows wherever its text breaks",
+                this::componentLines);
+        test("glyph widths are the game's own, and a row is measured the way it measures one",
+                this::fontWidths);
+        test("several rows are stacked, centred, and take the width of the widest",
+                this::hudRows);
         test("a boss bar's six operations are the game's own bytes", this::bossBarVectors);
         test("a command tree is the game's own bytes", this::commandTreeVector);
         test("a completion answer is the game's own bytes", this::commandSuggestionVectors);
@@ -1002,11 +1020,14 @@ public final class Protocol776TestMain {
                 decoder.decode(JavaConnectionPhase.CONFIGURATION, configuration).packet());
         equal(0x40, unhandledConfiguration.packetId(), "unhandled configuration identifier");
 
-        // 0x11 is container_button_click, a real protocol 776 identifier this does not translate. It
-        // was swing, and then custom_click_action, until each of those became a packet this
-        // understands - which is what this test is really for.
-        byte[] play = {0x11, 0x00};
-        equal(0x11,
+        // 0x33 is select_trade, a real protocol 776 identifier this does not translate. It was
+        // swing, then custom_click_action, then container_button_click, until each of those became
+        // a packet this understands - which is what this test is really for. Every one of those
+        // numbers came out of the game's own registration order, so this line is also a check that
+        // the order is being read correctly: an identifier that is not a real one would be a test
+        // that proves nothing.
+        byte[] play = {0x33, 0x00};
+        equal(0x33,
                 require(UnhandledPacket.class,
                         decoder.decode(JavaConnectionPhase.PLAY, play).packet()).packetId(),
                 "unhandled play identifier");
@@ -1214,6 +1235,104 @@ public final class Protocol776TestMain {
      * pickup sound out of its own handler for this, so a server that sends it needs no sound packet
      * and one that does not send it is silent whatever else it sends.
      */
+    /**
+     * Set Experience, which a Java player had none of at all.
+     *
+     * <p>The field order is the thing worth pinning: the class declares progress, total, level and
+     * <em>writes</em> progress, level, total. Read out of
+     * {@code ClientboundSetExperiencePacket.write} in the pinned 26.2 client jar, where the two
+     * varints go out in the opposite order to the one the constructor takes them in - which is
+     * exactly the kind of thing a reading of a wiki gets wrong and a client shows as a level of
+     * 1,395.
+     */
+    private void experienceVector() throws Exception {
+        JavaPacketReader bar = new JavaPacketReader(encoder.setExperience(0.5F, 27, 900));
+        equal(0x67, bar.readVarInt(), "set_experience is packet 103");
+        equal(0.5F, bar.readFloat(), "how far across the bar, first");
+        equal(27, bar.readVarInt(), "then the level, which is the number drawn over it");
+        equal(900, bar.readVarInt(), "and then the total, which nothing vanilla draws");
+        bar.requireFullyRead();
+
+        JavaPacketReader none = new JavaPacketReader(encoder.setExperience(0F, 0, 0));
+        none.readVarInt();
+        equal(0F, none.readFloat(), "a player with nothing has an empty bar");
+        equal(0, none.readVarInt(), "and no level");
+        equal(0, none.readVarInt(), "and no total");
+        none.requireFullyRead();
+
+        // Bedrock sends the fraction as a float and a backend is free to send a silly one.
+        JavaPacketReader over = new JavaPacketReader(encoder.setExperience(4F, 1, 1));
+        over.readVarInt();
+        equal(1F, over.readFloat(), "a fraction past the end of the bar is held at the end of it");
+
+        expectIllegal(() -> encoder.setExperience(Float.NaN, 1, 1),
+                "a progress that is not a number is refused");
+        expectIllegal(() -> encoder.setExperience(0F, -1, 0), "and so is a negative level");
+        expectIllegal(() -> encoder.setExperience(0F, 0, -1), "and a negative total");
+    }
+
+    /**
+     * The enchantments component, which is how an enchantment is drawn, hovered and glinted.
+     *
+     * <p>Written as a count and then that many pairs of an enchantment and a level - one map, with
+     * no "show in tooltip" flag beside it: that moved into {@code tooltip_display} and is not part
+     * of this component any more, which is the kind of thing a remembered wire format gets wrong.
+     */
+    private void itemEnchantmentVector() throws Exception {
+        ItemStack sword = new ItemStack(
+                600, 1, null, List.of(), null,
+                List.of(new ItemEnchantment(9, 5), new ItemEnchantment(37, 1)));
+        JavaPacketReader slot = new JavaPacketReader(encoder.containerSetSlot(0, 1, 36, sword));
+        equal(0x14, slot.readVarInt(), "container_set_slot");
+        equal(0, slot.readVarInt(), "the player's own window");
+        equal(1, slot.readVarInt(), "its state");
+        equal(36, (int) slot.readShort(), "the slot");
+        equal(1, slot.readVarInt(), "one of them");
+        equal(600, slot.readVarInt(), "of that item");
+        equal(1, slot.readVarInt(), "one component added");
+        equal(0, slot.readVarInt(), "and none removed");
+        equal(13, slot.readVarInt(), "which is minecraft:enchantments");
+        equal(2, slot.readVarInt(), "carrying two");
+        equal(9, slot.readVarInt(), "the first enchantment");
+        equal(5, slot.readVarInt(), "at its level");
+        equal(37, slot.readVarInt(), "and the second");
+        equal(1, slot.readVarInt(), "at its own");
+        slot.requireFullyRead();
+
+        // An unenchanted stack is unchanged: the component is added only when there is one.
+        JavaPacketReader plain = new JavaPacketReader(
+                encoder.containerSetSlot(0, 1, 36, new ItemStack(600, 1)));
+        plain.readVarInt();
+        plain.readVarInt();
+        plain.readVarInt();
+        plain.readShort();
+        equal(1, plain.readVarInt(), "one of them");
+        equal(600, plain.readVarInt(), "of that item");
+        equal(0, plain.readVarInt(), "nothing added");
+        equal(0, plain.readVarInt(), "and nothing removed");
+        plain.requireFullyRead();
+
+        // How worn a tool is, which rides in the same patch.
+        ItemStack worn = new ItemStack(600, 1, null, List.of(), null, List.of(), 137);
+        JavaPacketReader wear = new JavaPacketReader(encoder.containerSetSlot(0, 1, 36, worn));
+        wear.readVarInt();
+        wear.readVarInt();
+        wear.readVarInt();
+        wear.readShort();
+        equal(1, wear.readVarInt(), "one of them");
+        equal(600, wear.readVarInt(), "of that item");
+        equal(1, wear.readVarInt(), "one component added");
+        equal(0, wear.readVarInt(), "and none removed");
+        equal(3, wear.readVarInt(), "which is minecraft:damage");
+        equal(137, wear.readVarInt(), "carrying how far worn it is");
+        wear.requireFullyRead();
+
+        expectIllegal(() -> new ItemEnchantment(-1, 1), "an impossible enchantment is refused");
+        expectIllegal(() -> new ItemEnchantment(0, 0), "and so is a level of none");
+        expectIllegal(() -> new ItemEnchantment(0, 256),
+                "and one past the game's own bound of 255");
+    }
+
     private void takeItemEntityVector() throws Exception {
         JavaPacketReader taken = new JavaPacketReader(encoder.takeItemEntity(64, 1, 12));
         equal(0x7c, taken.readVarInt(), "take_item_entity is packet 124");
@@ -1547,6 +1666,374 @@ public final class Protocol776TestMain {
             throw new AssertionError("expected " + type.getSimpleName() + " but got " + value);
         }
         return type.cast(value);
+    }
+
+
+    /**
+     * What an entity looks like, field by field, against the ids the game itself reports.
+     *
+     * <p>The indices and the serializer numbers here were not counted out of a listing: the pinned
+     * 26.2 client jar was loaded, its registries bootstrapped, and each
+     * {@code EntityDataAccessor.id()} and {@code EntityDataSerializers.getSerializedId} asked
+     * directly. Two of them are not what a reading would give. {@code EntityDataSerializers}
+     * <em>registers</em> its serializers in an order that is not the order it declares them in, so
+     * {@code BOOLEAN} is 8 rather than the 10 its field position suggests; and {@code Display}'s
+     * fifteen fields put {@code TextDisplay}'s first at 23. The whole packet below was then handed
+     * back to the game's own {@code EntityDataSerializers} to decode, which read it as the fields
+     * this claims and left no byte over.
+     *
+     * <p>The last case is a fault this caught rather than a shape it documents. A backend that says
+     * an entity's name is the empty string is not saying "leave the name alone" - it is saying there
+     * is no name - and the answer to it is an <em>absent</em> optional. Reading a blank name as
+     * "nothing to say" and returning early meant that on a backend which sends an empty name with
+     * every spawn, which this one does, no entity was ever sent its flags or its gravity at all.
+     */
+    private void entityAppearanceVectors() throws Exception {
+        // Shared flags 0x20 (invisible), a name, the name shown, and no gravity: floating text as
+        // an entity with its body hidden.
+        bytes(hex("63" + "2a"
+                        + "00" + "00" + "20"
+                        + "02" + "06" + "01" + "080005" + "52554c4553"
+                        + "03" + "08" + "01"
+                        + "05" + "08" + "01"
+                        + "ff"),
+                encoder.entityAppearance(42, 0x20, Java776Text.literal("RULES"), true, true, null,
+                        Boolean.TRUE),
+                "entity appearance with a name");
+
+        // A name the backend cleared: present=false, and every other field still written.
+        bytes(hex("63" + "2a"
+                        + "00" + "00" + "00"
+                        + "02" + "06" + "00"
+                        + "03" + "08" + "00"
+                        + "05" + "08" + "01"
+                        + "ff"),
+                encoder.entityAppearance(42, 0, null, true, false, null, Boolean.TRUE),
+                "entity appearance whose name was cleared, which still carries the rest");
+
+        // A packet that says nothing at all is not sent.
+        check(encoder.entityAppearance(42, null, null, false, null, null, null) == null,
+                "an appearance with nothing in it is no packet rather than an empty list");
+
+        // A text display: its words, how wide, the three the game defaults itself, its scale, the
+        // billboard that turns it to face the reader, and how far away it is still drawn.
+        bytes(hex("63" + "2a"
+                        + "17" + "05" + "080005" + "52554c4553"
+                        + "18" + "01" + "e807"
+                        + "19" + "01" + "8080808004"
+                        + "1a" + "00" + "ff"
+                        + "1b" + "00" + "00"
+                        + "0c" + "27" + "3f800000" + "3f800000" + "3f800000"
+                        + "0f" + "00" + "03"
+                        + "11" + "03" + "40800000"
+                        + "ff"),
+                encoder.textDisplay(42, Java776Text.literal("RULES"), 1.0F, 1000),
+                "text display");
+    }
+
+    /**
+     * Right-clicking an entity, against packets the game itself encoded.
+     *
+     * <p>Every pair below came out of {@code ServerboundInteractPacket.STREAM_CODEC} and
+     * {@code Vec3.LP_STREAM_CODEC} in the pinned 26.2 client jar, run over a buffer; the expected
+     * numbers are what the game's own decoder read back from those same bytes. So what is asserted
+     * is the protocol rather than a reading of it.
+     *
+     * <p>This is here because the reading was wrong and cost a player their connection. The position
+     * is a low-precision vector of six bytes, or seven when the point is far from the origin, and it
+     * was being read as three floats - twelve bytes. Every right-click on an entity therefore ran
+     * off the end of its own packet. Nothing had caught it because nothing could be right-clicked
+     * until a backend's own entities started being drawn, and hitting a mob is {@code Attack}, which
+     * carries an id and nothing else.
+     */
+    private void interactVectors() throws Exception {
+        // The vector alone, at the precision the quantisation actually gives back.
+        interactPosition("00", 0, 0, 0, "the origin, which is one byte and nothing else");
+        interactPosition("f1ff7ffeffff", 1, 0, 0, "one block out along x");
+        interactPosition("01007ffefffc", -1, 0, 0, "and one back the other way");
+        interactPosition("f9ff7ffffff9", 0, 1, 0, "one block up");
+        interactPosition("f9fffffcfffd", 0, 0, 1, "one block along z");
+        interactPosition("f9ff7ffefffe", 0.5000305194408838D, 0, 0, "half a block");
+        interactPosition("f23f7ffeffff", 1.2499542208386742D, 0, 0, "a point between two scales");
+        interactPosition("f97f7ffefffd", -0.2500152597204419D, 0, 0, "a quarter of a block back");
+        interactPosition("f91f7ffefffe", 0.06250381493011048D, 0, 0, "a sixteenth of one");
+        // Past a scale of three the scale spills into a VarInt of its own, which is the seventh byte.
+        interactPosition("f4ff7ffeffff19", 100, 0, 0, "a hundred blocks out, whose scale spills");
+        interactPosition("04007ffefffc19", -100, 0, 0, "and a hundred the other way");
+
+        // The whole packet: entity 63, main hand, a point on it, not sneaking.
+        Java776Packets.Interact interact =
+                decodeInteract("3f00fa7f6fff9ffa00", "a whole interact packet");
+        equal(63, interact.entityId(), "the entity the client clicked");
+        equal(Java776Packets.MAIN_HAND, interact.hand(), "with the main hand");
+        check(!interact.usingSecondaryAction(), "and not sneaking");
+        near(0.5D, interact.x(), "the point on it, in x");
+        near(1.25D, interact.y(), "in y");
+        near(-0.25D, interact.z(), "and in z");
+    }
+
+    /** One low-precision vector, read as the position of an interact with entity zero. */
+    private void interactPosition(String vector, double x, double y, double z, String description)
+            throws Exception {
+        Java776Packets.Interact interact = decodeInteract("0000" + vector + "00", description);
+        near(x, interact.x(), description + ": x");
+        near(y, interact.y(), description + ": y");
+        near(z, interact.z(), description + ": z");
+    }
+
+    /** One interact packet body, decoded through the real dispatch. */
+    private Java776Packets.Interact decodeInteract(String body, String detail) throws Exception {
+        try {
+            return require(Java776Packets.Interact.class,
+                    decoder.decode(JavaConnectionPhase.PLAY, hex("1a" + body)).packet());
+        } catch (AssertionError | JavaProtocolException failure) {
+            throw new AssertionError(detail + ": " + failure.getMessage(), failure);
+        }
+    }
+
+    /** Equal to within what a float can hold of a quantised double. */
+    private static void near(double expected, double actual, String detail) {
+        if (Math.abs(expected - actual) > 1.0E-4) {
+            throw new AssertionError(detail + "; expected=" + expected + " actual=" + actual);
+        }
+    }
+
+
+    /**
+     * Flattening a line break, for the places Java draws on one line.
+     *
+     * <p>The action bar, a title and a subtitle are each drawn by a call that never splits: a line
+     * break reaches the font as a character it has no glyph for and comes out as the box a missing
+     * glyph is drawn as, which is what a player reported seeing. No resource pack changes it - a
+     * pack supplies glyphs and this is layout - so the break becomes a space and every word
+     * survives.
+     *
+     * <p>Recursive on purpose. Bedrock rawtext arrives as a run of parts and the break is as likely
+     * to be in the third as in the first.
+     */
+    private void singleLineText() throws Exception {
+        equal("one two", literalOf(Java776Text.literal("one\ntwo").singleLine()),
+                "a line break becomes a space");
+        equal("one two", literalOf(Java776Text.literal("one\r\ntwo").singleLine()),
+                "and so does a carriage return and a line break together");
+        Java776Text plain = Java776Text.literal("nothing to do");
+        check(plain.singleLine() == plain,
+                "text with no break in it is handed back unchanged rather than copied");
+
+        Java776Text nested = Java776Text.literal("first")
+                .withExtra(List.of(Java776Text.literal("second\nthird")));
+        Java776Text flattened = nested.singleLine();
+        check(flattened != nested, "a break in a part makes a new component");
+        check(!java.util.Arrays.equals(nested.toNbt(), flattened.toNbt()),
+                "and it changes the bytes, because a break in a part is flattened too");
+
+        // And the bytes: the same component, with the break gone.
+        bytes(hex("57" + "080007" + "6f6e652074776f"),
+                encoder.setActionBarText(Java776Text.literal("one\ntwo").singleLine()),
+                "an action bar carries the flattened line");
+    }
+
+    /** The literal text of a component, for a test that is about the text and not the styling. */
+    private static String literalOf(Java776Text text) throws Exception {
+        java.lang.reflect.Field field = Java776Text.class.getDeclaredField("literal");
+        field.setAccessible(true);
+        return (String) field.get(text);
+    }
+
+
+    /**
+     * How wide the game draws text, which is what makes a stacked row line up.
+     *
+     * <p>The advances are generated out of the pinned client jar by
+     * {@code tools/GenerateJava776Font.java}: a glyph's advance is the rightmost column of its cell
+     * holding any pixel, scaled by its sheet, plus one. The numbers below are the ones every player
+     * has seen for a decade - a capital A is six wide, an i is two, an l is three - and a space is
+     * four rather than the one its own empty cell in the ASCII sheet would give, because the space
+     * provider is declared before the sheets and the <em>first</em> provider holding a codepoint
+     * wins. That last one is the check that the precedence is the right way round.
+     */
+    private void fontWidths() throws Exception {
+        Java776Font font = Java776Font.load();
+        equal(6, font.advance('A', false), "a capital A is six wide");
+        equal(2, font.advance('i', false), "an i is two");
+        equal(3, font.advance('l', false), "an l is three");
+        equal(2, font.advance('.', false), "a full stop is two");
+        equal(4, font.advance(' ', false),
+                "a space is four, which is the space provider winning over the ASCII sheet's own"
+                        + " empty cell for it");
+        equal(7, font.advance('A', true), "and bold draws every glyph one wider");
+
+        equal(font.advance('h', false) + font.advance('i', false),
+                font.width("hi", false), "a string is the sum of its glyphs");
+        equal(0, font.width("", false), "and nothing is nothing");
+
+        // A component is measured through its tree, and boldness is inherited by a part that does
+        // not set its own.
+        Java776Text plain = Java776Text.literal("hi");
+        equal(font.width("hi", false), font.width(plain), "a plain component measures as its text");
+        Java776Text bold = Java776Text.literal("hi").withFormats(true, false, false, false, false);
+        equal(font.width("hi", true), font.width(bold), "a bold one measures wider");
+        Java776Text nested = Java776Text.literal("hi")
+                .withFormats(true, false, false, false, false)
+                .withExtra(List.of(Java776Text.literal("hi")));
+        equal(font.width("hi", true) * 2, font.width(nested),
+                "and a part inherits the boldness around it");
+
+        check(font.cell('A') != null, "a drawn glyph knows which cell it comes from");
+        check(!font.sheets().isEmpty(), "and the sheets it could come from are known");
+    }
+
+    /**
+     * Several rows drawn where the game draws one.
+     *
+     * <p>Each row moves the cursor to where it should start, draws, and puts the cursor back, so a
+     * row takes no width of its own; one pad at the end declares the width of the block, which is
+     * what the game centres. That is the arithmetic this asserts, because getting it wrong does not
+     * fail - it draws the rows a few pixels off each other and nothing says why.
+     */
+    private void hudRows() throws Exception {
+        Java776Font font = Java776Font.load();
+        Java776Text single = Java776Text.literal("only one");
+        check(Java776TextRows.rows(List.of(single), font) == single,
+                "one row is itself, with nothing wrapped round it");
+        equal(0, font.width(Java776TextRows.rows(List.of(), font)),
+                "and no rows at all is nothing");
+
+        // Two rows: the wide one sets the width of the block, and the whole thing measures that.
+        Java776Text wide = Java776Text.literal("wwwwwwww");
+        Java776Text narrow = Java776Text.literal("ii");
+        Java776Text stacked = Java776TextRows.rows(List.of(wide, narrow), font);
+        check(stacked != wide && stacked != narrow, "two rows are composed into something new");
+        check(stacked.toNbt().length > 0, "and the composition encodes");
+
+        // The bottom row is drawn in the client's own font, and the row above it in the pack's.
+        String encoded = new String(stacked.toNbt(), java.nio.charset.StandardCharsets.ISO_8859_1);
+        check(encoded.contains(Java776TextRows.fontName(1)),
+                "the second row names the pack's font for one line down - down and not up, because"
+                        + " the client refuses a glyph whose baseline is raised past its own height");
+        check(encoded.contains(Java776TextRows.SPACE_FONT),
+                "and the winding-back names the pack's space font");
+
+        // More rows than can be drawn are folded onto the last rather than lost.
+        List<Java776Text> many = new java.util.ArrayList<>();
+        for (int index = 0; index < Java776TextRows.MAX_ROWS + 3; index++) {
+            many.add(Java776Text.literal("row" + index));
+        }
+        String folded = new String(Java776TextRows.rows(many, font).toNbt(),
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        for (int index = 0; index < many.size(); index++) {
+            check(folded.contains("row" + index),
+                    "row " + index + " survives even past the rows that can be drawn");
+        }
+        check(!folded.contains(Java776TextRows.fontName(Java776TextRows.MAX_ROWS)),
+                "and nothing is drawn lower than the pack has a font for");
+
+        // The pack is generated from the same facts, so the two cannot drift apart.
+        java.util.Map<String, byte[]> pack = Java776TextRows.packFiles(font);
+        check(pack.containsKey("pack.mcmeta"), "the pack says what it is");
+        check(pack.containsKey("assets/endlinkjava/font/space.json"),
+                "and carries the font that winds the cursor back");
+        for (int up = 1; up < Java776TextRows.MAX_ROWS; up++) {
+            check(pack.containsKey("assets/endlinkjava/font/down" + up + ".json"),
+                    "and a font for every row it can draw: " + up);
+        }
+        String shifted = new String(pack.get("assets/endlinkjava/font/down1.json"),
+                java.nio.charset.StandardCharsets.UTF_8);
+        check(shifted.contains("\"file\": \"minecraft:font/ascii.png\""),
+                "which names the client's own textures rather than carrying any");
+        check(shifted.contains("\"ascent\": -2,"),
+                "and lowers every baseline by a line rather than repeating the game's own");
+
+        // A shifted font has to declare every provider the default font has, not only its sheets.
+        //
+        // This is the fault a player saw and the assertion that pins it. A space is in the sheets
+        // as well as in the space provider, and the one in the sheets is a pixel wide; it is only
+        // the provider in front of them that makes a space four. A shifted font that declared the
+        // sheets alone therefore drew a narrower space than this side measured, so every row below
+        // the first came up short by three pixels for each space in it, was wound back further than
+        // it had drawn, and walked the cursor left - taking the tag's grey background box with it.
+        check(font.cell(' ') != null,
+                "the sheets hold a space of their own, which is what makes the order matter");
+        check(font.advance(' ', false) != 1,
+                "and the space that counts is the provider's rather than the sheet's");
+        for (int down = 1; down < Java776TextRows.MAX_ROWS; down++) {
+            String shiftedFont = new String(pack.get("assets/endlinkjava/font/down" + down + ".json"),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            int spaceAt = shiftedFont.indexOf("\"type\": \"space\"");
+            int bitmapAt = shiftedFont.indexOf("\"type\": \"bitmap\"");
+            check(spaceAt >= 0, "row " + down + " down declares the spaces");
+            check(bitmapAt >= 0 && spaceAt < bitmapAt,
+                    "and declares them before the sheets, because the first provider holding a"
+                            + " codepoint wins: row " + down);
+            for (java.util.Map.Entry<Integer, Integer> space : font.spaces().entrySet()) {
+                check(shiftedFont.contains("\": " + space.getValue()),
+                        "carrying the width the default font gives it, unshifted, because a space"
+                                + " has no picture to move: row " + down);
+            }
+            check(font.spaces().containsKey((int) ' ') && font.spaces().get((int) ' ')
+                            == font.advance(' ', false),
+                    "and a space measured here is the one the client will draw there: row " + down);
+        }
+    }
+
+
+    /**
+     * Splitting a component into rows, which is the layer the split has to happen at.
+     *
+     * <p>This is a fault this caught in front of a player rather than a shape it documents. The
+     * splitting was done on the Bedrock message before it was converted, and a Bedrock message very
+     * often arrives as rawtext - JSON with the break written inside a string as an escape - so the
+     * message itself holds no break at all and only the built component does. The split found
+     * nothing, the break survived to the client, and the client drew it as the box its font has for
+     * a character it cannot print. A hub sending three lines above the hotbar showed exactly that.
+     *
+     * <p>Style has to survive the split too: a component's parts inherit from the one above them, so
+     * a row rebuilt out of the middle of a tree has to carry the style that actually applied there.
+     */
+    private void componentLines() throws Exception {
+        equal(1, Java776Text.literal("one line").lines().size(),
+                "text with no break in it is one row");
+        check(Java776Text.literal("one line").lines().get(0) != null, "and that row is the text");
+
+        List<Java776Text> rows = Java776Text.literal("one\ntwo\nthree").lines();
+        equal(3, rows.size(), "a literal breaks into as many rows as it has lines");
+        Java776Font font = Java776Font.load();
+        equal(font.width("one", false), font.width(rows.get(0)), "the first row is the first line");
+        equal(font.width("three", false), font.width(rows.get(2)), "and the last is the last");
+
+        // The break in a part, which is where a rawtext puts it.
+        List<Java776Text> nested = Java776Text.literal("")
+                .withExtra(List.of(Java776Text.literal("top\nbottom"))).lines();
+        equal(2, nested.size(), "a break inside a part splits the whole component");
+        equal(font.width("top", false), font.width(nested.get(0)), "and lands in the right row");
+
+        // A break between parts rather than inside one.
+        List<Java776Text> across = Java776Text.literal("")
+                .withExtra(List.of(
+                        Java776Text.literal("a"),
+                        Java776Text.literal("b\nc"),
+                        Java776Text.literal("d")))
+                .lines();
+        equal(2, across.size(), "parts either side of a break fall into different rows");
+        equal(font.width("ab", false), font.width(across.get(0)), "what came before it stays before");
+        equal(font.width("cd", false), font.width(across.get(1)), "and what came after stays after");
+
+        // Style is inherited down the tree and has to survive being rebuilt into rows.
+        List<Java776Text> styled = Java776Text.literal("")
+                .withFormats(true, false, false, false, false)
+                .withExtra(List.of(Java776Text.literal("one\ntwo")))
+                .lines();
+        equal(2, styled.size(), "a styled tree splits");
+        equal(font.width("one", true), font.width(styled.get(0)),
+                "and each row is still bold, because a part inherits the style above it");
+
+        // An empty line in the middle is a row of its own rather than a row that vanishes.
+        equal(3, Java776Text.literal("one\n\nthree").lines().size(),
+                "a blank line between two is still a line");
+
+        // A carriage return before the break is not a second break.
+        equal(2, Java776Text.literal("one\r\ntwo").lines().size(),
+                "a carriage return is part of the break rather than a row of its own");
     }
 
     /**

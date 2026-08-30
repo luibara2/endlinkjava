@@ -9,6 +9,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import org.cloudburstmc.nbt.NBTOutputStream;
 import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtType;
 import org.cloudburstmc.nbt.NbtUtils;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodecHelper;
@@ -24,7 +25,11 @@ import org.cloudburstmc.protocol.bedrock.data.Ability;
 import org.cloudburstmc.protocol.bedrock.data.AbilityLayer;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
+import org.cloudburstmc.protocol.bedrock.data.BlockPropertyData;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerPermission;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
@@ -40,6 +45,7 @@ import org.cloudburstmc.protocol.bedrock.data.clock.InitializeRegistryData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncStateData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncWorldClockStateData;
 import org.cloudburstmc.protocol.bedrock.data.clock.WorldClockData;
+import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
@@ -69,6 +75,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
 import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldClock;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
@@ -167,6 +174,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
@@ -231,6 +239,21 @@ public final class PluginTestMain {
         test("the Bedrock client handshake runs and every packet it sends encodes",
                 this::bedrockClientHandshake);
         test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
+        test("a block state hashes into the runtime id the backend sends for it",
+                this::bedrockBlockHash);
+        test("the backend's own block declarations become the ids its chunks carry",
+                this::bedrockCustomBlockDeclarations);
+        test("a Bedrock entity's data is carried across rather than interpreted",
+                this::bedrockEntityAppearanceTranslation);
+        test("a name tag of several lines is stood up one entity per line",
+                this::bedrockNameLines);
+        test("an item carries the name and the lore the backend gave it",
+                this::bedrockItemNamesAndLore);
+        test("an item carries the enchantments the backend put on it",
+                this::bedrockItemEnchantments);
+        test("the content directories are created and read", this::endlinkJavaContentDirectories);
+        test("the resource pack server answers one path and refuses everything else",
+                this::endlinkJavaPackServer);
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
@@ -284,6 +307,8 @@ public final class PluginTestMain {
         test("a click is read from what the client says its own click did",
                 this::clicksAreReadFromTheClientsOwnAnswer);
         test("a container is drawn as the menu its own size names", this::containerSizeDecidesTheMenu);
+        test("a window's slots are named twice and this side knows both",
+                this::containerSlotsAreNumberedTwice);
         test("a chest opens and its slots are named as the backend names them",
                 this::chestOpensAndItsSlotsAreNamed);
         test("a shift click is carried out one move at a time", this::shiftClickIsOneMoveAtATime);
@@ -340,6 +365,8 @@ public final class PluginTestMain {
                 this::flightTogglesReachTheInput);
         test("letting go while flying stops the client dead, the way the backend does",
                 this::lettingGoWhileFlyingStopsTheGlide);
+        test("an operator's pack address names the way in and the route is added to it",
+                this::packAddressNamesTheWayIn);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -396,7 +423,11 @@ public final class PluginTestMain {
                             32,
                             12,
                             3,
-                            Duration.ofSeconds(30)
+                            Duration.ofSeconds(30),
+                            0,
+                            "",
+                            "",
+                            false
                     ),
                     "one hundred players exceeds declared target"
             );
@@ -710,6 +741,81 @@ public final class PluginTestMain {
                     "deadline-expired authentication session retired");
         }
         equal(0, acceptor.openCalls.get(), "deadline-expired authentication never opens Endlink frontend");
+    }
+
+
+    /**
+     * Where a client is told to fetch the shipped pack from.
+     *
+     * <p>The route carries the pack's own hash and the pack changes whenever the fonts do, so an
+     * address written down as far as the file name stops resolving the next time EndlinkJava is
+     * updated. The pack is required, so that is not a cosmetic failure - it is a server nobody can
+     * join. An operator therefore gives the way in and the route is added here; an operator hosting
+     * the file themselves says so by naming a {@code .zip}, and then it is used exactly as written.
+     */
+    private void packAddressNamesTheWayIn() throws Exception {
+        String route = EndlinkJavaPackServer.routeFor("a".repeat(40));
+        equal("/endlinkjava-" + "a".repeat(40) + ".zip", route, "the route is the pack's own hash");
+
+        equal("http://play.example.com:25566" + route,
+                packAddress("http://play.example.com:25566", route),
+                "an address that names the way in gets the route added to it");
+        equal("http://play.example.com:25566" + route,
+                packAddress("http://play.example.com:25566/", route),
+                "and a trailing slash does not become a second one");
+        equal("https://packs.example.com/endlinkjava" + route,
+                packAddress("https://packs.example.com/endlinkjava", route),
+                "a path in front of it is kept, because that is the way in too");
+
+        // An operator hosting the file themselves owns the address, hash and all.
+        equal("https://cdn.example.com/mine.zip",
+                packAddress("https://cdn.example.com/mine.zip", route),
+                "an address naming a file is used exactly as written");
+        equal("https://cdn.example.com/Mine.ZIP",
+                packAddress("https://cdn.example.com/Mine.ZIP", route),
+                "and naming it is not a matter of how it is spelled");
+
+        // Blank builds one, which needs a host a client can reach rather than every host.
+        equal("http://10.0.0.4:25566" + route, packAddress("", route),
+                "blank builds the address out of what is being served on");
+        check(packAddressOnEveryAddress(route).isEmpty(),
+                "and cannot build one out of a bind to every address, so it says nothing");
+    }
+
+    private String packAddress(String configured, String route) throws Exception {
+        return loadPackConfig("10.0.0.4", configured)
+                .resourcePackAddress(25_566, route);
+    }
+
+    private String packAddressOnEveryAddress(String route) throws Exception {
+        return loadPackConfig("0.0.0.0", "").resourcePackAddress(25_566, route);
+    }
+
+    private EndlinkJavaConfig loadPackConfig(String listener, String url) throws Exception {
+        Path directory = Files.createTempDirectory("endlinkjava-pack-url-test-");
+        try {
+            Files.writeString(directory.resolve(EndlinkJavaConfig.FILE_NAME), """
+                    listener-address=%s
+                    listener-port=25565
+                    max-java-players=8
+                    max-connections-per-address=4
+                    status-description=Pack address test
+                    compression-threshold=256
+                    handshake-timeout-seconds=5
+                    login-timeout-seconds=5
+                    configuration-timeout-seconds=5
+                    verify-client-ip=false
+                    auth-global-attempts-per-minute=120
+                    auth-global-burst=32
+                    auth-address-attempts-per-minute=12
+                    auth-address-burst=3
+                    auth-upstream-backoff-seconds=30
+                    resource-pack-url=%s
+                    """.formatted(listener, url));
+            return EndlinkJavaConfig.load(directory);
+        } finally {
+            deleteTree(directory);
+        }
     }
 
     private void pluginLifecycle() throws Exception {
@@ -1136,6 +1242,563 @@ public final class PluginTestMain {
                 "an out-of-range palette index resolves to nothing");
         equal(BedrockBlockMapping.UNMAPPED, mapping.javaStateForNetworkId(1),
                 "an unknown network id resolves to nothing rather than a wrong block");
+    }
+
+    /**
+     * The rule that turns a block state into the runtime id a backend's chunks carry.
+     *
+     * <p>Three things, and the third is the one that matters.
+     *
+     * <p>{@code FNV-1a} against its own published vectors, so a broken hash fails here rather than
+     * as an empty plaza. The sort, because two servers may declare the same states in different
+     * orders and a chunk from either has to resolve. And then the rule itself, against an oracle
+     * that was already in this repository: the shipped Bedrock palette carries a network id for
+     * every vanilla state, so hashing a vanilla state's name and states and finding the answer
+     * <em>in that palette</em> is what says this computes what the game computes. Every name here is
+     * a vanilla block's and every id is the palette's own; nothing is a value copied from anywhere.
+     */
+    private void bedrockBlockHash() throws Exception {
+        equal(0x811c9dc5, BedrockBlockHash.fnv1a(new byte[0]),
+                "FNV-1a of nothing is its own offset basis");
+        equal(0xe40c292c, BedrockBlockHash.fnv1a("a".getBytes(StandardCharsets.US_ASCII)),
+                "FNV-1a of \"a\"");
+        equal(0xbf9cf968, BedrockBlockHash.fnv1a("foobar".getBytes(StandardCharsets.US_ASCII)),
+                "FNV-1a of \"foobar\"");
+
+        Map<String, Object> declared = new LinkedHashMap<>();
+        declared.put("zebra", 1);
+        declared.put("alpha", 0);
+        Map<String, Object> reversed = new LinkedHashMap<>();
+        reversed.put("alpha", 0);
+        reversed.put("zebra", 1);
+        equal(BedrockBlockHash.of("example:block", declared),
+                BedrockBlockHash.of("example:block", reversed),
+                "the states are sorted, so the order they were declared in cannot matter");
+        check(BedrockBlockHash.of("example:block", declared)
+                        != BedrockBlockHash.of("example:block", Map.of("alpha", 0, "zebra", 2)),
+                "a different state value is a different id");
+        check(BedrockBlockHash.of("example:block", Map.of())
+                        != BedrockBlockHash.of("example:other", Map.of()),
+                "a different identifier is a different id");
+        expectThrows(IllegalArgumentException.class,
+                () -> BedrockBlockHash.of("example:block", Map.of("bad", 1.5D)),
+                "a value no block state can hold is refused rather than hashed");
+
+        // Vanilla states, hashed here and looked for in the palette this build already ships. An id
+        // the palette does not carry would mean the rule is wrong; it carries every one of these.
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        List<String> stateless = List.of(
+                "minecraft:air", "minecraft:stone", "minecraft:glass", "minecraft:obsidian",
+                "minecraft:bookshelf", "minecraft:glowstone", "minecraft:netherrack",
+                "minecraft:end_stone", "minecraft:emerald_block", "minecraft:gold_block",
+                "minecraft:diamond_block", "minecraft:iron_block", "minecraft:clay",
+                "minecraft:crafting_table", "minecraft:mossy_cobblestone", "minecraft:soul_sand",
+                "minecraft:packed_ice", "minecraft:slime", "minecraft:beacon");
+        for (String block : stateless) {
+            check(mapping.hasNetworkId(BedrockBlockHash.of(block, Map.of())),
+                    "the palette carries the id computed for " + block);
+        }
+        // One with a state in it, both ways, which is what says a flag is written as a byte.
+        check(mapping.hasNetworkId(
+                        BedrockBlockHash.of("minecraft:bedrock", Map.of("infiniburn_bit", false))),
+                "the palette carries minecraft:bedrock with its flag clear");
+        check(mapping.hasNetworkId(
+                        BedrockBlockHash.of("minecraft:bedrock", Map.of("infiniburn_bit", true))),
+                "the palette carries minecraft:bedrock with its flag set");
+        check(!mapping.hasNetworkId(
+                        BedrockBlockHash.of("endlinkjava:a name no edition has", Map.of())),
+                "and a name no edition has is not in it");
+    }
+
+    /**
+     * A backend's own block declarations, expanded into the ids its chunks will carry.
+     *
+     * <p>The declaration built here has the shape Start Game sends - a list of state definitions,
+     * each a name and the values it allows - and the check is that every combination of them comes
+     * back under the id {@link BedrockBlockHash} gives it. That join is the whole of how a chunk full
+     * of a server's own blocks stops being a chunk full of air.
+     */
+    private void bedrockCustomBlockDeclarations() throws Exception {
+        NbtMap facingState = NbtMap.builder()
+                .putString("name", "example:facing")
+                .putList("enum", NbtType.INT, List.of(0, 1, 2, 3))
+                .build();
+        NbtMap litState = NbtMap.builder()
+                .putString("name", "example:lit")
+                .putList("enum", NbtType.BYTE, List.of((byte) 0, (byte) 1))
+                .build();
+        NbtMap properties = NbtMap.builder()
+                .putList("properties", NbtType.COMPOUND, List.of(facingState, litState))
+                .build();
+        BedrockCustomBlocks learned = BedrockCustomBlocks.learn(List.of(
+                new BlockPropertyData("example:beam", properties),
+                new BlockPropertyData("example:rubble", NbtMap.EMPTY)));
+
+        equal(2, learned.declared(), "both declarations were read");
+        equal(0, learned.skipped(), "neither was skipped");
+        equal(9, learned.stateCount(), "four facings times two lit states, and one stateless block");
+
+        for (int facing = 0; facing < 4; facing++) {
+            for (int lit = 0; lit < 2; lit++) {
+                Map<String, Object> states = new LinkedHashMap<>();
+                states.put("example:facing", facing);
+                states.put("example:lit", (byte) lit);
+                BedrockCustomBlocks.CustomBlock found =
+                        learned.byRuntimeId(BedrockBlockHash.of("example:beam", states));
+                check(found != null, "the beam is found by the id its chunk would carry: " + states);
+                equal("example:beam", found.identifier(), "and named as the backend named it");
+                equal(states, found.states(), "and carrying the state it was expanded for");
+            }
+        }
+        BedrockCustomBlocks.CustomBlock rubble =
+                learned.byRuntimeId(BedrockBlockHash.of("example:rubble", Map.of()));
+        check(rubble != null, "a block with no states of its own is one state, not none");
+        equal("example:rubble", rubble.describe(), "and it describes itself by its name alone");
+        equal("example:beam[example:facing=1,example:lit=0]",
+                learned.byRuntimeId(BedrockBlockHash.of("example:beam",
+                        Map.of("example:facing", 1, "example:lit", (byte) 0))).describe(),
+                "a state describes itself in the form a mapping file keys on");
+
+        check(learned.byRuntimeId(BedrockBlockHash.of("example:beam", Map.of())) == null,
+                "a combination the backend never declared is not answered for");
+        check(BedrockCustomBlocks.learn(List.of()).isEmpty(),
+                "a backend that declares nothing leaves nothing");
+        check(BedrockCustomBlocks.learn(null).isEmpty(),
+                "and neither does one that declares null");
+
+        // A declaration in a shape this does not know costs that block and nothing else.
+        BedrockCustomBlocks broken = BedrockCustomBlocks.learn(List.of(
+                new BlockPropertyData("example:strange",
+                        NbtMap.builder().putString("properties", "not a list").build()),
+                new BlockPropertyData("example:plain", NbtMap.EMPTY)));
+        equal(1, broken.skipped(), "the unreadable declaration is counted");
+        check(!broken.notes().isEmpty(), "and what was wrong with it is kept for the log");
+        check(broken.byRuntimeId(BedrockBlockHash.of("example:plain", Map.of())) != null,
+                "the readable one beside it is still expanded");
+    }
+
+
+    /**
+     * A name tag of several lines, which Java cannot draw and this side stands up instead.
+     *
+     * <p>Java's name tag is one line and cannot be made into more: its renderer never splits, so a
+     * line break arrives at the font as a character it has no glyph for and is drawn as the small
+     * box a missing glyph is drawn as. No resource pack changes that - a pack supplies glyphs and
+     * where a line ends is layout. So a backend that writes three lines gets three entities, one
+     * per line, a name tag's height apart.
+     *
+     * <p>What is asserted here is the bookkeeping, which is where this can go wrong quietly: the
+     * extra ids come out of the same counter every entity's does and so cannot collide, they are
+     * remembered on the entity that owns them, they are handed back when a later packet makes the
+     * name shorter, and a removal takes every one of them with the body.
+     */
+    private void bedrockNameLines() throws Exception {
+        BedrockEntityTracker tracker = new BedrockEntityTracker(1);
+        BedrockEntityTracker.Tracked tracked = tracker.spawn(
+                20L, 30L, java.util.UUID.randomUUID(), 1, 64, 2, 0F, 0F, 0F, 5,
+                "minecraft:armor_stand");
+        check(tracked != null, "the entity is tracked");
+        equal(2, tracked.entityId(), "and takes the first id after the player's own");
+        equal(0, tracked.nameLines().length, "a fresh entity stands no extra lines");
+
+        int first = tracker.allocateEntityId();
+        int second = tracker.allocateEntityId();
+        check(first > tracked.entityId() && second > first,
+                "extra lines take ids from the same counter, so they cannot collide with an entity");
+        tracked.setNameLines(new int[] {first, second});
+        equal(2, tracked.nameLines().length, "and the entity remembers the ones it stands");
+
+        BedrockEntityTracker.Tracked other = tracker.spawn(
+                21L, 31L, java.util.UUID.randomUUID(), 1, 64, 2, 0F, 0F, 0F, 5,
+                "minecraft:armor_stand");
+        check(other.entityId() != first && other.entityId() != second,
+                "and the next entity does not reuse one of them");
+
+        // A removal hands back what it forgot, so every line above the body goes with it.
+        BedrockEntityTracker.Tracked removed = tracker.remove(30L);
+        check(removed == tracked, "removing by unique id hands back the entity it forgot");
+        equal(2, removed.nameLines().length, "with the lines it was standing");
+        check(tracker.remove(30L) == null, "and forgetting it twice answers nothing");
+        check(tracker.byRuntimeId(20L) == null, "it is gone from the runtime index too");
+
+        // The line count follows the name: a shorter one gives its extra entities back.
+        other.setNameLines(new int[] {tracker.allocateEntityId()});
+        equal(1, other.nameLines().length, "a one-line-shorter name stands one fewer");
+        other.setNameLines(BedrockEntityTracker.NO_NAME_LINES);
+        equal(0, other.nameLines().length, "and a single-line name stands none at all");
+        other.setNameLines(null);
+        equal(0, other.nameLines().length, "which is also what nothing at all means");
+    }
+
+    /**
+     * What a Bedrock entity looks like, carried across rather than interpreted.
+     *
+     * <p>This reads and it does not decide. An earlier version took a small bounding box to mean
+     * "this is floating text rather than a thing" and drew the words with no body under them; that
+     * was an inference about meaning taken off one server's habits, and it is gone. What is asserted
+     * here is that every field the backend declares comes out the other side as the Java field that
+     * says the same thing, and that a packet mentioning one of them does not read as one that
+     * cleared the rest.
+     */
+    private void bedrockEntityAppearanceTranslation() throws Exception {
+        EntityDataMap hologram = new EntityDataMap();
+        hologram.putType(EntityDataTypes.NAME, "Welcome");
+        hologram.putType(EntityDataTypes.WIDTH, 0.01F);
+        hologram.putType(EntityDataTypes.HEIGHT, 0.01F);
+        hologram.setFlag(EntityFlag.CAN_SHOW_NAME, true);
+        BedrockEntityAppearance text = BedrockEntityAppearance.read(hologram);
+        equal("Welcome", text.name(), "the name is carried");
+        equal(0.01F, text.width(), "and so is the box the backend declared");
+        equal(Boolean.TRUE, text.wantsNameShown(),
+                "a backend that says the name may be shown gets a visible Java name tag, because"
+                        + " that is what its own player sees");
+        equal(0, text.javaSharedFlags(),
+                "and nothing is raised that the backend did not raise - a hologram this backend"
+                        + " never called invisible is not made invisible here");
+
+        EntityDataMap npc = new EntityDataMap();
+        npc.putType(EntityDataTypes.NAME, "Shop");
+        npc.putType(EntityDataTypes.SCALE, 1.5F);
+        npc.putType(EntityDataTypes.WIDTH, 0.6F);
+        npc.putType(EntityDataTypes.HEIGHT, 1.8F);
+        npc.setFlag(EntityFlag.HAS_GRAVITY, true);
+        BedrockEntityAppearance visible = BedrockEntityAppearance.read(npc);
+        check(visible.hasName(), "a named entity has a name");
+        equal(1.5F, visible.scale(), "and the size the backend asked for");
+        check(visible.wantsNameShown() == null,
+                "a backend that names an entity and says nothing about showing it is not answered"
+                        + " either way, so Java's own default stands and the tag hides until it is"
+                        + " looked at - which is what its own player sees");
+        equal(Boolean.FALSE, visible.javaNoGravity(), "and an entity that falls is told it falls");
+
+        EntityDataMap floating = new EntityDataMap();
+        floating.setFlag(EntityFlag.HAS_GRAVITY, false);
+        equal(Boolean.TRUE, BedrockEntityAppearance.read(floating).javaNoGravity(),
+                "and one that does not is told that instead");
+
+        EntityDataMap quiet = new EntityDataMap();
+        quiet.putType(EntityDataTypes.NAME, "Marker");
+        quiet.setFlag(EntityFlag.CAN_SHOW_NAME, false);
+        equal(Boolean.FALSE, BedrockEntityAppearance.read(quiet).wantsNameShown(),
+                "and a backend that says outright the name is not to be shown is answered with a"
+                        + " hidden one rather than left to a default");
+
+        EntityDataMap invisible = new EntityDataMap();
+        invisible.setFlag(EntityFlag.INVISIBLE, true);
+        equal(0x20, BedrockEntityAppearance.read(invisible).javaSharedFlags(),
+                "a backend that does call an entity invisible is answered with Java's own bit");
+
+        EntityDataMap burning = new EntityDataMap();
+        burning.setFlag(EntityFlag.ON_FIRE, true);
+        burning.setFlag(EntityFlag.SNEAKING, true);
+        equal(0x03, BedrockEntityAppearance.read(burning).javaSharedFlags(),
+                "on fire and crouching are the first two Java flags");
+
+        // A delta that mentions one field must not be read as one that cleared everything else.
+        BedrockEntityAppearance merged = visible.merge(BedrockEntityAppearance.read(burning));
+        equal("Shop", merged.name(), "a flag update does not take the name away");
+        equal(1.5F, merged.scale(), "nor the scale");
+        equal(0x03, merged.javaSharedFlags(), "and the flags it did carry are applied");
+        equal(Boolean.FALSE, merged.javaNoGravity(), "nor what the backend said about gravity");
+
+        check(BedrockEntityAppearance.read(new EntityDataMap()).isNothing(),
+                "a map with nothing in it says nothing");
+        check(BedrockEntityAppearance.read(null).isNothing(),
+                "and neither does no map at all");
+        check(!text.merge(BedrockEntityAppearance.NOTHING).isNothing(),
+                "merging nothing into something leaves the something");
+    }
+
+    /**
+     * An item's own name and lore, which is what tells one placeholder from another.
+     *
+     * <p>Both are in the Bedrock item's NBT and neither was read, so a backend's coin and its key
+     * were the same blank object - and so was a compass a server had renamed.
+     */
+    private void bedrockItemNamesAndLore() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory inventory = new BedrockInventory(facts);
+        ItemDefinition compass = new SimpleItemDefinition("minecraft:compass", 1, false);
+        NbtMap named = NbtMap.builder()
+                .putCompound("display", NbtMap.builder()
+                        .putString("Name", "§bServer Selector")
+                        .putList("Lore", NbtType.STRING, List.of("Right click", "to choose"))
+                        .build())
+                .build();
+        ItemStack translated = inventory.translate(
+                ItemData.builder().definition(compass).count(1).tag(named).build()).orElseThrow();
+        equal(facts.itemId("minecraft:compass").getAsInt(), translated.itemId(),
+                "a compass is still a compass");
+        check(translated.customName() != null, "and it carries the name the backend gave it");
+        equal(2, translated.lore().size(), "and both lines of its lore");
+
+        // An item no Java item answers for is drawn rather than dropped.
+        ItemDefinition coin = new SimpleItemDefinition("example:coin", 2, true);
+        check(inventory.translate(ItemData.builder().definition(coin).count(3).build()).isEmpty(),
+                "an item with no Java counterpart is not given one, because a recipe reasons on this");
+        ItemStack placeholder = inventory.translateForDisplay(
+                ItemData.builder().definition(coin).count(3).build()).orElseThrow();
+        equal(facts.itemId(EndlinkJavaContent.DEFAULT_ITEM).getAsInt(), placeholder.itemId(),
+                "an item with no Java counterpart is drawn as the placeholder");
+        equal(3, placeholder.count(), "carrying the count the backend sent");
+        check(placeholder.customName() != null,
+                "and named, because an unnamed placeholder is a blank square");
+        check(inventory.placeholderItems().contains("example:coin"),
+                "and the identifier is remembered for the log");
+
+        check(inventory.translate(ItemData.builder()
+                        .definition(new SimpleItemDefinition("minecraft:air", 0, false))
+                        .count(1)
+                        .build()).isEmpty(),
+                "air is still nothing");
+    }
+
+    /**
+     * The enchantments on an item, which are a list in Bedrock's NBT and a component on Java.
+     *
+     * <p>Every Java name in the measured table has to be an enchantment this build's own registry
+     * carries, because the number written on the wire is a position in the list this side sends the
+     * client at join - a name the catalog does not have has no such position, and an item would
+     * quietly lose the enchantment it really has.
+     */
+    private void bedrockItemEnchantments() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory inventory = new BedrockInventory(facts);
+
+        // Every measured line resolves to an enchantment this build really has.
+        for (int bedrockId = 0; bedrockId <= LAST_MEASURED_BEDROCK_ENCHANTMENT; bedrockId++) {
+            String name = BedrockEnchantments.javaName(bedrockId);
+            check(name != null, "Bedrock enchantment " + bedrockId + " has a Java name");
+            check(facts.enchantmentId(name).isPresent(),
+                    name + " is an enchantment this build's registry carries");
+        }
+        check(BedrockEnchantments.javaName(LAST_MEASURED_BEDROCK_ENCHANTMENT + 1) == null,
+                "and nothing past the measured range is claimed");
+
+        // Two on one sword, read out of the NBT the backend really sends.
+        ItemDefinition sword = new SimpleItemDefinition("minecraft:diamond_sword", 3, false);
+        NbtMap enchanted = NbtMap.builder()
+                .putList("ench", NbtType.COMPOUND, List.of(
+                        NbtMap.builder().putShort("id", (short) 9).putShort("lvl", (short) 4).build(),
+                        NbtMap.builder().putShort("id", (short) 17).putShort("lvl", (short) 3).build()))
+                .build();
+        ItemStack translated = inventory.translate(ItemData.builder()
+                .definition(sword).count(1).tag(enchanted).build()).orElseThrow();
+        equal(2, translated.enchantments().size(), "both enchantments cross");
+        equal(facts.enchantmentId("minecraft:sharpness").getAsInt(),
+                translated.enchantments().get(0).enchantmentId(), "id 9 is Sharpness");
+        equal(4, translated.enchantments().get(0).level(), "at the level the backend gave it");
+        equal(facts.enchantmentId("minecraft:unbreaking").getAsInt(),
+                translated.enchantments().get(1).enchantmentId(), "id 17 is Unbreaking");
+
+        // An id this side has never measured is dropped rather than turned into a wrong one.
+        NbtMap unknown = NbtMap.builder()
+                .putList("ench", NbtType.COMPOUND, List.of(
+                        NbtMap.builder().putShort("id", (short) 9).putShort("lvl", (short) 1).build(),
+                        NbtMap.builder().putShort("id", (short) 900).putShort("lvl", (short) 1).build()))
+                .build();
+        ItemStack partial = inventory.translate(ItemData.builder()
+                .definition(sword).count(1).tag(unknown).build()).orElseThrow();
+        equal(1, partial.enchantments().size(),
+                "an id with no measured name is dropped and the rest still cross");
+
+        equal(0, inventory.translate(ItemData.builder().definition(sword).count(1).build())
+                        .orElseThrow().enchantments().size(),
+                "an item with no list carries none");
+
+        // Wear rides the same path, and Bedrock's damage field is not always wear.
+        equal(137, inventory.translate(ItemData.builder()
+                        .definition(sword).count(1).damage(137).build())
+                        .orElseThrow().damage(),
+                "a worn sword carries how worn it is");
+        ItemDefinition bed = new SimpleItemDefinition("minecraft:bed", 4, false);
+        ItemStack red = inventory.translate(
+                ItemData.builder().definition(bed).count(1).damage(14).build()).orElseThrow();
+        equal(facts.itemId("minecraft:red_bed").getAsInt(), red.itemId(),
+                "a bed's damage names which bed it is");
+        equal(0, red.damage(),
+                "so it is not also sent as wear, which would draw a bed as nearly broken");
+        equal(0, inventory.translate(ItemData.builder()
+                        .definition(sword).count(1).damage(BedrockItemNames.ANY_DAMAGE).build())
+                        .orElseThrow().damage(),
+                "and the wildcard a recipe uses is not a number of hit points");
+    }
+
+    /**
+     * The highest Bedrock enchantment id measured against the real backend.
+     *
+     * <p>The ids run 0 to 40 with no gap, and the backend refuses {@code /enchant} for exactly the
+     * two Java enchantments left over. See {@link BedrockEnchantments}.
+     */
+    private static final int LAST_MEASURED_BEDROCK_ENCHANTMENT = 40;
+
+
+    /**
+     * The one listening socket EndlinkJava opens besides the game listener.
+     *
+     * <p>It exists because the pack is not optional - a client without it cannot draw a second line
+     * of text - and asking every operator to host a file before their players can join is a step
+     * most would not take. That makes it worth being sure about what it will and will not answer, so
+     * this drives it over a real socket rather than testing the parsing underneath.
+     */
+    private void endlinkJavaPackServer() throws Exception {
+        byte[] pack = "not really a zip, but bytes are bytes".getBytes(StandardCharsets.UTF_8);
+        String sha1 = "0123456789abcdef0123456789abcdef01234567";
+        try (EndlinkJavaPackServer server =
+                EndlinkJavaPackServer.start("127.0.0.1", 0, pack, sha1, detail -> { })) {
+            equal("/endlinkjava-" + sha1 + ".zip", server.route(),
+                    "the address carries the pack's own hash, so a new pack is a new address");
+            check(server.port() > 0, "and it bound to a port");
+
+            String ok = request(server.port(), "GET " + server.route() + " HTTP/1.1");
+            check(ok.startsWith("HTTP/1.1 200 OK"), "the pack's own path is answered: " + ok);
+            check(ok.contains("Content-Length: " + pack.length),
+                    "with the length of the pack, exactly");
+            check(ok.contains("Connection: close"),
+                    "and one answer per connection, so there is no second request behind it");
+            check(ok.endsWith(new String(pack, StandardCharsets.UTF_8)),
+                    "and the pack itself after the headers");
+
+            String head = request(server.port(), "HEAD " + server.route() + " HTTP/1.1");
+            check(head.startsWith("HTTP/1.1 200 OK"), "a HEAD is answered");
+            check(!head.endsWith(new String(pack, StandardCharsets.UTF_8)),
+                    "and carries no body");
+
+            // Everything else. There is no path to traverse - the route is a constant and nothing
+            // from a request reaches a file system - but a 404 for each is what says so.
+            for (String line : List.of(
+                    "GET / HTTP/1.1",
+                    "GET /endlinkjava-0000000000000000000000000000000000000000.zip HTTP/1.1",
+                    "GET /../../etc/passwd HTTP/1.1",
+                    "GET /..%2f..%2fetc%2fpasswd HTTP/1.1",
+                    "POST " + server.route() + " HTTP/1.1",
+                    "PUT " + server.route() + " HTTP/1.1",
+                    "DELETE " + server.route() + " HTTP/1.1",
+                    "nonsense")) {
+                String refused = request(server.port(), line);
+                check(refused.startsWith("HTTP/1.1 404 Not Found"),
+                        "refused, and told nothing else: " + line + " -> " + refused);
+                check(!refused.contains("passwd") && !refused.contains("nonsense"),
+                        "and nothing of the request is repeated back: " + line);
+            }
+
+            // A query string does not make a different path of it.
+            check(request(server.port(), "GET " + server.route() + "?x=1 HTTP/1.1")
+                            .startsWith("HTTP/1.1 200 OK"),
+                    "a query string is not part of the path");
+        }
+    }
+
+    /** One request over a real socket, returning everything the server said back. */
+    private static String request(int port, String requestLine) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5_000);
+            socket.getOutputStream().write(
+                    (requestLine + "\r\nHost: localhost\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            java.io.ByteArrayOutputStream answer = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = socket.getInputStream().read(buffer)) > 0) {
+                answer.write(buffer, 0, read);
+            }
+            return answer.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * The two directories an operator configures content in, and what is read out of them.
+     *
+     * <p>Both are made on first run with their explanation in them. Nothing in them is required: an
+     * empty pair is the defaults, and the defaults are what make every custom thing draw with no
+     * configuration at all.
+     */
+    private void endlinkJavaContentDirectories() throws Exception {
+        Path root = Files.createTempDirectory("endlinkjava-content");
+        try {
+            EndlinkJavaContent fresh = EndlinkJavaContent.load(root);
+            check(Files.isDirectory(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY)),
+                    "the mappings directory is made");
+            check(Files.isDirectory(root.resolve(EndlinkJavaContent.PACKS_DIRECTORY)),
+                    "the packs directory is made");
+            check(Files.isRegularFile(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY)
+                            .resolve("README.txt")),
+                    "and each carries the note that says what it is for");
+            check(fresh.isEmpty(), "an empty pair configures nothing");
+            equal(EndlinkJavaContent.DEFAULT_BLOCK, fresh.block("example:beam", null).value(),
+                    "so a block falls back to the default placeholder");
+            equal(EndlinkJavaContent.DEFAULT_ITEM, fresh.item("example:coin").value(),
+                    "and an item to its own");
+            check(fresh.entity("example:hologram") == null,
+                    "and nothing is said about an entity, which leaves the choice to the data");
+            check(fresh.resourcePack().isEmpty(), "and there is no pack");
+
+            Files.writeString(
+                    root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY).resolve("a.properties"),
+                    String.join("\n",
+                            "default.block = minecraft:dirt",
+                            "# every identifier is written plainly, with nothing escaped",
+                            "",
+                            "block.example:beam = minecraft:oak_log",
+                            "block.example:beam[example:facing=1] = 4321",
+                            "item.example:coin = minecraft:gold_nugget",
+                            "item-model.example:coin = example:coin",
+                            "entity.example:hologram = text",
+                            "entity.example:marker = hidden",
+                            "entity.example:guard = minecraft:armor_stand",
+                            "entity.example:broken = not an identifier",
+                            "nonsense.key = value"),
+                    StandardCharsets.UTF_8);
+            Files.writeString(
+                    root.resolve(EndlinkJavaContent.PACKS_DIRECTORY)
+                            .resolve(EndlinkJavaContent.PACK_FILE),
+                    String.join("\n",
+                            "url = https://example.invalid/hub.zip",
+                            "sha1 = 0123456789abcdef0123456789ABCDEF01234567",
+                            "required = true",
+                            "prompt = Our pack draws this server as itself"),
+                    StandardCharsets.UTF_8);
+
+            EndlinkJavaContent loaded = EndlinkJavaContent.load(root);
+            check(!loaded.isEmpty(), "a configured pair is not empty");
+            equal("minecraft:oak_log", loaded.block("example:beam", null).value(),
+                    "a block is drawn as what the operator asked for");
+            equal("4321", loaded.block("example:beam", "example:beam[example:facing=1]").value(),
+                    "and one state of it beats the block as a whole");
+            equal("minecraft:dirt", loaded.block("example:unnamed", null).value(),
+                    "an unnamed block falls back to the operator's own default");
+            equal("minecraft:gold_nugget", loaded.item("example:coin").value(), "an item likewise");
+            equal("example:coin", loaded.itemModel("example:coin"),
+                    "and it names the model a pack supplies");
+            equal(EndlinkJavaContent.EntityKind.TEXT, loaded.entity("example:hologram").kind(),
+                    "an entity can be told to draw as text");
+            equal(EndlinkJavaContent.EntityKind.HIDDEN, loaded.entity("example:marker").kind(),
+                    "or as nothing at all");
+            equal("minecraft:armor_stand", loaded.entity("example:guard").javaEntityId(),
+                    "or as a Java entity of the operator's choosing");
+            check(loaded.entity("example:broken") == null,
+                    "a value that is not an identifier is refused rather than guessed at");
+            check(loaded.notes().size() >= 2,
+                    "and the bad value and the unknown key are both recorded: " + loaded.notes());
+
+            EndlinkJavaContent.ResourcePack pack = loaded.resourcePack().orElseThrow();
+            equal("https://example.invalid/hub.zip", pack.url(), "the pack's address is read");
+            equal("0123456789abcdef0123456789abcdef01234567", pack.sha1(),
+                    "its hash is read and lower-cased");
+            check(pack.required(), "and whether it is required");
+            check(pack.prompt() != null, "and the line shown in the dialog");
+
+            // A pack behind an address a client will not fetch is refused rather than pushed.
+            Files.writeString(
+                    root.resolve(EndlinkJavaContent.PACKS_DIRECTORY)
+                            .resolve(EndlinkJavaContent.PACK_FILE),
+                    "url = file:///etc/passwd\n", StandardCharsets.UTF_8);
+            check(EndlinkJavaContent.load(root).resourcePack().isEmpty(),
+                    "a pack address that is not http or https is refused");
+        } finally {
+            deleteTree(root);
+        }
     }
 
     /**
@@ -2504,8 +3167,11 @@ public final class PluginTestMain {
         equal(180F, tracked.headYaw(), "and keeps it");
 
         equal(1, tracker.all().size(), "one entity is being drawn");
-        equal(tracked.entityId(), tracker.remove(11L), "the removal names it by its unique id");
-        equal(-1, tracker.remove(11L), "removing it again names nothing");
+        // The removal hands back what it forgot rather than only its id, because one of the
+        // backend's entities may be drawn by several of Java's - a name tag of three lines is one
+        // per line - and every one of them has to go with it.
+        check(tracker.remove(11L) == tracked, "the removal finds it by its unique id");
+        check(tracker.remove(11L) == null, "removing it again finds nothing");
         check(tracker.byRuntimeId(10L) == null, "and its runtime id is forgotten with it");
         equal(0, tracker.size(), "nothing is left");
 
@@ -2834,11 +3500,18 @@ public final class PluginTestMain {
         check(inventory.set(9, bedrockItem("minecraft:stone", 64)).isPresent(), "a stack of stone");
         equal(64, inventory.contents().get(9).count(), "keeps its count");
 
-        // An item this edition has no counterpart for is left empty rather than drawn as something
-        // else, because a wrong item is worse than an empty slot.
-        check(inventory.set(38, bedrockItem("minecraft:nothing_like_this", 1)).isEmpty(),
-                "an item with no Java counterpart changes nothing");
-        check(inventory.contents().get(38) == null, "and leaves the slot empty");
+        // An item this edition has no counterpart for is drawn as a placeholder carrying its own
+        // name. It used to be left empty on the reasoning that a wrong item is worse than an empty
+        // slot, and that was right while the placeholder would have been anonymous: it is a
+        // different trade once the slot can say what it holds. An empty slot tells a player nothing
+        // and cannot be clicked; a named piece of paper is at least the truth about what is there.
+        check(inventory.set(38, bedrockItem("example:nothing_like_this", 1)).isPresent(),
+                "an item with no Java counterpart is drawn rather than dropped");
+        ItemStack drawn = inventory.contents().get(38);
+        check(drawn != null, "so the slot is not empty");
+        equal(Java776Facts.load().itemId(EndlinkJavaContent.DEFAULT_ITEM).getAsInt(), drawn.itemId(),
+                "and it holds the placeholder");
+        check(drawn.customName() != null, "named, so it is not an anonymous sheet of paper");
         check(inventory.translate(bedrockItem("minecraft:air", 1)).isEmpty(), "air is nothing");
         check(inventory.translate(null).isEmpty(), "and so is no item at all");
 
@@ -3520,23 +4193,41 @@ public final class PluginTestMain {
         Java776Facts facts = Java776Facts.load();
         BedrockInventory player = new BedrockInventory(facts);
         BedrockContainerWindow chest = BedrockContainerWindow
-                .open(3, 3, ContainerType.CONTAINER, 27, facts, player).orElseThrow();
+                .open(3, 3, ContainerType.CONTAINER, 27, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
         equal(facts.menuId("minecraft:generic_9x3").getAsInt(), chest.menuId(),
                 "a 27-slot container is three rows");
         equal(27 + 36, chest.slotCount(), "and Java draws the player's pack and hotbar under it");
 
         BedrockContainerWindow doubleChest = BedrockContainerWindow
-                .open(3, 3, ContainerType.CONTAINER, 54, facts, player).orElseThrow();
+                .open(3, 3, ContainerType.CONTAINER, 54, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
         equal(facts.menuId("minecraft:generic_9x6").getAsInt(), doubleChest.menuId(),
                 "a 54-slot container is six");
 
         BedrockContainerWindow hopper = BedrockContainerWindow
-                .open(3, 3, ContainerType.HOPPER, 5, facts, player).orElseThrow();
+                .open(3, 3, ContainerType.HOPPER, 5, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
         equal(facts.menuId("minecraft:hopper").getAsInt(), hopper.menuId(), "a hopper is a hopper");
 
-        check(BedrockContainerWindow.open(3, 3, ContainerType.FURNACE, 3, facts, player).isEmpty(),
-                "and a furnace is refused rather than drawn as a chest, because each of its slots"
-                        + " means something and a player could put fuel where an ingot goes");
+        BedrockContainerWindow furnace = BedrockContainerWindow
+                .open(3, 3, ContainerType.FURNACE, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(facts.menuId("minecraft:furnace").getAsInt(), furnace.menuId(),
+                "a furnace is a furnace rather than a three-slot chest");
+        equal(3 + 36, furnace.slotCount(), "with the player's own slots under its three");
+
+        // A window whose size is fixed is refused when the backend sends a different number, rather
+        // than drawn short: a menu with three slots in it and two items sent is a slot a Java client
+        // will let the player click and nothing on this side can name.
+        check(BedrockContainerWindow.open(3, 3, ContainerType.FURNACE, 2, BedrockContainerWindow.Chestlike.CHEST, facts, player).isEmpty(),
+                "and a furnace that did not send three slots is refused rather than drawn short");
+
+        // Every kind still without a slot mapping stays refused. Drawing one as a chest would let a
+        // player put an item into a slot that means something else.
+        for (ContainerType unmodelled : List.of(ContainerType.BREWING_STAND,
+                ContainerType.STONECUTTER, ContainerType.TRADE)) {
+            for (int size = 1; size <= 5; size++) {
+                check(BedrockContainerWindow.open(3, 3, unmodelled, size, BedrockContainerWindow.Chestlike.CHEST, facts, player).isEmpty(),
+                        unmodelled + " is refused rather than guessed at");
+            }
+        }
 
         // The window's own slots come first and the player's own follow, which is Java's layout and
         // not a choice - so the same physical slot has a different number in every window.
@@ -3546,6 +4237,222 @@ public final class PluginTestMain {
                 "and the hotbar comes after the pack");
         equal(BedrockContainerWindow.NOT_THE_PLAYERS, chest.playerSlot(26),
                 "while the chest's own last slot is the chest's");
+    }
+
+    /**
+     * Bedrock numbers a window's slots twice, and the two numberings are not the same.
+     *
+     * <p>This is the fact every kind but a chest turns on, and it is invisible from either side
+     * alone. {@code InventoryContentPacket} carries a window's contents in the container's own
+     * order, counted from zero; an {@code ItemStackRequest} names a slot by its container kind and
+     * its position in one fixed game-wide numbering. For a chest the two agree, which is why the
+     * chest path worked with only one of them modelled. For an anvil they do not: its first content
+     * is {@code ANVIL_INPUT[1]}.
+     *
+     * <p>Every address checked here was sent by a real 1.26.44 client against this backend, or - for
+     * the enchanting table's first slot, noted below - is what is left once the measured ones are
+     * removed. Nothing is counted off a screenshot and nothing is taken from the enum's declaration
+     * order.
+     */
+    private void containerSlotsAreNumberedTwice() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory player = new BedrockInventory(facts);
+
+        // A chest, where both numberings agree and always have.
+        BedrockContainerWindow chest = BedrockContainerWindow
+                .open(3, 3, ContainerType.CONTAINER, 27, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(5, chest.windowSlotOfContentIndex(5).getAsInt(),
+                "a chest's fifth content is its fifth slot");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.LEVEL_ENTITY, 5),
+                chest.slotAddress(5).orElseThrow(), "and a request names it by the same number");
+
+        // A furnace: Java's order is ingredient, fuel, result, and the backend's contents arrive in
+        // that same order - which the block itself proved by lighting when raw ore went into content
+        // index 0 and coal into content index 1.
+        BedrockContainerWindow furnace = BedrockContainerWindow
+                .open(3, 3, ContainerType.FURNACE, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.FURNACE_INGREDIENT, 0),
+                furnace.slotAddress(0).orElseThrow(),
+                "a furnace's first slot is what is being smelted");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.FURNACE_FUEL, 1),
+                furnace.slotAddress(1).orElseThrow(), "its second is the fuel");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.FURNACE_RESULT, 2),
+                furnace.slotAddress(2).orElseThrow(),
+                "and its third is a result a stack really does move out of");
+
+        // A blast furnace and a smoker differ from it in one slot type and nothing else.
+        equal(ContainerSlotType.BLAST_FURNACE_INGREDIENT,
+                BedrockContainerWindow.open(3, 3, ContainerType.BLAST_FURNACE, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player)
+                        .orElseThrow().slotAddress(0).orElseThrow().container(),
+                "a blast furnace names its ingredient slot its own way");
+        equal(ContainerSlotType.SMOKER_INGREDIENT,
+                BedrockContainerWindow.open(3, 3, ContainerType.SMOKER, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player)
+                        .orElseThrow().slotAddress(0).orElseThrow().container(),
+                "and so does a smoker");
+
+        // An anvil, where the two numberings part company: content 0 is request slot 1.
+        BedrockContainerWindow anvil = BedrockContainerWindow
+                .open(3, 3, ContainerType.ANVIL, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(0, anvil.windowSlotOfContentIndex(0).getAsInt(),
+                "an anvil's first content is its first slot");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.ANVIL_INPUT, 1),
+                anvil.slotAddress(0).orElseThrow(),
+                "and a request names that slot 1, not 0 - which is the whole reason for this test");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.ANVIL_MATERIAL, 2),
+                anvil.slotAddress(1).orElseThrow(), "with the material at 2");
+        check(anvil.slotAddress(2).isEmpty(),
+                "while its result has no address at all: Bedrock does not move a stack out of one");
+
+        // A loom, whose three inputs run 9, 10, 11 and whose fourth slot Java draws and Bedrock does
+        // not address.
+        BedrockContainerWindow loom = BedrockContainerWindow
+                .open(3, 3, ContainerType.LOOM, 4, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.LOOM_INPUT, 9),
+                loom.slotAddress(0).orElseThrow(), "a loom's banner is 9");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.LOOM_DYE, 10),
+                loom.slotAddress(1).orElseThrow(), "its dye 10");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.LOOM_MATERIAL, 11),
+                loom.slotAddress(2).orElseThrow(), "its pattern 11");
+        check(loom.slotAddress(3).isEmpty(), "and its result nothing");
+
+        BedrockContainerWindow cartography = BedrockContainerWindow
+                .open(3, 3, ContainerType.CARTOGRAPHY, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.CARTOGRAPHY_INPUT, 12),
+                cartography.slotAddress(0).orElseThrow(), "a cartography table's map is 12");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.CARTOGRAPHY_ADDITIONAL, 13),
+                cartography.slotAddress(1).orElseThrow(), "and its paper 13");
+
+        BedrockContainerWindow grindstone = BedrockContainerWindow
+                .open(3, 3, ContainerType.GRINDSTONE, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.GRINDSTONE_INPUT, 16),
+                grindstone.slotAddress(0).orElseThrow(), "a grindstone's input is 16");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.GRINDSTONE_ADDITIONAL, 17),
+                grindstone.slotAddress(1).orElseThrow(), "and its second input 17");
+
+        BedrockContainerWindow beacon = BedrockContainerWindow
+                .open(3, 3, ContainerType.BEACON, 1, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.BEACON_PAYMENT, 27),
+                beacon.slotAddress(0).orElseThrow(), "a beacon's payment slot is 27");
+
+        // The enchanting table is the one window here whose first slot was never seen on the wire.
+        // The run it sits in is what settles it: the cartography table ends at 13 and the grindstone
+        // begins at 16, which leaves exactly two numbers for a window with exactly two slots, and
+        // the second of the two is measured. So 14 is what is left rather than what looked likely.
+        BedrockContainerWindow enchanting = BedrockContainerWindow
+                .open(3, 3, ContainerType.ENCHANTMENT, 2, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.ENCHANTING_INPUT, 14),
+                enchanting.slotAddress(0).orElseThrow(), "the enchanting table's item slot is 14");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.ENCHANTING_MATERIAL, 15),
+                enchanting.slotAddress(1).orElseThrow(), "and its lapis 15");
+        equal(2, enchanting.size(), "and it has no result slot at all, on either side");
+
+        // A smithing table: four slots on Java where Bedrock sends three, and the fourth is a
+        // result with no address. Its three contents are always empty at open - the items live in
+        // the UI container - so what matters is that each Java slot names the right request address.
+        BedrockContainerWindow smithing = BedrockContainerWindow
+                .open(3, 3, ContainerType.SMITHING_TABLE, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player).orElseThrow();
+        equal(4, smithing.size(), "a smithing table draws four slots where the backend sends three");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.SMITHING_TABLE_TEMPLATE, 53),
+                smithing.slotAddress(0).orElseThrow(), "Java draws the template first, and it is 53");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.SMITHING_TABLE_INPUT, 51),
+                smithing.slotAddress(1).orElseThrow(), "the base second, which is 51");
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.SMITHING_TABLE_MATERIAL, 52),
+                smithing.slotAddress(2).orElseThrow(), "the addition third, which is 52");
+        check(smithing.slotAddress(3).isEmpty(), "and its result has no address");
+
+        // The window's own numbers, which are not its slots and are numbered differently again.
+        // Java reads a furnace's fire from property 0 over 1 and its arrow from 2 over 3; Bedrock
+        // sends tick count as 0, lit time as 1 and lit duration as 2. So none of the three that
+        // cross keep their number, which is exactly why this is a table.
+        BedrockContainerWindow.WindowData cooking = furnace.data();
+        equal(2, cooking.javaProperty(0).getAsInt(),
+                "Bedrock's tick count is Java's cooking progress");
+        equal(0, cooking.javaProperty(1).getAsInt(),
+                "its lit time is Java's fire remaining");
+        equal(1, cooking.javaProperty(2).getAsInt(),
+                "and its lit duration is Java's fire total");
+        check(cooking.javaProperty(3).isEmpty(),
+                "while the stored experience is a number Java's furnace menu has nowhere for");
+        check(cooking.javaProperty(99).isEmpty(), "and a property out of range is not drawn either");
+        equal(2, cooking.onOpen().length,
+                "one number is sent at open because Bedrock never sends it: how long a smelt takes");
+        equal(3, cooking.onOpen()[0], "which is Java's fourth furnace property");
+        equal(200, cooking.onOpen()[1], "and 200 ticks in a furnace");
+        equal(100, BedrockContainerWindow.open(3, 3, ContainerType.SMOKER, 3, BedrockContainerWindow.Chestlike.CHEST, facts, player)
+                        .orElseThrow().data().onOpen()[1],
+                "where a smoker cooks in half that");
+        equal(0, chest.data().onOpen().length, "a chest has no numbers of its own at all");
+        check(chest.data().javaProperty(0).isEmpty(), "and draws none");
+
+        // A chest, a barrel and a shulker box are one kind and one size on the wire and three
+        // different containers in a request. A real client addressed a chest as LEVEL_ENTITY, a
+        // barrel as BARREL and a shulker box as SHULKER_BOX, all with the container's own index, so
+        // drawing all three as chests named two of them to the backend as something they are not.
+        BedrockContainerWindow barrel = BedrockContainerWindow.open(3, 3, ContainerType.CONTAINER, 27,
+                BedrockContainerWindow.Chestlike.BARREL, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.BARREL, 5),
+                barrel.slotAddress(5).orElseThrow(), "a barrel's slots are the barrel's");
+        BedrockContainerWindow shulker = BedrockContainerWindow.open(3, 3, ContainerType.CONTAINER, 27,
+                BedrockContainerWindow.Chestlike.SHULKER_BOX, facts, player).orElseThrow();
+        equal(new BedrockInventory.BedrockSlot(ContainerSlotType.SHULKER_BOX, 5),
+                shulker.slotAddress(5).orElseThrow(), "and a shulker box's the shulker box's");
+        equal(facts.menuId("minecraft:generic_9x3").getAsInt(), barrel.menuId(),
+                "while all three are drawn in the same menu, because all three really are that shape");
+
+        // The backend's own word for each, which is what separates them: nothing else in the open
+        // packet does.
+        equal(BedrockContainerWindow.Chestlike.BARREL,
+                BedrockContainerWindow.Chestlike.ofBlockEntity("Barrel").orElseThrow(),
+                "the block entity the backend states is what names a barrel");
+        equal(BedrockContainerWindow.Chestlike.SHULKER_BOX,
+                BedrockContainerWindow.Chestlike.ofBlockEntity("ShulkerBox").orElseThrow(),
+                "and a shulker box");
+        equal(BedrockContainerWindow.Chestlike.CHEST,
+                BedrockContainerWindow.Chestlike.ofBlockEntity("Chest").orElseThrow(),
+                "and a chest");
+        check(BedrockContainerWindow.Chestlike.ofBlockEntity("Furnace").isEmpty(),
+                "while a block entity that is not one of the three names none of them");
+        check(BedrockContainerWindow.Chestlike.ofBlockEntity(null).isEmpty(),
+                "nor does a block entity with no id at all");
+
+        // A rename, written out rather than waited for. The backend answers an accepted anvil craft
+        // with one word and no changed slot, so the item this side draws afterwards is the only one
+        // the player sees until some later container reopens - which is what left a renamed item
+        // showing its old name in a live test.
+        ItemData plain = ItemData.builder()
+                .definition(new org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition(
+                        "minecraft:paper", 1, false))
+                .count(3)
+                .build();
+        ItemData named = BedrockItemText.renamed(plain, "Papersss");
+        equal("Papersss", named.getTag().getCompound("display").getString("Name"),
+                "a renamed item carries the typed name where the game keeps one");
+        equal(3, named.getCount(), "and is otherwise the item that went in");
+        check(plain.getTag() == null || plain.getTag().isEmpty(),
+                "while the item it was made from is left alone");
+        check(BedrockItemText.renamed(named, "").getTag().getCompound("display").isEmpty(),
+                "and an empty name takes the name off rather than writing an empty one");
+        check(BedrockItemText.renamed(null, "x") == null, "renaming nothing is nothing");
+
+        // An anvil's result is made rather than moved, which is why it has no address and why a
+        // click on it cannot be planned as a move.
+        BedrockContainerWindow.Combiner combiner = anvil.combiner();
+        check(combiner != null, "an anvil says its result is a craft");
+        equal(2, combiner.resultSlot(), "which is the slot Java draws the result in");
+        equal(2, combiner.inputSlots().length, "made out of its two inputs");
+        check(combiner.named(), "and carrying the typed name, which no other window does");
+        check(chest.combiner() == null, "while a chest makes nothing");
+        check(furnace.combiner() == null,
+                "and neither does a furnace, whose result really is a slot a stack moves out of");
+
+        // Read the other way round, which is what an accepted move's answer needs: the backend names
+        // the slot it changed the way a request does, and this side has to find the slot it drew.
+        equal(1, anvil.windowSlotOfBedrockSlot(ContainerSlotType.ANVIL_MATERIAL, 2).getAsInt(),
+                "an answer about the anvil's material lands on the slot the material is drawn in");
+        check(anvil.windowSlotOfBedrockSlot(ContainerSlotType.ANVIL_INPUT, 0).isEmpty(),
+                "and an answer naming a slot this window does not have matches nothing");
+        check(anvil.windowSlotOfBedrockSlot(ContainerSlotType.LOOM_DYE, 1).isEmpty(),
+                "nor does one naming another window's kind at an index this one uses");
     }
 
     /**
@@ -4697,9 +5604,15 @@ public final class PluginTestMain {
         equal(Java776Facts.load().itemId("minecraft:white_bed").getAsInt(),
                 inventory.translate(damaged("minecraft:bed", 1, 0)).orElseThrow().itemId(),
                 "and damage 0 is the white one - both editions number the dyes the same way");
-        check(inventory.translate(damaged("minecraft:bed", 1, 99)).isEmpty(),
-                "a damage value outside the sixteen colours is left empty and named in the log,"
-                        + " rather than drawn as whichever bed the arithmetic happened to reach");
+        ItemStack strange =
+                inventory.translateForDisplay(damaged("minecraft:bed", 1, 99)).orElseThrow();
+        check(strange.itemId() != 1128,
+                "a damage value outside the sixteen colours is not drawn as whichever bed the"
+                        + " arithmetic happened to reach");
+        equal(Java776Facts.load().itemId(EndlinkJavaContent.DEFAULT_ITEM).getAsInt(),
+                strange.itemId(),
+                "it is the placeholder instead, which says what it is rather than guessing");
+        check(strange.customName() != null, "and it is named");
         equal(1063,
                 inventory.translate(damaged("minecraft:compass", 1, 0)).orElseThrow().itemId(),
                 "and every other item is still joined by its name alone");
@@ -5934,7 +6847,13 @@ public final class PluginTestMain {
                 32,
                 12,
                 3,
-                Duration.ofSeconds(30)
+                Duration.ofSeconds(30),
+                // Nothing is served in a test: the pack server has its own, and a listener test
+                // must not open a second socket it did not ask for.
+                0,
+                "",
+                "",
+                false
         );
     }
 

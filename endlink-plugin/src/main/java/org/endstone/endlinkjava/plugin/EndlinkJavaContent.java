@@ -1,0 +1,546 @@
+/*
+ * Copyright (c) 2026 EndlinkJava contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package org.endstone.endlinkjava.plugin;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import org.endstone.endlinkjava.protocol.latest.Java776Font;
+import org.endstone.endlinkjava.protocol.latest.Java776TextRows;
+
+/**
+ * What an operator says a backend's own content should look like to a Java player.
+ *
+ * <p>Two directories under the plugin's data folder, both made on first run.
+ *
+ * <ul>
+ *   <li>{@code mappings/} holds any number of {@code .properties} files: one {@code key = value} a
+ *       line, naming one of the backend's identifiers and what a Java client should draw for it.
+ *       Every file is read and later files win, so an operator can keep one file per backend. The
+ *       identifiers are written plainly - nothing is escaped, and {@link #read} says why the
+ *       properties format could not be used to read them.</li>
+ *   <li>{@code packs/} holds {@code pack.properties}, which points a Java client at a resource pack
+ *       of the <em>operator's</em> own, on top of the one EndlinkJava ships. Java's packet takes a URL
+ *       the client fetches for itself, so that one is hosted by the operator and this only carries
+ *       the address.</li>
+ * </ul>
+ *
+ * <p>Nothing here is required. With no files at all every custom thing still draws, as the
+ * placeholder its kind defaults to; the mappings are what make it draw <em>correctly</em>.
+ *
+ * <p>The format is this project's own. A pack plus a mapping an operator writes is the right shape
+ * for the problem and that shape is not anyone's property, but no key name, no value syntax and no
+ * default is taken from another implementation.
+ */
+final class EndlinkJavaContent {
+    static final String MAPPINGS_DIRECTORY = "mappings";
+    static final String PACKS_DIRECTORY = "packs";
+    static final String PACK_FILE = "pack.properties";
+
+    /** How many mapping entries are read before the rest of a file is ignored. */
+    private static final int MAX_ENTRIES = 65_536;
+
+    /** How many mapping files are read. */
+    private static final int MAX_FILES = 64;
+
+    /** Bytes of one mapping file, over which it is refused rather than loaded. */
+    private static final long MAX_FILE_BYTES = 4L * 1024 * 1024;
+
+    /** What a Java client is told to draw where the backend has something of its own. */
+    record Appearance(String value) {
+        Appearance {
+            value = Objects.requireNonNull(value, "value").trim();
+        }
+    }
+
+    /**
+     * How an entity with no Java counterpart is stood in for.
+     *
+     * <p>{@link #TEXT} is Java's text display, which is what floating text is on Java: no body, the
+     * words themselves drawn in the world. {@link #ENTITY} is an ordinary entity with the backend's
+     * name tag over it. {@link #HIDDEN} draws nothing, which an operator may want for a marker
+     * entity that is invisible on Bedrock too and means nothing to a player.
+     */
+    enum EntityKind { TEXT, ENTITY, HIDDEN }
+
+    /** An operator's choice for one of the backend's entity kinds. */
+    record EntityAppearance(EntityKind kind, String javaEntityId) {
+    }
+
+    /** The resource pack an operator hosts, or empty when none is configured. */
+    record ResourcePack(String url, String sha1, boolean required, String prompt) {
+    }
+
+    private final Map<String, Appearance> blocks;
+    private final Map<String, Appearance> items;
+    private final Map<String, String> itemModels;
+    private final Map<String, EntityAppearance> entities;
+    private final String defaultBlock;
+    private final String defaultItem;
+    private final String defaultEntity;
+    private final ResourcePack resourcePack;
+    private final List<String> notes;
+
+    private EndlinkJavaContent(
+            Map<String, Appearance> blocks,
+            Map<String, Appearance> items,
+            Map<String, String> itemModels,
+            Map<String, EntityAppearance> entities,
+            String defaultBlock,
+            String defaultItem,
+            String defaultEntity,
+            ResourcePack resourcePack,
+            List<String> notes) {
+        this.blocks = blocks;
+        this.items = items;
+        this.itemModels = itemModels;
+        this.entities = entities;
+        this.defaultBlock = defaultBlock;
+        this.defaultItem = defaultItem;
+        this.defaultEntity = defaultEntity;
+        this.resourcePack = resourcePack;
+        this.notes = notes;
+    }
+
+    /**
+     * A full solid cube, because a custom block is usually one a player cannot walk through.
+     *
+     * <p>Being wrong about the shape costs a player a block that looks unlike itself. Drawing nothing
+     * costs them a plaza. The first is the cheaper mistake, so the default errs towards solid.
+     */
+    static final String DEFAULT_BLOCK = "minecraft:stone";
+
+    /** Something a player can hold and read a name off, which is all a placeholder item has to be. */
+    static final String DEFAULT_ITEM = "minecraft:paper";
+
+    /** Person-shaped, still, and silent: what an NPC of an unknown kind is best drawn as. */
+    static final String DEFAULT_ENTITY = "minecraft:armor_stand";
+
+    /** Nothing configured: every placeholder is the default for its kind. */
+    static EndlinkJavaContent empty() {
+        return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(),
+                DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
+    }
+
+    /**
+     * What the plugin read on enable, which every session then uses.
+     *
+     * <p>Held here rather than passed down because it is one immutable snapshot of one directory,
+     * read once for the whole plugin, and threading it through the listener, the client session and
+     * the play session would put a parameter in five constructors to say the same thing five times.
+     * The same reason {@link BedrockBlockMapping} caches statically.
+     */
+    private static volatile EndlinkJavaContent active = empty();
+
+    /** What the operator configured, or the defaults when nothing has been installed. */
+    static EndlinkJavaContent active() {
+        return active;
+    }
+
+    /** Reads the directories and makes what is in them the configuration every session sees. */
+    static EndlinkJavaContent install(Path dataFolder) {
+        EndlinkJavaContent loaded = load(Objects.requireNonNull(dataFolder, "dataFolder"));
+        active = loaded;
+        return loaded;
+    }
+
+    /** Puts the defaults back, which a plugin disable and a test both need. */
+    static void uninstall() {
+        active = empty();
+        shipped = null;
+    }
+
+    /**
+     * The pack EndlinkJava ships, and where a client is told to fetch it from.
+     *
+     * <p>Not the operator's - theirs is {@link #resourcePack()} and is pushed on top of this. This
+     * one carries the fonts that draw a second line of text, which no client can do without, so it
+     * is pushed to everyone and is required unless an operator turns the requirement off.
+     */
+    record ShippedPack(java.util.UUID id, String url, String sha1, boolean required) {
+    }
+
+    private static volatile ShippedPack shipped;
+
+    /** The shipped pack, or null when nothing is serving it and no address was configured. */
+    static ShippedPack shipped() {
+        return shipped;
+    }
+
+    /** Records where the shipped pack can be fetched, once something is actually serving it. */
+    static void publishShipped(String url, String sha1, boolean required) {
+        if (url == null || url.isBlank() || sha1 == null || sha1.isBlank()) {
+            shipped = null;
+            return;
+        }
+        // Named after the hash, so a rebuilt pack is a different pack to the client rather than the
+        // same one it thinks it already has.
+        shipped = new ShippedPack(
+                java.util.UUID.nameUUIDFromBytes(("endlinkjava:shipped:" + sha1)
+                        .getBytes(StandardCharsets.UTF_8)),
+                url,
+                sha1,
+                required);
+    }
+
+    /**
+     * Creates both directories if they are absent and reads whatever is in them.
+     *
+     * <p>A directory that cannot be made, a file that cannot be read and a line that means nothing
+     * are each noted and stepped over. This is presentation: none of it may be able to stop a player
+     * joining.
+     */
+    static EndlinkJavaContent load(Path dataFolder) {
+        List<String> notes = new ArrayList<>();
+        Path mappings = dataFolder.resolve(MAPPINGS_DIRECTORY);
+        Path packs = dataFolder.resolve(PACKS_DIRECTORY);
+        materialize(mappings, "mappings-README.txt", notes);
+        materialize(packs, "packs-README.txt", notes);
+
+        Map<String, Appearance> blocks = new HashMap<>();
+        Map<String, Appearance> items = new HashMap<>();
+        Map<String, String> itemModels = new HashMap<>();
+        Map<String, EntityAppearance> entities = new HashMap<>();
+        String defaultBlock = DEFAULT_BLOCK;
+        String defaultItem = DEFAULT_ITEM;
+        String defaultEntity = DEFAULT_ENTITY;
+
+        for (Path file : mappingFiles(mappings, notes)) {
+            Map<String, String> values = read(file, notes);
+            if (values == null) {
+                continue;
+            }
+            for (Map.Entry<String, String> entry : values.entrySet()) {
+                String value = entry.getValue();
+                if (value.isEmpty()) {
+                    continue;
+                }
+                String name = entry.getKey();
+                if (name.startsWith("block.")) {
+                    blocks.put(name.substring("block.".length()), new Appearance(value));
+                } else if (name.startsWith("item-model.")) {
+                    itemModels.put(name.substring("item-model.".length()), value);
+                } else if (name.startsWith("item.")) {
+                    items.put(name.substring("item.".length()), new Appearance(value));
+                } else if (name.startsWith("entity.")) {
+                    EntityAppearance appearance = entityAppearance(value);
+                    if (appearance == null) {
+                        note(notes, file.getFileName() + " gives " + name + " the unreadable value "
+                                + value);
+                    } else {
+                        entities.put(name.substring("entity.".length()), appearance);
+                    }
+                } else if (name.equals("default.block")) {
+                    defaultBlock = value;
+                } else if (name.equals("default.item")) {
+                    defaultItem = value;
+                } else if (name.equals("default.entity")) {
+                    defaultEntity = value;
+                } else {
+                    note(notes, file.getFileName() + " has the unknown key " + name);
+                }
+            }
+        }
+        return new EndlinkJavaContent(
+                Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
+                defaultBlock, defaultItem, defaultEntity,
+                readResourcePack(packs.resolve(PACK_FILE), notes),
+                List.copyOf(notes));
+    }
+
+    private static EntityAppearance entityAppearance(String value) {
+        String lowered = value.toLowerCase(Locale.ROOT);
+        if (lowered.equals("text")) {
+            return new EntityAppearance(EntityKind.TEXT, null);
+        }
+        if (lowered.equals("hidden") || lowered.equals("none")) {
+            return new EntityAppearance(EntityKind.HIDDEN, null);
+        }
+        return value.indexOf(':') > 0 ? new EntityAppearance(EntityKind.ENTITY, value) : null;
+    }
+
+    private static ResourcePack readResourcePack(Path file, List<String> notes) {
+        Map<String, String> values = Files.isRegularFile(file) ? read(file, notes) : null;
+        if (values == null) {
+            return null;
+        }
+        String url = values.getOrDefault("url", "");
+        if (url.isEmpty()) {
+            return null;
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            note(notes, "the resource pack URL is not http or https and was ignored");
+            return null;
+        }
+        String sha1 = values.getOrDefault("sha1", "").toLowerCase(Locale.ROOT);
+        if (!sha1.isEmpty() && !sha1.matches("[0-9a-f]{40}")) {
+            note(notes, "the resource pack SHA-1 is not forty hex characters and was ignored");
+            sha1 = "";
+        }
+        String prompt = values.getOrDefault("prompt", "");
+        return new ResourcePack(
+                url,
+                sha1,
+                Boolean.parseBoolean(values.getOrDefault("required", "false")),
+                prompt.isEmpty() ? null : prompt);
+    }
+
+    private static List<Path> mappingFiles(Path directory, List<String> notes) {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".properties"))
+                    .sorted()
+                    .limit(MAX_FILES)
+                    .toList();
+        } catch (IOException exception) {
+            note(notes, "could not list " + directory.getFileName() + ": " + exception);
+            return List.of();
+        }
+    }
+
+    /**
+     * Reads one configuration file: {@code key = value} a line at a time, comments and blanks
+     * skipped.
+     *
+     * <p><b>Written here rather than handed to {@link java.util.Properties}, which cannot read this
+     * format.</b> Every key in a mapping file contains a colon, because every key names a Bedrock
+     * identifier, and a properties file treats a colon as the separator - so
+     * {@code block.decor:beam = minecraft:oak_fence} parses as the key {@code block.decor} and
+     * everything after it as one value. A block state makes it worse: it contains an equals sign
+     * too. The properties format wants both escaped with backslashes, which would mean an operator
+     * writing {@code block.decor\:beam[decor\:facing\=1]} to name something they think of as
+     * {@code decor:beam[decor:facing=1]}, and getting silence rather than an error when they do not.
+     *
+     * <p>So the separator here is the first equals sign <em>outside</em> a bracket, and there are no
+     * escapes at all. What an operator writes is what the file means.
+     */
+    private static Map<String, String> read(Path file, List<String> notes) {
+        try {
+            if (Files.size(file) > MAX_FILE_BYTES) {
+                note(notes, file.getFileName() + " is larger than " + MAX_FILE_BYTES + " bytes");
+                return null;
+            }
+            Map<String, String> values = new LinkedHashMap<>();
+            int lineNumber = 0;
+            for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                lineNumber++;
+                String line = raw.trim();
+                if (line.isEmpty() || line.charAt(0) == '#' || line.charAt(0) == '!') {
+                    continue;
+                }
+                if (values.size() >= MAX_ENTRIES) {
+                    note(notes, file.getFileName() + " holds more than " + MAX_ENTRIES + " entries");
+                    break;
+                }
+                int separator = separatorIn(line);
+                if (separator < 0) {
+                    note(notes, file.getFileName() + " line " + lineNumber + " has no value");
+                    continue;
+                }
+                values.put(
+                        line.substring(0, separator).trim(),
+                        line.substring(separator + 1).trim());
+            }
+            return values;
+        } catch (IOException | RuntimeException exception) {
+            note(notes, "could not read " + file.getFileName() + ": " + exception);
+            return null;
+        }
+    }
+
+    /** The first equals sign that is not inside a block state's brackets, or -1 for none. */
+    private static int separatorIn(String line) {
+        int depth = 0;
+        for (int index = 0; index < line.length(); index++) {
+            char character = line.charAt(index);
+            if (character == '[') {
+                depth++;
+            } else if (character == ']') {
+                depth = Math.max(0, depth - 1);
+            } else if (character == '=' && depth == 0) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    /** Creates a directory and drops the note in it that says what it is for. */
+    private static void materialize(Path directory, String readme, List<String> notes) {
+        try {
+            Files.createDirectories(directory);
+            Path help = directory.resolve("README.txt");
+            if (Files.notExists(help)) {
+                try (InputStream template =
+                             EndlinkJavaContent.class.getResourceAsStream("/" + readme)) {
+                    if (template != null) {
+                        Files.copy(template, help);
+                    }
+                }
+            }
+        } catch (IOException exception) {
+            note(notes, "could not prepare " + directory.getFileName() + ": " + exception);
+        }
+    }
+
+    private static void note(List<String> notes, String detail) {
+        if (notes.size() < 32) {
+            notes.add(detail);
+        }
+    }
+
+    /**
+     * What to draw for one of the backend's blocks.
+     *
+     * <p>A state of its own beats the block as a whole, so an operator can give one facing of a beam
+     * its own answer without writing out the other fifteen.
+     */
+    Appearance block(String identifier, String stateDescription) {
+        Appearance exact = stateDescription == null ? null : blocks.get(stateDescription);
+        if (exact != null) {
+            return exact;
+        }
+        Appearance named = blocks.get(identifier);
+        return named != null ? named : new Appearance(defaultBlock);
+    }
+
+    /** What to draw for one of the backend's items. */
+    Appearance item(String identifier) {
+        Appearance named = items.get(identifier);
+        return named != null ? named : new Appearance(defaultItem);
+    }
+
+    /** The item model a pack supplies for one of the backend's items, or null for none. */
+    String itemModel(String identifier) {
+        return itemModels.get(identifier);
+    }
+
+    /** What to stand in for one of the backend's entities, or null when the operator said nothing. */
+    EntityAppearance entity(String identifier) {
+        return entities.get(identifier);
+    }
+
+    /** The block every unconfigured custom block is drawn as. */
+    String defaultBlock() {
+        return defaultBlock;
+    }
+
+    /** The item every unconfigured custom item is drawn as. */
+    String defaultItem() {
+        return defaultItem;
+    }
+
+    /** The entity every unconfigured stand-in is drawn as. */
+    String defaultEntity() {
+        return defaultEntity;
+    }
+
+    /** The pack an operator hosts, or null when none is configured. */
+    Optional<ResourcePack> resourcePack() {
+        return Optional.ofNullable(resourcePack);
+    }
+
+    /** Whether an operator has configured anything at all. */
+    boolean isEmpty() {
+        return blocks.isEmpty() && items.isEmpty() && itemModels.isEmpty() && entities.isEmpty()
+                && resourcePack == null;
+    }
+
+    /** How many identifiers are named, for the line the plugin logs on enable. */
+    String summary() {
+        return blocks.size() + " blocks, " + items.size() + " items, " + entities.size()
+                + " entities"
+                + (resourcePack == null ? ", no resource pack" : ", a resource pack");
+    }
+
+    /** What could not be read, bounded, for the log. */
+    List<String> notes() {
+        return notes;
+    }
+
+    /** What the generated pack is called on disk, and in the log line that names its hash. */
+    static final String SHIPPED_PACK_FILE = "endlinkjava.zip";
+
+    /**
+     * Writes the pack that lets a Java client draw more than one line where it draws one.
+     *
+     * <p>Generated rather than shipped, from the same font facts the measuring uses, so the two
+     * cannot drift apart: a pack whose glyph cells disagreed with the widths this side measures
+     * would put every row a few pixels off centre and nothing would say why.
+     *
+     * <p>Written into {@code packs/} and left there. <b>Nothing serves it</b> - Java fetches a pack
+     * from a URL itself and this side opens no socket - so an operator puts it somewhere their
+     * players can reach and names it in {@code pack.properties}. The SHA-1 is logged beside it
+     * because that file wants one and working it out by hand is a step nobody should have to take.
+     *
+     * @return the pack and its hash, or null when it could not be built
+     */
+    static BuiltPack writePack(Path dataFolder, Java776Font font, List<String> notes) {
+        Path file = dataFolder.resolve(PACKS_DIRECTORY).resolve(SHIPPED_PACK_FILE);
+        try {
+            Map<String, byte[]> files = Java776TextRows.packFiles(font);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
+                for (Map.Entry<String, byte[]> entry : files.entrySet()) {
+                    ZipEntry zipped = new ZipEntry(entry.getKey());
+                    // A fixed time, so the same font facts always produce the same bytes and the
+                    // same SHA-1 - which is the whole point of putting one in pack.properties.
+                    zipped.setTime(0L);
+                    zip.putNextEntry(zipped);
+                    zip.write(entry.getValue());
+                    zip.closeEntry();
+                }
+            }
+            byte[] pack = bytes.toByteArray();
+            String sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(pack));
+            if (!Files.exists(file) || !Arrays.equals(Files.readAllBytes(file), pack)) {
+                Files.write(file, pack);
+            }
+            return new BuiltPack(pack, sha1);
+        } catch (IOException | RuntimeException | NoSuchAlgorithmException exception) {
+            note(notes, "could not write " + SHIPPED_PACK_FILE + ": " + exception);
+            return null;
+        }
+    }
+
+    /** The pack as it will be served, and the hash that names both its address and its version. */
+    record BuiltPack(byte[] bytes, String sha1) {
+    }
+
+    /** The text written into {@code mappings/README.txt} when it is created, for the test to check. */
+    static String mappingsReadme() throws IOException {
+        return resource("/mappings-README.txt");
+    }
+
+    private static String resource(String name) throws IOException {
+        try (InputStream stream = EndlinkJavaContent.class.getResourceAsStream(name)) {
+            if (stream == null) {
+                throw new IOException("missing resource " + name);
+            }
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+}

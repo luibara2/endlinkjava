@@ -17,23 +17,41 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
- * A chest, a barrel or anything else the backend opens in front of the player.
+ * A chest, a furnace, an anvil or anything else the backend opens in front of the player.
  *
  * <p>Java draws such a window as the container's own slots followed by the player's pack and hotbar,
- * numbered from zero straight through - so slot {@code size} is the first slot of the player's pack
- * whatever {@code size} happens to be, and the same physical slot has a different number in every
- * window the player opens. Bedrock does the opposite: it keeps every container separate, never
- * renumbers anything, and names a slot in a request by the <em>kind</em> of container it is in. So
- * this class is the join, and its lower half is the same {@link BedrockInventory} the player window
- * draws, seen through different numbers.
+ * numbered from zero straight through - so slot {@code menuSlots} is the first slot of the player's
+ * pack whatever {@code menuSlots} happens to be, and the same physical slot has a different number
+ * in every window the player opens. Bedrock does the opposite: it keeps every container separate,
+ * never renumbers anything, and names a slot in a request by the <em>kind</em> of container it is
+ * in. So this class is the join, and its lower half is the same {@link BedrockInventory} the player
+ * window draws, seen through different numbers.
  *
- * <p>The armour and the off hand are deliberately absent: Java's chest menu has no slots for them,
- * so nothing can be clicked there and nothing is sent.
+ * <p>The armour and the off hand are deliberately absent: no window here has slots for them, so
+ * nothing can be clicked there and nothing is sent.
+ *
+ * <p><b>Bedrock numbers a window's slots twice, and the two numberings are different.</b> That is
+ * the whole reason {@link Address} exists, and it is the fact that made every window but a chest
+ * hard:
+ *
+ * <ul>
+ *   <li>{@code InventoryContentPacket} carries the window's contents as a plain list, indexed from
+ *       zero within that container - a furnace sends three, an anvil three, a beacon one.</li>
+ *   <li>An {@code ItemStackRequest} names a slot by a {@link ContainerSlotType} <em>and an index
+ *       that is not that one</em>: it is a position in one fixed, game-wide numbering shared by
+ *       every window. A real 1.26.44 client on this wire sends {@code ANVIL_INPUT[1]}, not
+ *       {@code ANVIL_INPUT[0]}, and {@code LOOM_MATERIAL[11]} for the loom's third slot.</li>
+ * </ul>
+ *
+ * <p>For a chest the two coincide, which is why the chest path worked without anyone noticing there
+ * were two numbers. For everything else they do not, and an address carries both.
  *
  * <p><b>How big the window is comes from the backend, not from the kind of block.</b> Bedrock's
  * {@code ContainerOpenPacket} says what sort of container it is and never how many slots it has -
  * a chest and a double chest are both {@code CONTAINER} - so the size is taken from the contents
- * that follow it, which is the one statement of it on the wire.
+ * that follow it, which is the one statement of it on the wire. For the kinds whose size is fixed
+ * the count that arrived is checked against the count that kind must have, and a window that does
+ * not match is refused rather than drawn short.
  */
 final class BedrockContainerWindow implements JavaWindow {
     /** The three rows of the player's pack, which every container window carries under its own slots. */
@@ -46,7 +64,7 @@ final class BedrockContainerWindow implements JavaWindow {
     static final int MAX_CONTAINER_SLOTS = 54;
 
     /**
-     * Where a crafting table's 3x3 grid lives inside Bedrock's UI container.
+     * Where a crafting table's 3x3 grid lives inside Bedrock's UI numbering.
      *
      * <p>Read off a real client at a crafting table on this wire, four recipes over, rather than
      * inferred from where the player's own 2x2 is. A wooden pickaxe consumed {@code CRAFTING_INPUT}
@@ -64,12 +82,161 @@ final class BedrockContainerWindow implements JavaWindow {
     static final JavaWindow.CraftingGrid WORKBENCH_GRID =
             new JavaWindow.CraftingGrid(3, 3, BEDROCK_WORKBENCH_START);
 
+    /**
+     * One slot of a window as both editions name it.
+     *
+     * <p>Every field is measured or derived, never chosen. See {@link #kindOf} for where each of
+     * them came from.
+     *
+     * @param requestType  how an {@code ItemStackRequest} names this slot's container, or null for a
+     *                     slot Bedrock will not accept a move out of or into - which is a result
+     *                     slot, since Bedrock does not move a stack out of one at all
+     * @param requestIndex this slot's position in Bedrock's fixed game-wide slot numbering, which is
+     *                     what a request carries beside the type
+     * @param contentIndex this slot's position in the container's own contents, which is what
+     *                     {@code InventoryContentPacket} and {@code InventorySlotPacket} carry, or
+     *                     {@link #NOT_SENT} for a slot the backend never states
+     */
+    record Address(ContainerSlotType requestType, int requestIndex, int contentIndex) {
+        /** A slot the backend sends no contents for: a crafting grid, and every computed result. */
+        static final int NOT_SENT = -1;
+
+        /** A slot with no request address, which no click may move a stack out of or into. */
+        static Address drawnOnly(int contentIndex) {
+            return new Address(null, -1, contentIndex);
+        }
+
+        /** A slot Bedrock addresses but never states the contents of. */
+        static Address requestedOnly(ContainerSlotType type, int requestIndex) {
+            return new Address(type, requestIndex, NOT_SENT);
+        }
+
+        boolean addressable() {
+            return requestType != null;
+        }
+
+        boolean sent() {
+            return contentIndex != NOT_SENT;
+        }
+    }
+
+    /**
+     * What one Bedrock container kind is on the other side: the Java menu that draws it, where each
+     * of its slots is on both sides, and what the window is called.
+     *
+     * <p>The menu decides how many slots a Java client draws and must therefore match the layout's
+     * length; the title is a translation key so the client writes it in its own language, which is
+     * also the only way to name a window whose real name this side never learns - Bedrock keeps a
+     * container's custom name in the block entity and says nothing about it when the container is
+     * opened.
+     *
+     * @param slots        one entry per slot the Java menu draws, in Java's own order
+     * @param contentSlots how many entries the backend's {@code InventoryContentPacket} must carry
+     */
+    record Kind(String menu, String titleKey, Address[] slots, int contentSlots, WindowData data,
+            Combiner combiner) {
+        Kind(String menu, String titleKey, Address[] slots, int contentSlots) {
+            this(menu, titleKey, slots, contentSlots, WindowData.NONE, null);
+        }
+
+        Kind(String menu, String titleKey, Address[] slots, int contentSlots, WindowData data) {
+            this(menu, titleKey, slots, contentSlots, data, null);
+        }
+
+        int menuSlots() {
+            return slots.length;
+        }
+    }
+
+    /**
+     * A window whose result slot is made rather than moved.
+     *
+     * <p>Bedrock does not carry a stack out of an anvil, a grindstone or a loom: the result is a
+     * <em>craft</em>, and the item arrives from {@code CREATED_OUTPUT[50]} under the request's own
+     * id, exactly as a crafting table's does. So a click on one of these slots cannot be planned as
+     * a move and has to be recognised before the comparison that would refuse it.
+     *
+     * <p>Read off a real 1.26.44 client renaming an item on this wire. An anvil's whole request is
+     * {@code CRAFT_RECIPE_OPTIONAL}, one {@code CONSUME} per occupied input, and the take - with no
+     * {@code CRAFT_RESULTS_DEPRECATED} echo, which every other craft carries and this one does not.
+     *
+     * @param resultSlot the Java slot the result is drawn in
+     * @param inputSlots the Java slots a craft spends, in the order the client's own request lists
+     * @param named      whether the request carries the typed name beside it, which an anvil does
+     */
+    record Combiner(int resultSlot, int[] inputSlots, boolean named) {
+    }
+
+    /**
+     * The half of a window that is not slots: a furnace's fire and arrow, an anvil's cost in levels,
+     * a beacon's level, a brewing stand's bubbles.
+     *
+     * <p>Both editions carry these as a little array of numbers belonging to the window, and
+     * <b>both number them their own way</b> - which is the same shape of problem as the slots and
+     * needs the same kind of table. A Java client draws nothing at all where it has not been told,
+     * so a furnace that really was smelting drew a cold fire and a motionless arrow until this
+     * existed.
+     *
+     * @param javaOfBedrock   the Java property each Bedrock property is, indexed by the Bedrock one,
+     *                        with {@link #NOT_DRAWN} for a Bedrock property Java has nowhere to put
+     * @param onOpen          properties Java needs that Bedrock never sends, as id/value pairs
+     */
+    record WindowData(int[] javaOfBedrock, int[] onOpen) {
+        /** A window with no numbers of its own, which is a chest and most others. */
+        static final WindowData NONE = new WindowData(new int[0], new int[0]);
+
+        /** A Bedrock property with no Java counterpart, which is left undrawn rather than guessed. */
+        static final int NOT_DRAWN = -1;
+
+        /** Which Java property one of Bedrock's is, or empty for one this window does not draw. */
+        OptionalInt javaProperty(int bedrockProperty) {
+            if (bedrockProperty < 0 || bedrockProperty >= javaOfBedrock.length) {
+                return OptionalInt.empty();
+            }
+            int java = javaOfBedrock[bedrockProperty];
+            return java == NOT_DRAWN ? OptionalInt.empty() : OptionalInt.of(java);
+        }
+    }
+
+    /**
+     * The three that cook, whose four Java numbers are three of Bedrock's and one constant.
+     *
+     * <p>Java's order is its own and was read out of the pinned client rather than counted:
+     * {@code AbstractFurnaceMenu.isLit} reads property 0, {@code getLitProgress} divides 0 by 1, and
+     * {@code getBurnProgress} divides 2 by 3. So 0 is how much fire is left, 1 is how much there was,
+     * 2 is how far the smelt has got and 3 is how far it has to go.
+     *
+     * <p>Bedrock's are the vendored protocol's own constants: {@code FURNACE_TICK_COUNT} 0,
+     * {@code FURNACE_LIT_TIME} 1, {@code FURNACE_LIT_DURATION} 2.
+     *
+     * <p><b>The fourth is not on the wire at all.</b> Bedrock never states how long a smelt takes,
+     * because its own client knows; Java's divides by it and draws no arrow at all when it is zero.
+     * The value sent is the vanilla cooking time of that block - 200 ticks in a furnace and 100 in
+     * the two fast ones - which is the same number on both editions and is what makes the arrow move
+     * at the speed the smelt really is going. A backend whose recipes cook for some other time draws
+     * an arrow at the wrong speed and smelts correctly, which is the right way round for a guess
+     * that cannot be avoided.
+     */
+    private static WindowData cookingData(int ticksToCook) {
+        return new WindowData(
+                new int[] {2, 0, 1},
+                new int[] {JAVA_FURNACE_COOK_TOTAL, ticksToCook});
+    }
+
+    /** Java's furnace property for how long a smelt takes, which Bedrock never sends. */
+    private static final int JAVA_FURNACE_COOK_TOTAL = 3;
+
+    /** How long a smelt takes in each of the three, in ticks; the same number on both editions. */
+    private static final int FURNACE_COOK_TICKS = 200;
+    private static final int FAST_COOK_TICKS = 100;
+
     private final int bedrockContainerId;
     private final ContainerType type;
     private final int javaWindowId;
-    private final int size;
-    private final ContainerSlotType slotType;
+    private final Address[] layout;
     private final int menuId;
+    private final WindowData data;
+    private final Combiner combiner;
     private final Java776Text title;
     private final BedrockInventory player;
     private final JavaWindow.CraftingGrid grid;
@@ -80,9 +247,10 @@ final class BedrockContainerWindow implements JavaWindow {
             int bedrockContainerId,
             ContainerType type,
             int javaWindowId,
-            int size,
-            ContainerSlotType slotType,
+            Address[] layout,
             int menuId,
+            WindowData data,
+            Combiner combiner,
             Java776Text title,
             BedrockInventory player,
             JavaWindow.CraftingGrid grid
@@ -90,68 +258,230 @@ final class BedrockContainerWindow implements JavaWindow {
         this.bedrockContainerId = bedrockContainerId;
         this.type = type;
         this.javaWindowId = javaWindowId;
-        this.size = size;
-        this.slotType = slotType;
+        this.layout = layout;
         this.menuId = menuId;
+        this.data = data;
+        this.combiner = combiner;
         this.title = title;
         this.player = player;
         this.grid = grid;
-        this.raw = new ItemData[size];
-        this.slots = new ItemStack[size];
-    }
-
-    /**
-     * What one Bedrock container kind is on the other side: the Java menu that draws it, the kind of
-     * slot a request names its slots by, and what the window is called.
-     *
-     * <p>Every field here is decided by the pair of editions rather than chosen. The menu decides how
-     * many slots a Java client draws and must therefore match the size the backend sent; the slot
-     * type is what the backend validates a click against; the title is a translation key so the
-     * client writes it in its own language, which is also the only way to name a window whose real
-     * name this side never learns - Bedrock keeps a container's custom name in the block entity and
-     * says nothing about it when the container is opened.
-     */
-    record Kind(int menuSlots, String menu, ContainerSlotType slotType, String titleKey) {
+        this.raw = new ItemData[layout.length];
+        this.slots = new ItemStack[layout.length];
     }
 
     /**
      * The Java menu that draws a Bedrock container of this kind and size, or empty for a container
      * this does not model.
      *
-     * <p>The ones left out are the windows whose slots mean something - a furnace's fuel, an anvil's
-     * two inputs and its result, a merchant's trade - each of which Bedrock addresses with a slot
-     * kind of its own and Java lays out its own way. Refusing to draw one is better than drawing a
-     * chest with its contents in it: the player would be able to move an item into a slot that means
-     * something else entirely.
+     * <h2>Where every number below came from</h2>
      *
-     * <p>A shulker box is the one knowingly wrong case. Bedrock opens it as an ordinary
-     * {@code CONTAINER} of 27 slots, exactly as it opens a chest, and nothing in the packet
+     * <p><b>The Java order</b> is the game's own, read out of the pinned 26.2 client jar: each menu
+     * class declares its slots as named constants - {@code AbstractFurnaceMenu.INGREDIENT_SLOT} is
+     * 0, {@code FUEL_SLOT} 1, {@code RESULT_SLOT} 2; {@code AnvilMenu} 0/1/2 input, additional,
+     * result; {@code CartographyTableMenu} 0/1/2 map, additional, result; {@code GrindstoneMenu}
+     * 0/1/2; {@code BeaconMenu.PAYMENT_SLOT} 0; and {@code LoomMenu} adds banner, dye, pattern and
+     * result in that order, which its own slot classes name by what they accept. Nothing here is
+     * counted from a screenshot.
+     *
+     * <p><b>The Bedrock request indices</b> are measured. A real 1.26.44 client, on this wire,
+     * against this backend, sent exactly these while using each block:
+     * {@code FURNACE_INGREDIENT[0]}, {@code FURNACE_FUEL[1]}, {@code BLAST_FURNACE_INGREDIENT[0]},
+     * {@code SMOKER_INGREDIENT[0]}, {@code ANVIL_INPUT[1]}, {@code ANVIL_MATERIAL[2]},
+     * {@code LOOM_INPUT[9]}, {@code LOOM_DYE[10]}, {@code LOOM_MATERIAL[11]},
+     * {@code CARTOGRAPHY_INPUT[12]}, {@code CARTOGRAPHY_ADDITIONAL[13]},
+     * {@code ENCHANTING_MATERIAL[15]}, {@code GRINDSTONE_INPUT[16]},
+     * {@code GRINDSTONE_ADDITIONAL[17]} and {@code BEACON_PAYMENT[27]}.
+     *
+     * <p>Two of the indices used here were not sent by that client and are settled by elimination
+     * rather than left to a guess. {@code FURNACE_RESULT} is 2 because a furnace has three slots and
+     * two of the three are measured. {@code ENCHANTING_INPUT} is 14 because every window whose
+     * indices were measured occupies a contiguous run - the loom 9 to 11, the cartography table 12
+     * and 13, the grindstone 16 and 17 - which leaves exactly 14 and 15 for the enchanting table's
+     * exactly two slots, and 15 is measured.
+     *
+     * <p><b>The content order</b> - which entry of {@code InventoryContentPacket} is which slot - is
+     * the window's own order, which the furnace proved: {@code raw_iron} written into content index
+     * 0 and {@code coal} into content index 1 made the furnace light, so 0 is the thing being
+     * smelted and 1 the fuel, exactly as Java orders them. The sizes are measured too, one open per
+     * kind: furnace, blast furnace, smoker, anvil, grindstone and cartography table send three, the
+     * loom four, the enchanting table two, the beacon one, a brewing stand five and a smithing table
+     * three.
+     *
+     * <p><b>A result slot is not a slot a stack moves out of.</b> The same client never named one:
+     * taking what an anvil, a grindstone, a loom or a cartography table offers is a craft, and the
+     * item comes out of {@code CREATED_OUTPUT[50]}. So those results are drawn if the backend states
+     * them and carry no request address, which makes a click on one a click this side refuses and
+     * answers by sending the window back - not a move into a slot that means something else.
+     *
+     * <h2>What is deliberately still refused</h2>
+     *
+     * <p>A brewing stand, a smithing table, a stonecutter and a merchant. Each is refused for a
+     * reason of its own and none of them is one line away:
+     *
+     * <ul>
+     *   <li>A <b>brewing stand</b> has five slots and none of its five request indices has been
+     *       seen. Elimination puts the run at 4 to 8 - the gap between the anvil's result and the
+     *       loom - but which of those five is the ingredient, which the three bottles and which the
+     *       fuel is not decided by that, and Java's own order (three bottles, then ingredient, then
+     *       fuel) is not Bedrock's.</li>
+     *   <li>A <b>smithing table</b> sends three contents where Java draws four slots, and although
+     *       all three request indices are measured ({@code SMITHING_TABLE_INPUT[51]},
+     *       {@code SMITHING_TABLE_MATERIAL[52]}, {@code SMITHING_TABLE_TEMPLATE[53]}), which of the
+     *       three contents is the template is not.</li>
+     *   <li>A <b>stonecutter</b> was never opened: on Bedrock the working block is
+     *       {@code stonecutter_block} and {@code stonecutter} is the inert legacy one, so the probe
+     *       that measured every other kind placed the wrong block.</li>
+     *   <li>A <b>merchant</b> needs its trades carried as well as its slots, and no villager has
+     *       been in front of this.</li>
+     * </ul>
+     *
+     * <p>A shulker box is the one knowingly wrong case that is still drawn. Bedrock opens it as an
+     * ordinary {@code CONTAINER} of 27 slots, exactly as it opens a chest, and nothing in the packet
      * distinguishes them - so it is drawn as a chest, which is the right shape and the wrong name.
      */
-    static Optional<Kind> kindOf(ContainerType type, int size) {
+    static Optional<Kind> kindOf(ContainerType type, int size, Chestlike block) {
         if (type == null || size <= 0 || size > MAX_CONTAINER_SLOTS) {
             return Optional.empty();
         }
         return switch (type) {
-            case CONTAINER, MINECART_CHEST, CHEST_BOAT -> Optional.of(chestOf(size, type));
-            case HOPPER, MINECART_HOPPER -> size == 5
-                    ? Optional.of(new Kind(5, "minecraft:hopper",
-                            ContainerSlotType.LEVEL_ENTITY, "container.hopper"))
-                    : Optional.empty();
-            case DISPENSER -> size == 9
-                    ? Optional.of(new Kind(9, "minecraft:generic_3x3",
-                            ContainerSlotType.LEVEL_ENTITY, "container.dispenser"))
-                    : Optional.empty();
-            case DROPPER -> size == 9
-                    ? Optional.of(new Kind(9, "minecraft:generic_3x3",
-                            ContainerSlotType.LEVEL_ENTITY, "container.dropper"))
-                    : Optional.empty();
-            case CRAFTER -> size == 9
-                    ? Optional.of(new Kind(9, "minecraft:crafter_3x3",
-                            ContainerSlotType.CRAFTER_BLOCK_CONTAINER, "container.crafter"))
-                    : Optional.empty();
+            case CONTAINER, MINECART_CHEST, CHEST_BOAT ->
+                    Optional.of(chestOf(size, type, block == null ? Chestlike.CHEST : block));
+            case HOPPER, MINECART_HOPPER -> fixed(size, 5, () -> boxOf(
+                    5, "minecraft:hopper", "container.hopper", ContainerSlotType.LEVEL_ENTITY));
+            case DISPENSER -> fixed(size, 9, () -> boxOf(
+                    9, "minecraft:generic_3x3", "container.dispenser", ContainerSlotType.LEVEL_ENTITY));
+            case DROPPER -> fixed(size, 9, () -> boxOf(
+                    9, "minecraft:generic_3x3", "container.dropper", ContainerSlotType.LEVEL_ENTITY));
+            case CRAFTER -> fixed(size, 9, () -> boxOf(
+                    9, "minecraft:crafter_3x3", "container.crafter",
+                    ContainerSlotType.CRAFTER_BLOCK_CONTAINER));
+            // The three that cook. Their three slots are the same three on both sides and in the
+            // same order, and the result is a real slot the backend states and a stack really moves
+            // out of - which makes these the only kinds here that work end to end.
+            case FURNACE -> fixed(size, 3, () -> furnaceOf(
+                    ContainerSlotType.FURNACE_INGREDIENT, "minecraft:furnace", "container.furnace",
+                    FURNACE_COOK_TICKS));
+            case BLAST_FURNACE -> fixed(size, 3, () -> furnaceOf(
+                    ContainerSlotType.BLAST_FURNACE_INGREDIENT, "minecraft:blast_furnace",
+                    "container.blast_furnace", FAST_COOK_TICKS));
+            case SMOKER -> fixed(size, 3, () -> furnaceOf(
+                    ContainerSlotType.SMOKER_INGREDIENT, "minecraft:smoker", "container.smoker",
+                    FAST_COOK_TICKS));
+            // Two inputs and a result that is a craft rather than a slot.
+            case ANVIL -> fixed(size, 3, () -> new Kind(
+                    "minecraft:anvil", "container.repair",
+                    new Address[] {
+                            new Address(ContainerSlotType.ANVIL_INPUT, 1, 0),
+                            new Address(ContainerSlotType.ANVIL_MATERIAL, 2, 1),
+                            Address.drawnOnly(2),
+                    },
+                    3,
+                    WindowData.NONE,
+                    // Its result is a craft, and it is the one that carries a typed name.
+                    new Combiner(2, new int[] {0, 1}, true)));
+            case GRINDSTONE -> fixed(size, 3, () -> new Kind(
+                    // Not container.grindstone. Every other window here is container.<name> and
+                    // this one is the exception in the game's own language file, which is why a
+                    // live test drew the literal text "container.grindstone" as the window title:
+                    // a Java client renders a key it has no translation for as the key.
+                    "minecraft:grindstone", "container.grindstone_title",
+                    new Address[] {
+                            new Address(ContainerSlotType.GRINDSTONE_INPUT, 16, 0),
+                            new Address(ContainerSlotType.GRINDSTONE_ADDITIONAL, 17, 1),
+                            Address.drawnOnly(2),
+                    },
+                    3));
+            case CARTOGRAPHY -> fixed(size, 3, () -> new Kind(
+                    "minecraft:cartography_table", "container.cartography_table",
+                    new Address[] {
+                            new Address(ContainerSlotType.CARTOGRAPHY_INPUT, 12, 0),
+                            new Address(ContainerSlotType.CARTOGRAPHY_ADDITIONAL, 13, 1),
+                            Address.drawnOnly(2),
+                    },
+                    3));
+            case LOOM -> fixed(size, 4, () -> new Kind(
+                    "minecraft:loom", "container.loom",
+                    new Address[] {
+                            new Address(ContainerSlotType.LOOM_INPUT, 9, 0),
+                            new Address(ContainerSlotType.LOOM_DYE, 10, 1),
+                            new Address(ContainerSlotType.LOOM_MATERIAL, 11, 2),
+                            Address.drawnOnly(3),
+                    },
+                    4));
+            // Two slots and no result slot at all: on Java an enchantment is chosen with a button
+            // rather than taken out of a slot. Nothing carries the offers yet, so the table draws,
+            // holds an item and its lapis, and offers nothing.
+            case ENCHANTMENT -> fixed(size, 2, () -> new Kind(
+                    "minecraft:enchantment", "container.enchant",
+                    new Address[] {
+                            new Address(ContainerSlotType.ENCHANTING_INPUT, 14, 0),
+                            new Address(ContainerSlotType.ENCHANTING_MATERIAL, 15, 1),
+                    },
+                    2));
+            // Four slots on Java where Bedrock sends three, and the fourth is the result. Its
+            // three request indices are measured; its three *contents* are not identified, and do
+            // not need to be: a window whose items live in the UI container states its own contents
+            // only at open, and at open they are always empty. A capture of a real client opening
+            // one, filling all three and forging shows exactly that - the backend never speaks about
+            // the smithing container again after the empty three it opens with.
+            case SMITHING_TABLE -> fixed(size, 3, () -> new Kind(
+                    "minecraft:smithing", "container.upgrade",
+                    new Address[] {
+                            new Address(ContainerSlotType.SMITHING_TABLE_TEMPLATE, 53, 2),
+                            new Address(ContainerSlotType.SMITHING_TABLE_INPUT, 51, 0),
+                            new Address(ContainerSlotType.SMITHING_TABLE_MATERIAL, 52, 1),
+                            Address.drawnOnly(Address.NOT_SENT),
+                    },
+                    3));
+            case BEACON -> fixed(size, 1, () -> new Kind(
+                    "minecraft:beacon", "container.beacon",
+                    new Address[] {
+                            new Address(ContainerSlotType.BEACON_PAYMENT, 27, 0),
+                    },
+                    1));
             default -> Optional.empty();
         };
+    }
+
+    /** A kind whose size is fixed, refused outright when the backend sent a different number. */
+    private static Optional<Kind> fixed(int size, int expected, java.util.function.Supplier<Kind> kind) {
+        return size == expected ? Optional.of(kind.get()) : Optional.empty();
+    }
+
+    /** The three that cook, which differ only in what their ingredient slot is called. */
+    private static Kind furnaceOf(
+            ContainerSlotType ingredient, String menu, String titleKey, int ticksToCook) {
+        return new Kind(menu, titleKey,
+                new Address[] {
+                        new Address(ingredient, 0, 0),
+                        new Address(ContainerSlotType.FURNACE_FUEL, 1, 1),
+                        new Address(ContainerSlotType.FURNACE_RESULT, 2, 2),
+                },
+                3,
+                cookingData(ticksToCook));
+    }
+
+    /**
+     * A window whose slots all mean the same thing and are numbered the same way on both sides.
+     *
+     * <p>A chest, a hopper, a dispenser and a crafter are all of this shape: the contents arrive in
+     * the order they are drawn, and a request names the same index the contents did.
+     */
+    private static Kind boxOf(int slots, String menu, String titleKey, ContainerSlotType type) {
+        return boxOf(slots, slots, menu, titleKey, type);
+    }
+
+    private static Kind boxOf(
+            int menuSlots, int sent, String menu, String titleKey, ContainerSlotType type) {
+        Address[] layout = new Address[menuSlots];
+        for (int slot = 0; slot < menuSlots; slot++) {
+            // A chest whose size is not a whole number of rows is drawn in the next menu up, and its
+            // extra slots are not slots the backend has: neither drawn from nor addressable.
+            layout[slot] = slot < sent
+                    ? new Address(type, slot, slot)
+                    : Address.drawnOnly(Address.NOT_SENT);
+        }
+        return new Kind(menu, titleKey, layout, sent);
     }
 
     /**
@@ -161,15 +491,73 @@ final class BedrockContainerWindow implements JavaWindow {
      * a multiple of nine is drawn in the next menu up and its extra slots are left empty - which is
      * a window with a blank corner rather than a window with items missing from it.
      */
-    private static Kind chestOf(int size, ContainerType type) {
+    private static Kind chestOf(int size, ContainerType type, Chestlike block) {
         int rows = Math.min(6, (size + 8) / 9);
         String menu = "minecraft:generic_9x" + rows;
+        // A chest minecart and a chest boat are titled by the entity's own name rather than by a
+        // container key - the game has no container.minecart and no container.chestBoat, and both
+        // of those would have drawn as their own key.
         String titleKey = switch (type) {
-            case MINECART_CHEST -> "container.minecart";
-            case CHEST_BOAT -> "container.chestBoat";
-            default -> rows > 3 ? "container.chestDouble" : "container.chest";
+            case MINECART_CHEST -> "entity.minecraft.chest_minecart";
+            case CHEST_BOAT -> "entity.minecraft.chest_boat";
+            default -> block == Chestlike.CHEST
+                    ? (rows > 3 ? "container.chestDouble" : "container.chest")
+                    : block.titleKey();
         };
-        return new Kind(rows * 9, menu, ContainerSlotType.LEVEL_ENTITY, titleKey);
+        return boxOf(rows * 9, size, menu, titleKey, block.slotType());
+    }
+
+    /**
+     * Which of the three chest-shaped blocks a {@code CONTAINER} window really is.
+     *
+     * <p><b>The open packet cannot say.</b> A chest, a barrel and a shulker box are all
+     * {@code ContainerType.CONTAINER} of 27 slots and nothing in the packet distinguishes them - so
+     * a barrel was drawn titled "Chest" and, worse, its slots were named to the backend the way a
+     * chest's are.
+     *
+     * <p>They are not the same on the wire. A real 1.26.44 client against this backend addressed a
+     * chest as {@code LEVEL_ENTITY[n]}, a barrel as {@code BARREL[n]} and a shulker box as
+     * {@code SHULKER_BOX[n]} - the same index each time and a different container kind - so the
+     * name was a symptom and the address was the fault.
+     *
+     * <p>What separates them is the block entity standing at the position the open packet carries,
+     * whose {@code id} the backend states outright: {@code Chest}, {@code Barrel},
+     * {@code ShulkerBox}. That is read rather than inferred, and a position nothing is remembered
+     * for falls back to a chest - which is what every one of them was before this.
+     */
+    enum Chestlike {
+        CHEST(ContainerSlotType.LEVEL_ENTITY, "container.chest"),
+        BARREL(ContainerSlotType.BARREL, "container.barrel"),
+        SHULKER_BOX(ContainerSlotType.SHULKER_BOX, "container.shulkerBox");
+
+        private final ContainerSlotType slotType;
+        private final String titleKey;
+
+        Chestlike(ContainerSlotType slotType, String titleKey) {
+            this.slotType = slotType;
+            this.titleKey = titleKey;
+        }
+
+        ContainerSlotType slotType() {
+            return slotType;
+        }
+
+        String titleKey() {
+            return titleKey;
+        }
+
+        /** Which one the backend's own block entity id names, or empty for anything else. */
+        static Optional<Chestlike> ofBlockEntity(String bedrockId) {
+            if (bedrockId == null) {
+                return Optional.empty();
+            }
+            return switch (bedrockId) {
+                case "Chest", "EnderChest" -> Optional.of(CHEST);
+                case "Barrel" -> Optional.of(BARREL);
+                case "ShulkerBox" -> Optional.of(SHULKER_BOX);
+                default -> Optional.empty();
+            };
+        }
     }
 
     /**
@@ -185,10 +573,11 @@ final class BedrockContainerWindow implements JavaWindow {
             int javaWindowId,
             ContainerType type,
             int size,
+            Chestlike block,
             Java776Facts facts,
             BedrockInventory player
     ) {
-        Optional<Kind> kind = kindOf(type, size);
+        Optional<Kind> kind = kindOf(type, size, block);
         if (kind.isEmpty()) {
             return Optional.empty();
         }
@@ -200,9 +589,10 @@ final class BedrockContainerWindow implements JavaWindow {
                 bedrockContainerId,
                 type,
                 javaWindowId,
-                kind.get().menuSlots(),
-                kind.get().slotType(),
+                kind.get().slots(),
                 menuId.getAsInt(),
+                kind.get().data(),
+                kind.get().combiner(),
                 Java776Text.translatable(kind.get().titleKey(), List.of()),
                 player,
                 null));
@@ -231,15 +621,24 @@ final class BedrockContainerWindow implements JavaWindow {
         if (menuId.isEmpty()) {
             return Optional.empty();
         }
+        Address[] layout = new Address[WORKBENCH_SLOTS];
+        // The result, which is no slot of any Bedrock container: what is in it was never put there,
+        // and taking it is a recipe being crafted rather than a stack being moved.
+        layout[JavaWindow.JAVA_RESULT_SLOT] = Address.drawnOnly(Address.NOT_SENT);
+        for (int square = 0; square < WORKBENCH_GRID.slots(); square++) {
+            layout[JavaWindow.JAVA_GRID_START + square] = Address.requestedOnly(
+                    // Its grid is the UI container's crafting input, which is also what the
+                    // backend's answer to a click in it names.
+                    ContainerSlotType.CRAFTING_INPUT, BEDROCK_WORKBENCH_START + square);
+        }
         return Optional.of(new BedrockContainerWindow(
                 bedrockContainerId,
                 ContainerType.WORKBENCH,
                 javaWindowId,
-                WORKBENCH_SLOTS,
-                // Its grid is the UI container's crafting input, which is also what the backend's
-                // answer to a click in it names - so this is what a response is matched against.
-                ContainerSlotType.CRAFTING_INPUT,
+                layout,
                 menuId.getAsInt(),
+                WindowData.NONE,
+                null,
                 Java776Text.translatable("container.crafting", List.of()),
                 player,
                 WORKBENCH_GRID));
@@ -260,19 +659,24 @@ final class BedrockContainerWindow implements JavaWindow {
         return type;
     }
 
-    /** How many slots the container itself has, before the player's own begin. */
+    /** How many slots the container itself draws, before the player's own begin. */
     int size() {
-        return size;
-    }
-
-    /** The kind of slot a request names this container's slots by. */
-    ContainerSlotType slotType() {
-        return slotType;
+        return layout.length;
     }
 
     /** The Java menu that draws this window. */
     int menuId() {
         return menuId;
+    }
+
+    /** The numbers this window draws beside its slots, and how the two editions number them. */
+    WindowData data() {
+        return data;
+    }
+
+    /** How this window's result is made, or null for one whose slots are all moves. */
+    Combiner combiner() {
+        return combiner;
     }
 
     /** What the window is called, which is a translation key rather than a name. */
@@ -287,7 +691,27 @@ final class BedrockContainerWindow implements JavaWindow {
 
     @Override
     public int slotCount() {
-        return size + PLAYER_SLOTS;
+        return size() + PLAYER_SLOTS;
+    }
+
+    /**
+     * Which of this window's slots the backend's statement about one of its own contents is about,
+     * or empty for a content index this window does not draw.
+     *
+     * <p>For a chest the two numbers are the same one; for a furnace they are as well, by
+     * coincidence rather than by rule; for an anvil, a loom or a smithing table they are not, which
+     * is why this is a search of the layout rather than an addition.
+     */
+    OptionalInt windowSlotOfContentIndex(int contentIndex) {
+        if (contentIndex < 0) {
+            return OptionalInt.empty();
+        }
+        for (int slot = 0; slot < layout.length; slot++) {
+            if (layout[slot].contentIndex() == contentIndex) {
+                return OptionalInt.of(slot);
+            }
+        }
+        return OptionalInt.empty();
     }
 
     /**
@@ -298,10 +722,10 @@ final class BedrockContainerWindow implements JavaWindow {
      * in and the opposite of the order Bedrock numbers the same slots in.
      */
     int playerSlot(int windowSlot) {
-        if (windowSlot < size || windowSlot >= slotCount()) {
+        if (windowSlot < size() || windowSlot >= slotCount()) {
             return NOT_THE_PLAYERS;
         }
-        int within = windowSlot - size;
+        int within = windowSlot - size();
         return within < PACK_SLOTS
                 ? BedrockInventory.JAVA_PACK_START + within
                 : BedrockInventory.JAVA_HOTBAR_START + (within - PACK_SLOTS);
@@ -310,7 +734,7 @@ final class BedrockContainerWindow implements JavaWindow {
     /** What {@link #playerSlot(int)} answers for a slot of the container itself. */
     static final int NOT_THE_PLAYERS = -1;
 
-    /** A crafting table draws a grid; a chest draws none. */
+    /** A crafting table draws a grid; a chest and a furnace draw none. */
     @Override
     public Optional<JavaWindow.CraftingGrid> craftingGrid() {
         return Optional.ofNullable(grid);
@@ -320,22 +744,21 @@ final class BedrockContainerWindow implements JavaWindow {
      * Which of this window's slots the backend's answer about one of its own slots is about, or
      * empty when the answer is about a slot this window does not draw.
      *
-     * <p>For every window but the crafting table the two numbers are the same one: a chest's slots
-     * are addressed by their index and drawn in that order. A crafting table's are not - its grid is
-     * a run of the UI container beginning at {@link #BEDROCK_WORKBENCH_START}, and its first drawn
-     * slot is the result, which is not a slot of that container at all.
+     * <p>An answer names a slot the way a request does - by the kind of container and its position
+     * in Bedrock's game-wide numbering - so this is the same lookup a request address is built from,
+     * read the other way round.
      */
     OptionalInt windowSlotOfBedrockSlot(ContainerSlotType kind, int index) {
-        if (kind != slotType) {
+        if (kind == null) {
             return OptionalInt.empty();
         }
-        if (grid == null) {
-            return index >= 0 && index < size ? OptionalInt.of(index) : OptionalInt.empty();
+        for (int slot = 0; slot < layout.length; slot++) {
+            Address address = layout[slot];
+            if (address.requestType() == kind && address.requestIndex() == index) {
+                return OptionalInt.of(slot);
+            }
         }
-        int within = index - grid.bedrockStart();
-        return within >= 0 && within < grid.slots()
-                ? OptionalInt.of(JavaWindow.JAVA_GRID_START + within)
-                : OptionalInt.empty();
+        return OptionalInt.empty();
     }
 
     /** Where one slot of the player's own window is drawn in this one, or empty for the rest. */
@@ -343,14 +766,14 @@ final class BedrockContainerWindow implements JavaWindow {
     public OptionalInt windowSlotOfPlayerSlot(int javaSlot) {
         if (javaSlot >= BedrockInventory.JAVA_PACK_START
                 && javaSlot < BedrockInventory.JAVA_HOTBAR_START) {
-            return OptionalInt.of(size + (javaSlot - BedrockInventory.JAVA_PACK_START));
+            return OptionalInt.of(size() + (javaSlot - BedrockInventory.JAVA_PACK_START));
         }
         if (javaSlot >= BedrockInventory.JAVA_HOTBAR_START
                 && javaSlot < BedrockInventory.JAVA_HOTBAR_START + HOTBAR_SLOTS) {
             return OptionalInt.of(
-                    size + PACK_SLOTS + (javaSlot - BedrockInventory.JAVA_HOTBAR_START));
+                    size() + PACK_SLOTS + (javaSlot - BedrockInventory.JAVA_HOTBAR_START));
         }
-        // The armour, the off hand and the crafting grid, none of which a chest window draws.
+        // The armour, the off hand and the crafting grid, none of which a container window draws.
         return OptionalInt.empty();
     }
 
@@ -376,7 +799,7 @@ final class BedrockContainerWindow implements JavaWindow {
                     ? OptionalInt.of(windowSlot)
                     : OptionalInt.empty();
         }
-        ItemStack translated = player.translate(item).orElse(null);
+        ItemStack translated = player.translateForDisplay(item).orElse(null);
         raw[windowSlot] = item;
         if (java.util.Objects.equals(slots[windowSlot], translated)) {
             return OptionalInt.empty();
@@ -406,22 +829,22 @@ final class BedrockContainerWindow implements JavaWindow {
         if (playerJavaSlot != NOT_THE_PLAYERS) {
             return BedrockInventory.bedrockSlot(playerJavaSlot);
         }
-        if (grid == null) {
-            return Optional.of(new BedrockInventory.BedrockSlot(slotType, windowSlot));
-        }
-        // A crafting table: the squares of the grid, and a result slot that is no slot at all. What
-        // is in the result was never put there, and taking it is a recipe being crafted rather than
-        // a stack being moved - see BedrockInventory.JAVA_CRAFTING_RESULT.
-        return grid.holds(windowSlot)
+        Address address = layout[windowSlot];
+        // A result slot, and a crafting table's result with it. Bedrock does not move a stack out of
+        // one: what an anvil, a grindstone or a loom offers is taken by asking for the craft, and it
+        // arrives from CREATED_OUTPUT rather than from the slot the preview was drawn in. Until that
+        // is built, a click here is a click with nowhere true to go, and the caller answers it by
+        // sending the window back rather than by moving something.
+        return address.addressable()
                 ? Optional.of(new BedrockInventory.BedrockSlot(
-                        slotType, grid.bedrockStart() + windowSlot - JavaWindow.JAVA_GRID_START))
+                        address.requestType(), address.requestIndex()))
                 : Optional.empty();
     }
 
     @Override
     public List<ItemStack> contents() {
         List<ItemStack> all = new ArrayList<>(slotCount());
-        for (int slot = 0; slot < size; slot++) {
+        for (int slot = 0; slot < size(); slot++) {
             all.add(slots[slot]);
         }
         List<ItemStack> playerContents = player.contents();

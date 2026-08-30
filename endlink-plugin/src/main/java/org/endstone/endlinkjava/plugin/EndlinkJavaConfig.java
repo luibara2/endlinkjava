@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Properties;
 
@@ -29,9 +30,23 @@ record EndlinkJavaConfig(
         int authenticationGlobalBurst,
         int authenticationAddressAttemptsPerMinute,
         int authenticationAddressBurst,
-        Duration authenticationUpstreamBackoff
+        Duration authenticationUpstreamBackoff,
+        int resourcePackPort,
+        String resourcePackBindAddress,
+        String resourcePackUrl,
+        boolean resourcePackRequired
 ) {
     static final String FILE_NAME = "config.properties";
+
+    /**
+     * The port the pack is served from unless an operator says otherwise; zero turns serving off.
+     *
+     * <p>EndlinkJava ships a resource pack its clients cannot draw a second line of text without, so
+     * something has to serve it. Asking every operator to host a file before their players can join
+     * is a step most would not take, so this side serves it by default and the pack is required by
+     * default with it.
+     */
+    static final int DEFAULT_RESOURCE_PACK_PORT = 25566;
     private static final String DEFAULT_RESOURCE = "/endlinkjava.example.properties";
 
     /**
@@ -102,6 +117,56 @@ record EndlinkJavaConfig(
                 authenticationUpstreamBackoff,
                 "auth-upstream-backoff-seconds"
         );
+        resourcePackPort = range(resourcePackPort, 0, 65_535, "resource-pack-port");
+        resourcePackBindAddress = resourcePackBindAddress == null ? "" : resourcePackBindAddress.trim();
+        resourcePackUrl = resourcePackUrl == null ? "" : resourcePackUrl.trim();
+        if (!resourcePackUrl.isEmpty()
+                && !resourcePackUrl.startsWith("http://")
+                && !resourcePackUrl.startsWith("https://")) {
+            throw new IllegalArgumentException(
+                    "resource-pack-url must begin with http:// or https://");
+        }
+    }
+
+    /**
+     * Where a client is told to fetch the pack from, or empty when there is nothing to tell it.
+     *
+     * <p>Otherwise the address is built from where this proxy is serving it - which needs a host a
+     * <em>client</em> can reach, so a bind of every address falls back to the game listener's own,
+     * and a game listener on every address means the operator has to say.
+     *
+     * <p><b>An operator's address names the way in, not the file.</b> A route carries the pack's own
+     * hash, and the pack changes whenever EndlinkJava's fonts do, so an address written down to the
+     * file name is stale the moment it is updated - and because the pack is required, a stale
+     * address is a server nobody can join. So an operator gives the scheme, host and port they have
+     * put in front of this - a reverse proxy, a port forward, a hostname - and the route is added
+     * here. An operator hosting the file themselves rather than fronting this says so by naming it:
+     * an address ending in {@code .zip} is theirs and is used exactly as written.
+     */
+    String resourcePackAddress(int servedPort, String route) {
+        if (!resourcePackUrl.isEmpty()) {
+            if (resourcePackUrl.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                return resourcePackUrl;
+            }
+            String base = resourcePackUrl.endsWith("/")
+                    ? resourcePackUrl.substring(0, resourcePackUrl.length() - 1)
+                    : resourcePackUrl;
+            return base + route;
+        }
+        String host = firstConcrete(resourcePackBindAddress, listenerAddress);
+        return host.isEmpty() ? "" : "http://" + host + ":" + servedPort + route;
+    }
+
+    /** The first of these that names somewhere rather than everywhere. */
+    private static String firstConcrete(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.isBlank()
+                    && !candidate.equals("0.0.0.0") && !candidate.equals("::")
+                    && !candidate.equals("*")) {
+                return candidate.trim();
+            }
+        }
+        return "";
     }
 
     static EndlinkJavaConfig load(Path dataFolder) throws IOException {
@@ -136,12 +201,55 @@ record EndlinkJavaConfig(
                 integer(values, "auth-global-burst"),
                 integer(values, "auth-address-attempts-per-minute"),
                 integer(values, "auth-address-burst"),
-                seconds(values, "auth-upstream-backoff-seconds")
+                seconds(values, "auth-upstream-backoff-seconds"),
+                integer(values, "resource-pack-port", DEFAULT_RESOURCE_PACK_PORT),
+                property(values, "resource-pack-bind-address", ""),
+                property(values, "resource-pack-url", ""),
+                bool(values, "resource-pack-required", true)
         );
     }
 
     InetSocketAddress bindAddress() {
         return new InetSocketAddress(listenerAddress, listenerPort);
+    }
+
+    /**
+     * A setting that may be absent, for one added after operators already had a config file.
+     *
+     * <p>A missing setting is an error for everything the listener cannot work without, which is
+     * what {@link #property(Properties, String)} is for. These are the ones added later: an
+     * operator upgrading a jar must not be met with a plugin that refuses to enable because a file
+     * they wrote before the setting existed does not mention it.
+     */
+    private static String property(Properties values, String key, String fallback) {
+        String value = values.getProperty(key);
+        return value == null ? fallback : value.trim();
+    }
+
+    private static int integer(Properties values, String key, int fallback) {
+        String value = values.getProperty(key);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException("EndlinkJava setting " + key + " must be a number");
+        }
+    }
+
+    private static boolean bool(Properties values, String key, boolean fallback) {
+        String value = values.getProperty(key);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        if ("true".equalsIgnoreCase(value.trim())) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value.trim())) {
+            return false;
+        }
+        throw new IllegalArgumentException("EndlinkJava setting " + key + " must be true or false");
     }
 
     private static String property(Properties values, String key) {

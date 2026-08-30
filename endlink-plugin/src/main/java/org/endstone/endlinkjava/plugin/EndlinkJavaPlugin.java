@@ -27,6 +27,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
     private JdkSessionVerifier sessionVerifier;
     private FrontendAcceptor frontendAcceptor;
     private JavaTcpListener listener;
+    private EndlinkJavaPackServer packServer;
 
     @Override
     public synchronized void onEnable(PluginContext pluginContext) throws Exception {
@@ -41,6 +42,20 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         boolean enabled = false;
         try {
             config = EndlinkJavaConfig.load(context.dataFolder());
+            // The mappings and packs directories, made here if they are absent so an operator finds
+            // them with their explanation in them rather than having to be told they exist. Nothing
+            // in them is required: with an empty pair every custom thing still draws as a
+            // placeholder, and these are what make it draw correctly.
+            EndlinkJavaContent content = EndlinkJavaContent.install(context.dataFolder());
+            for (String note : content.notes()) {
+                context.info("EndlinkJava content configuration: " + note);
+            }
+            if (!content.isEmpty()) {
+                context.info("Loaded content mappings: " + content.summary());
+            }
+            // The pack EndlinkJava ships, which its clients cannot draw a second line of text
+            // without. Built, written where an operator can see it, and served.
+            serveShippedPack();
             loginKeyPair = JavaOnlineCrypto.generateRsaKeyPair();
             sessionVerifier = new JdkSessionVerifier();
             Path moduleDirectory = context.dataFolder().resolve("protocols");
@@ -56,6 +71,76 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                 closeOwnedState();
             }
         }
+    }
+
+    /**
+     * Builds the pack EndlinkJava ships, writes it where an operator can see it, and serves it.
+     *
+     * <p>The pack carries the fonts that draw a second line of text, which no Java client can do
+     * without, so it is not optional: every client is pushed it and - unless an operator says
+     * otherwise - cannot play without it. That only works if something is serving it, so this side
+     * serves it rather than asking every operator to host a file first.
+     *
+     * <p><b>It is a listening socket, and the only one besides the game listener.</b> Turned off by
+     * setting {@code resource-pack-port=0}, in which case an operator who still wants the pack hosts
+     * the file this writes and names it in {@code packs/pack.properties}.
+     *
+     * <p>Nothing here may stop the plugin enabling. A pack that cannot be built or served costs
+     * players their second line of text, which is worth a loud line in the log and nothing more.
+     */
+    private void serveShippedPack() {
+        java.util.List<String> notes = new java.util.ArrayList<>();
+        EndlinkJavaContent.BuiltPack built;
+        try {
+            built = EndlinkJavaContent.writePack(
+                    context.dataFolder(),
+                    org.endstone.endlinkjava.protocol.latest.Java776Font.load(),
+                    notes);
+        } catch (Exception exception) {
+            context.info("EndlinkJava could not build its resource pack, so nothing will be drawn on"
+                    + " more than one line: " + exception);
+            return;
+        }
+        for (String note : notes) {
+            context.info("EndlinkJava resource pack: " + note);
+        }
+        if (built == null) {
+            return;
+        }
+        if (config.resourcePackPort() == 0) {
+            context.info("Wrote packs/" + EndlinkJavaContent.SHIPPED_PACK_FILE + ", SHA-1 "
+                    + built.sha1() + ". Serving it here is turned off (resource-pack-port=0), so"
+                    + " host it yourself and name it in packs/pack.properties.");
+            EndlinkJavaContent.publishShipped(
+                    config.resourcePackAddress(0, ""), built.sha1(), config.resourcePackRequired());
+            return;
+        }
+        try {
+            packServer = EndlinkJavaPackServer.start(
+                    config.resourcePackBindAddress(),
+                    config.resourcePackPort(),
+                    built.bytes(),
+                    built.sha1(),
+                    context::info);
+        } catch (Exception exception) {
+            context.info("EndlinkJava could not serve its resource pack on port "
+                    + config.resourcePackPort() + ", so nothing will be drawn on more than one"
+                    + " line: " + exception);
+            return;
+        }
+        String url = config.resourcePackAddress(packServer.port(), packServer.route());
+        if (url.isEmpty()) {
+            context.info("EndlinkJava is serving its resource pack on port " + packServer.port()
+                    + " but cannot work out an address a client could fetch it from, because"
+                    + " nothing here names a concrete host. Set resource-pack-url to the address"
+                    + " players can reach this proxy on.");
+            return;
+        }
+        EndlinkJavaContent.publishShipped(url, built.sha1(), config.resourcePackRequired());
+        context.info("Serving the EndlinkJava resource pack at " + url + " (SHA-1 " + built.sha1()
+                + ")" + (config.resourcePackRequired()
+                        ? "; players who refuse it cannot join"
+                        : "; it is offered rather than required"));
     }
 
     @Override
@@ -116,6 +201,16 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
     }
 
     private void closeOwnedState() {
+        EndlinkJavaPackServer currentPackServer = packServer;
+        packServer = null;
+        if (currentPackServer != null) {
+            try {
+                currentPackServer.close();
+            } catch (RuntimeException exception) {
+                logCleanupFailure("resource pack server", exception);
+            }
+        }
+        EndlinkJavaContent.uninstall();
         JdkSessionVerifier verifier = sessionVerifier;
         sessionVerifier = null;
         if (verifier != null) {

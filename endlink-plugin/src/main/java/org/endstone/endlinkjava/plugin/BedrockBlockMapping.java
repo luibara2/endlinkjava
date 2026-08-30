@@ -80,6 +80,19 @@ final class BedrockBlockMapping {
         return at < 0 ? UNMAPPED : javaStateByHash[at];
     }
 
+    /**
+     * Whether the Bedrock palette holds this hashed id at all, which is not the same question as
+     * whether it resolves to a Java block.
+     *
+     * <p>A third of the palette has a Bedrock entry and no Java counterpart. Asking the two apart
+     * matters for exactly one thing: checking that a hash computed from a block's name and states is
+     * the hash the palette carries for it, which is what says {@link BedrockBlockHash} implements the
+     * rule the backend uses.
+     */
+    boolean hasNetworkId(int networkId) {
+        return Arrays.binarySearch(sortedNetworkIds, networkId) >= 0;
+    }
+
     /** Resolves a palette-index runtime id, or {@link #UNMAPPED}. */
     int javaStateForPaletteIndex(int index) {
         return index < 0 || index >= javaStateByIndex.length ? UNMAPPED : javaStateByIndex[index];

@@ -86,7 +86,21 @@ public final class Java776Connections {
     private final int[][] sideStride;
     private final int[] postStride;
 
+    private final int declaredStates;
+
+    /**
+     * How many Java block states there are in all, which the generated facts declare in their header.
+     *
+     * <p>Carried so that a state id from outside this project - an operator naming one in a mapping
+     * file, which is the only way to reach a state no name reaches - can be checked against
+     * something real rather than accepted because it is a number.
+     */
+    public int declaredStates() {
+        return declaredStates;
+    }
+
     private Java776Connections(
+            int declaredStates,
             byte[] packed,
             byte[] post,
             int[] minimum,
@@ -97,6 +111,7 @@ public final class Java776Connections {
             int[][] sideStride,
             int[] postStride
     ) {
+        this.declaredStates = declaredStates;
         this.packed = packed;
         this.post = post;
         this.minimum = minimum;
@@ -382,8 +397,8 @@ public final class Java776Connections {
             }
             previousEnd = minimum[index] + stateCount[index];
         }
-        return new Java776Connections(packed, post, minimum, stateCount, kind, levels, levelValue,
-                sideStride, postStride);
+        return new Java776Connections(declared, packed, post, minimum, stateCount, kind, levels,
+                levelValue, sideStride, postStride);
     }
 
     /** One {@code joins} fact: where a block's states are, and how its arms are written into them. */

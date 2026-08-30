@@ -34,6 +34,9 @@ final class BedrockEntityTracker {
      */
     static final int MAX_ENTITIES = 512;
 
+    /** No extra entities are needed for a name that is one line, which is nearly all of them. */
+    static final int[] NO_NAME_LINES = new int[0];
+
     private final Map<Long, Tracked> byRuntimeId = new HashMap<>();
     private final Map<Long, Tracked> byUniqueId = new HashMap<>();
     private int nextEntityId;
@@ -50,6 +53,10 @@ final class BedrockEntityTracker {
         private final UUID entityUuid;
         private final int entityType;
         private final String javaIdentifier;
+        private BedrockEntityAppearance appearance = BedrockEntityAppearance.NOTHING;
+        private String backendIdentifier;
+        private boolean textDisplay;
+        private int[] nameLines = NO_NAME_LINES;
         private int itemCount;
         private double x;
         private double y;
@@ -110,6 +117,66 @@ final class BedrockEntityTracker {
 
         void setItemCount(int itemCount) {
             this.itemCount = Math.max(0, itemCount);
+        }
+
+        /**
+         * What the backend has said this entity looks like, as of its last word on the subject.
+         *
+         * <p>Bedrock's entity data is a delta - one packet carries a name and nothing else, the next
+         * carries a flag and nothing else - so what a Java client should be shown is the accumulation
+         * rather than any single packet, and the accumulation has to live somewhere.
+         */
+        BedrockEntityAppearance appearance() {
+            return appearance;
+        }
+
+        /** Folds a newer packet into what is known, and answers what is known afterwards. */
+        BedrockEntityAppearance updateAppearance(BedrockEntityAppearance newer) {
+            appearance = appearance.merge(newer);
+            return appearance;
+        }
+
+        /**
+         * The backend's own name for this kind of entity, or null for one both editions share.
+         *
+         * <p>Only set for a stand-in. It is what a log line and a mapping file need: the operator
+         * has to be told which of their own entities is being drawn as something else.
+         */
+        String backendIdentifier() {
+            return backendIdentifier;
+        }
+
+        void setBackendIdentifier(String identifier) {
+            this.backendIdentifier = identifier;
+        }
+
+        /**
+         * The Java entities that carry this one's name tag above its first line, top line last.
+         *
+         * <p>A Java name tag is one line. Nothing about the font or a resource pack changes that -
+         * the renderer never splits, so a line break in a name arrives as the glyph a font has for a
+         * character that is not printable, which is a small box. A backend that writes three lines
+         * of floating text therefore needs three Java entities, and these are the two extra ones.
+         *
+         * <p>They are this side's own scaffolding rather than anything the backend spawned: they
+         * carry a line each, they are invisible, and they stand a name tag's height apart above the
+         * body, which carries the last line itself.
+         */
+        int[] nameLines() {
+            return nameLines;
+        }
+
+        void setNameLines(int[] entityIds) {
+            this.nameLines = entityIds == null ? NO_NAME_LINES : entityIds;
+        }
+
+        /** Whether this is drawn as Java's text display, which is furnished differently. */
+        boolean isTextDisplay() {
+            return textDisplay;
+        }
+
+        void setTextDisplay(boolean value) {
+            this.textDisplay = value;
         }
 
         double x() {
@@ -176,6 +243,18 @@ final class BedrockEntityTracker {
         byRuntimeId.put(runtimeEntityId, tracked);
         byUniqueId.put(uniqueEntityId, tracked);
         return tracked;
+    }
+
+    /**
+     * A Java entity id for something this side draws that the backend never spawned.
+     *
+     * <p>Only the extra lines of a multi-line name tag use one. It comes out of the same counter
+     * every entity's id comes out of, so it cannot collide with one.
+     *
+     * @return the id, or -1 when there are none left
+     */
+    int allocateEntityId() {
+        return nextEntityId == Integer.MAX_VALUE ? -1 : nextEntityId++;
     }
 
     /** The entity a movement packet is talking about, or null when it was never spawned here. */
@@ -255,14 +334,20 @@ final class BedrockEntityTracker {
         return true;
     }
 
-    /** Forgets the entity a removal names, and answers its Java id, or -1 when it was never here. */
-    int remove(long uniqueEntityId) {
+    /**
+     * Forgets the entity a removal names and hands back what it forgot, or null when it was never
+     * here.
+     *
+     * <p>What it forgot rather than only its id, because an entity may be drawn by more than one
+     * Java entity - a multi-line name tag is one per line - and every one of them has to go with it.
+     */
+    Tracked remove(long uniqueEntityId) {
         Tracked tracked = byUniqueId.remove(uniqueEntityId);
         if (tracked == null) {
-            return -1;
+            return null;
         }
         byRuntimeId.remove(tracked.runtimeEntityId);
-        return tracked.entityId();
+        return tracked;
     }
 
     /** Everything being drawn, for a client that has only just joined and saw none of it arrive. */

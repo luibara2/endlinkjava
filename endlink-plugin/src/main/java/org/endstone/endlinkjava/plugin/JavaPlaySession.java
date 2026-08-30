@@ -49,6 +49,8 @@ import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.packet.GameRulesChangedPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
 import org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ContainerSetDataPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerEnchantOptionsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InteractPacket;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryActionData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
@@ -66,6 +68,11 @@ import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
 import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
+import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataType;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
+import org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SubChunkRequestPacket;
@@ -108,6 +115,8 @@ import org.endstone.endlinkjava.protocol.latest.Java776Connections;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Light;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
+import org.endstone.endlinkjava.protocol.latest.Java776Font;
+import org.endstone.endlinkjava.protocol.latest.Java776TextRows;
 import org.endstone.endlinkjava.protocol.latest.Java776Text;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ChatAcknowledgment;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ContainerClick;
@@ -158,6 +167,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -603,6 +613,43 @@ final class JavaPlaySession {
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
+    /** What the operator says the backend's own content should look like. Never null. */
+    private final EndlinkJavaContent content;
+    /**
+     * The blocks this backend declares for itself, out of its own Start Game.
+     *
+     * <p>Replaced whole at every Start Game, which is every backend switch: the next server's blocks
+     * are not this one's, and a hash left over from the last one would draw the wrong thing rather
+     * than nothing.
+     */
+    private volatile BedrockCustomBlocks customBlocks = BedrockCustomBlocks.NONE;
+    /**
+     * The Java state each of this backend's own block ids resolves to, worked out once each.
+     *
+     * <p>A chunk asks for the same handful of ids thousands of times and the answer runs through a
+     * mapping lookup and a placeholder resolution, so it is worth remembering. Cleared with the
+     * declarations it was derived from.
+     */
+    private final Map<Integer, Integer> customBlockStates = new ConcurrentHashMap<>();
+    /** The backend item identifiers already named in the log, so each is named once. */
+    private final Set<String> reportedPlaceholderItems = ConcurrentHashMap.newKeySet();
+    /** Java's text display, which is what a Bedrock hologram becomes, or empty if the catalog lacks it. */
+    private final OptionalInt textDisplayEntityType;
+    /** The address of the pack last pushed to this client, so a switch does not push it again. */
+    private volatile String pushedResourcePackUrl;
+    /** The same, for the pack EndlinkJava ships rather than the operator's own. */
+    private volatile String pushedShippedPackUrl;
+    /** Which pack the fonts are in, so another pack's answer is not read as an answer about it. */
+    private volatile UUID shippedPackId;
+    /**
+     * Whether this client has said the operator's pack is loaded and its fonts are live.
+     *
+     * <p>Nothing is drawn on more than one line until it has. Without the pack the shifted fonts do
+     * not exist, so the rows fall back to the client's default font and draw on top of one another
+     * while the winding-back still applies - which is worse than the one flattened line the client
+     * would otherwise get.
+     */
+    private volatile boolean packLoaded;
     /**
      * Columns whose block data has been asked for but not yet delivered, keyed by packed chunk
      * coordinate. Bounded because the entries are created by the backend, not by this session.
@@ -692,6 +739,27 @@ final class JavaPlaySession {
      */
     private BedrockContainerWindow openWindow;
     /**
+     * The last name typed into an anvil, which is remembered rather than sent - see
+     * {@link #onJavaRenameItem}. Cleared with the window, because a name belongs to the window it
+     * was typed into.
+     */
+    private String typedItemName = "";
+    /**
+     * The three offers the open enchanting table is showing, kept because a button click names one
+     * by position and the request names it by the offer's own network id.
+     */
+    private List<org.cloudburstmc.protocol.bedrock.data.inventory.EnchantOptionData> enchantOptions =
+            List.of();
+    /**
+     * Where the barrels and shulker boxes are, because the packet that opens one calls it a chest.
+     * See {@link #rememberChestlike}.
+     */
+    private final java.util.LinkedHashMap<Long, BedrockContainerWindow.Chestlike> chestlikeBlocks =
+            new java.util.LinkedHashMap<>();
+
+    /** How many chest-shaped blocks are remembered at once, which is far more than a player opens. */
+    private static final int MAX_REMEMBERED_CHESTLIKE = 4096;
+    /**
      * A container the backend has opened whose contents have not arrived yet.
      *
      * <p>How many slots it has is not in {@code ContainerOpenPacket} - a chest and a double chest
@@ -746,7 +814,8 @@ final class JavaPlaySession {
     }
 
     /** A backend container waiting for the contents that say how big it is. */
-    private record PendingContainer(int bedrockContainerId, ContainerType type, long openedAt) {
+    private record PendingContainer(int bedrockContainerId, ContainerType type,
+            BedrockContainerWindow.Chestlike block, long openedAt) {
     }
     /**
      * The chunk the Java client has been told to keep its world around, packed x and z.
@@ -772,6 +841,17 @@ final class JavaPlaySession {
     private float health = FULL_HEALTH;
     private int food = FULL_FOOD;
     private float saturation = FULL_FOOD;
+    /**
+     * The experience level and how far across the bar the player is, as the backend last said.
+     *
+     * <p>Two more of the same attributes, and the only two Java draws that this side used to throw
+     * away entirely: a Java player had no bar, no number and no green at all, however much a
+     * backend had given them. That is not only a missing decoration - an enchanting table states
+     * its three offers as level costs, so a player who cannot see their level cannot read the only
+     * numbers the table gives them.
+     */
+    private int experienceLevel;
+    private float experienceProgress;
     /** Whether the player is dead, which is the difference between a respawn and a world change. */
     private boolean dead;
     /** When the health reached zero, while the message that names the death is still awaited. */
@@ -892,7 +972,9 @@ final class JavaPlaySession {
                 .entryIndex(DAMAGE_TYPE_REGISTRY, "minecraft:generic")
                 .orElseThrow(() -> new JavaProtocolException(
                         "generated catalog has no minecraft:generic damage type"));
-        this.inventory = new BedrockInventory(facts);
+        this.content = EndlinkJavaContent.active();
+        this.textDisplayEntityType = facts.entityTypeId("minecraft:text_display");
+        this.inventory = new BedrockInventory(facts, content, this::safeLog);
         this.clocks = new BedrockWorldClocks(facts.catalog());
     }
 
@@ -1011,7 +1093,103 @@ final class JavaPlaySession {
         // told about them.
         sendCommandTree();
         sendRecipeBook();
+        pushResourcePack();
     }
+
+    /**
+     * What the client did with the pack it was pushed.
+     *
+     * <p>Only one answer matters and only for one thing: a client that has loaded the pack has the
+     * fonts that draw a second line, and one that has not must never be sent a component naming
+     * them. Every other answer - declined, failed, discarded - leaves this side drawing one line,
+     * which is what it drew before any of this existed.
+     */
+    private void onJavaResourcePackStatus(Java776Packets.ResourcePackStatus status) {
+        UUID ours = shippedPackId;
+        if (ours == null || !ours.equals(status.packId())) {
+            // An answer about a pack of the operator's own. It may carry anything at all and it
+            // says nothing about whether the fonts are there.
+            return;
+        }
+        boolean loaded =
+                status.action() == Java776Packets.ResourcePackStatus.SUCCESSFULLY_LOADED;
+        if (loaded != packLoaded) {
+            packLoaded = loaded;
+            logOnce("resource pack " + loaded,
+                    loaded
+                            ? "loaded the EndlinkJava resource pack, so more than one line can be"
+                                    + " drawn where Java draws one"
+                            : "is not carrying the EndlinkJava resource pack, so anything of several"
+                                    + " lines is drawn on one");
+            // A name tag is drawn one way with the pack and another without it, and the answer
+            // arrives after the world does - so everything already on screen is drawn again to the
+            // rule that now applies. Without this a player stands in front of the tags that were
+            // there when they joined, still stacked entity on entity, until something else moves.
+            for (BedrockEntityTracker.Tracked tracked : entities.all()) {
+                sendAppearance(tracked, tracked.appearance());
+            }
+        }
+    }
+
+    /**
+     * Points the Java client at the pack the operator hosts, if there is one.
+     *
+     * <p>Sent after the join rather than during configuration deliberately: a pack the client cannot
+     * fetch stalls its own accept dialog, and a player already in the world can read a hub and walk
+     * around while that resolves. Nothing about the join depends on it.
+     *
+     * <p>Pushed once per address. A backend switch does not re-push the same pack - the client
+     * already has it, and pushing again is a second download and a second dialog for the same file.
+     */
+    private void pushResourcePack() {
+        EndlinkJavaContent.ShippedPack shipped = EndlinkJavaContent.shipped();
+        if (shipped != null && !shipped.url().equals(pushedShippedPackUrl)) {
+            try {
+                channel.write(encoder.resourcePackPush(
+                        shipped.id(),
+                        shipped.url(),
+                        shipped.sha1(),
+                        shipped.required(),
+                        Java776Text.literal(SHIPPED_PACK_PROMPT)));
+                shippedPackId = shipped.id();
+                pushedShippedPackUrl = shipped.url();
+                logOnce("shipped pack", shipped.required()
+                        ? "was sent the EndlinkJava resource pack, which they cannot play without"
+                        : "was offered the EndlinkJava resource pack");
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not send the EndlinkJava resource pack: " + exception);
+            }
+        }
+        EndlinkJavaContent.ResourcePack pack = content.resourcePack().orElse(null);
+        if (pack == null || pack.url().equals(pushedResourcePackUrl)) {
+            return;
+        }
+        try {
+            channel.write(encoder.resourcePackPush(
+                    // Named after the address so that re-pushing a changed pack replaces the old one
+                    // rather than stacking a second on top of it.
+                    UUID.nameUUIDFromBytes(("endlinkjava:pack:" + pack.url())
+                            .getBytes(StandardCharsets.UTF_8)),
+                    pack.url(),
+                    pack.sha1(),
+                    pack.required(),
+                    pack.prompt() == null ? null : Java776Text.literal(pack.prompt())));
+            pushedResourcePackUrl = pack.url();
+            logOnce("resource pack", "was offered the operator's resource pack");
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not offer the resource pack: " + exception);
+        }
+    }
+
+    /**
+     * What the accept dialog says about the pack EndlinkJava ships.
+     *
+     * <p>Says what it is for rather than asking for trust: a player who is about to be disconnected
+     * for refusing something deserves to know what the something does.
+     */
+    private static final String SHIPPED_PACK_PROMPT =
+            "This server is running Minecraft: Bedrock Edition. "
+                    + "The pack lets your client draw what Bedrock draws and nothing else.";
 
     /**
      * Forwards one backend chunk to the Java client. The client stays on its loading screen until the
@@ -1498,6 +1676,7 @@ final class JavaPlaySession {
         }
         List<BlockEntity> translated = new ArrayList<>(tags.size());
         for (NbtMap tag : tags) {
+            rememberChestlike(tag);
             try {
                 Optional<BlockEntity> entity = blockEntities.translate(tag);
                 if (entity.isPresent()) {
@@ -1513,6 +1692,52 @@ final class JavaPlaySession {
             }
         }
         return translated;
+    }
+
+    /**
+     * Remembers that a chest-shaped block at a position is really a barrel or a shulker box.
+     *
+     * <p>A chest, a barrel and a shulker box all open as {@code ContainerType.CONTAINER} of 27
+     * slots and the open packet cannot tell them apart - but they are not the same on the wire, and
+     * a barrel whose slots are named to the backend the way a chest's are is a click the backend has
+     * no container for. The block entity standing there is what says which, and the backend states
+     * its {@code id} outright.
+     *
+     * <p>Bounded, and by distance rather than by age: a player walks back to their own chest.
+     */
+    private void rememberChestlike(NbtMap tag) {
+        Optional<BedrockContainerWindow.Chestlike> block =
+                BedrockContainerWindow.Chestlike.ofBlockEntity(tag.getString("id", null));
+        if (block.isEmpty()) {
+            return;
+        }
+        long key = blockKey(tag.getInt("x", 0), tag.getInt("y", 0), tag.getInt("z", 0));
+        synchronized (chestlikeBlocks) {
+            chestlikeBlocks.put(key, block.get());
+            if (chestlikeBlocks.size() > MAX_REMEMBERED_CHESTLIKE) {
+                java.util.Iterator<Long> stale = chestlikeBlocks.keySet().iterator();
+                stale.next();
+                stale.remove();
+            }
+        }
+    }
+
+    /**
+     * Which chest-shaped block stands at a position, defaulting to a chest.
+     *
+     * <p>A chest is the honest default: it is what every one of these was drawn as before any of
+     * this, so a position nothing is remembered for behaves exactly as it used to rather than
+     * differently and wrongly.
+     */
+    private BedrockContainerWindow.Chestlike chestlikeAt(Vector3i position) {
+        if (position == null) {
+            return BedrockContainerWindow.Chestlike.CHEST;
+        }
+        synchronized (chestlikeBlocks) {
+            return chestlikeBlocks.getOrDefault(
+                    blockKey(position.getX(), position.getY(), position.getZ()),
+                    BedrockContainerWindow.Chestlike.CHEST);
+        }
     }
 
     /**
@@ -1555,10 +1780,168 @@ final class JavaPlaySession {
         BedrockChunkReader reader = chunkReader;
         if (reader == null) {
             reader = new BedrockChunkReader(blockMapping, handshake.blockNetworkIdsHashed(),
-                    facts.blockStates());
+                    facts.blockStates(), this::javaStateForCustomBlock);
             chunkReader = reader;
         }
         return reader;
+    }
+
+    /**
+     * Reads what this backend says it has of its own, out of the packet that says so.
+     *
+     * <p>Start Game declares every custom block a server defines and the whole item palette, and
+     * neither was read. That is why a hub's plaza arrived as an empty square: the blocks it is paved
+     * with are all declared here, they are all absent from a mapping generated off the vanilla
+     * palette, and everything absent from that mapping was drawn as air.
+     *
+     * <p>Called at every Start Game, which is every backend switch. What the last backend declared
+     * is not what this one has, and a stale declaration draws the <em>wrong</em> block rather than
+     * none, so it is replaced rather than added to.
+     */
+    private void learnBackendContent(StartGamePacket start) {
+        BedrockCustomBlocks blocks;
+        try {
+            blocks = BedrockCustomBlocks.learn(start.getBlockProperties());
+        } catch (RuntimeException exception) {
+            // Presentation, from the wire, at join time. It may cost a plaza; it may not cost a join.
+            safeLog("EndlinkJava could not read the backend's block declarations: " + exception);
+            blocks = BedrockCustomBlocks.NONE;
+        }
+        customBlocks = blocks;
+        customBlockStates.clear();
+        // The reader holds the resolver, so it has to be rebuilt with the declarations.
+        chunkReader = null;
+
+        if (blocks.declared() > 0) {
+            safeLog("The backend declares " + blocks.declared() + " blocks of its own, "
+                    + blocks.stateCount() + " states in all"
+                    + (blocks.skipped() == 0 ? "" : ", " + blocks.skipped() + " unreadable")
+                    + "; unmapped ones are drawn as " + content.defaultBlock());
+        }
+        for (String note : blocks.notes()) {
+            safeLog("EndlinkJava could not expand a backend block declaration: " + note);
+        }
+        learnBackendItems(itemDefinitionsOf(start));
+    }
+
+    /**
+     * The item palette Start Game carries.
+     *
+     * <p>Deprecated in the host's packet model because a later protocol moves the palette into a
+     * registry packet of its own. On 2168, which is the only protocol this speaks to, Start Game is
+     * still where it is, and the deprecation is a forward warning rather than a statement that this
+     * field is wrong here. Isolated in one method so the suppression covers one line rather than a
+     * translation.
+     */
+    @SuppressWarnings("deprecation")
+    private static List<ItemDefinition> itemDefinitionsOf(StartGamePacket start) {
+        return start.getItemDefinitions();
+    }
+
+    /**
+     * Counts the backend's items this side has no Java item for, and names the first of them.
+     *
+     * <p>Nothing is resolved from the palette here - every packet that carries an item names it -
+     * but the whole palette up front is what lets an operator be told what they will need mapping
+     * lines for, rather than the handful a player happened to be handed.
+     */
+    private void learnBackendItems(List<ItemDefinition> definitions) {
+        if (definitions == null || definitions.isEmpty()) {
+            // Said rather than passed over. This is the packet field the item half was built on, and
+            // a backend that carries its palette somewhere else is the one thing that would make the
+            // count below silently zero rather than wrong.
+            logOnce("empty item palette",
+                    "was sent no item palette in Start Game; the backend's own items are still drawn"
+                            + " from the identifier each stack carries, but the whole list is unknown");
+            return;
+        }
+        List<String> unnamed = new ArrayList<>();
+        int custom = 0;
+        for (ItemDefinition definition : definitions) {
+            String identifier = definition == null ? null : definition.getIdentifier();
+            if (identifier == null || identifier.isEmpty()) {
+                continue;
+            }
+            String javaName = BedrockItemNames.javaIdentifier(identifier, 0);
+            if (javaName != null && !javaName.isEmpty() && facts.itemId(javaName).isPresent()) {
+                continue;
+            }
+            custom++;
+            if (unnamed.size() < MAX_NAMED_CUSTOM_ITEMS) {
+                unnamed.add(identifier);
+            }
+        }
+        if (custom > 0) {
+            safeLog("The backend's item palette holds " + definitions.size() + " items, " + custom
+                    + " with no Java counterpart; they are drawn as " + content.defaultItem()
+                    + " carrying their own name and lore. The first of them: "
+                    + String.join(", ", unnamed));
+        }
+    }
+
+    /** How many of a backend's own item identifiers one log line names. Enough to act on. */
+    private static final int MAX_NAMED_CUSTOM_ITEMS = 24;
+
+    /**
+     * A Java state for one of the backend's own block ids, or {@link BedrockBlockMapping#UNMAPPED}.
+     *
+     * <p>Reached only after the generated mapping has already said it has never heard of the id,
+     * which for a server's own blocks it never will. What answers is the backend's own declaration,
+     * hashed the way the backend hashes it, and then whatever the operator asked that block be drawn
+     * as - or the placeholder, which is a solid cube, because a block a player can see and not walk
+     * through is a far smaller lie than a block that is not there.
+     */
+    private int javaStateForCustomBlock(int runtimeId) {
+        Integer remembered = customBlockStates.get(runtimeId);
+        if (remembered != null) {
+            return remembered;
+        }
+        BedrockCustomBlocks declarations = customBlocks;
+        BedrockCustomBlocks.CustomBlock block = declarations.byRuntimeId(runtimeId);
+        int state = BedrockBlockMapping.UNMAPPED;
+        if (block != null) {
+            state = javaStateOf(content.block(block.identifier(), block.describe()).value());
+            if (state == BedrockBlockMapping.UNMAPPED) {
+                state = javaStateOf(EndlinkJavaContent.DEFAULT_BLOCK);
+            }
+            logOnce("custom block " + block.identifier(),
+                    "is drawing the backend's own block " + block.describe()
+                            + " as Java state " + state);
+        }
+        if (customBlockStates.size() < MAX_REMEMBERED_CUSTOM_BLOCK_STATES) {
+            customBlockStates.put(runtimeId, state);
+        }
+        return state;
+    }
+
+    /** How many resolutions are remembered, which is well past what any backend declares. */
+    private static final int MAX_REMEMBERED_CUSTOM_BLOCK_STATES = 262_144;
+
+    /**
+     * A Java block state from what an operator wrote: a block id this build knows, or a plain number.
+     *
+     * <p>The number is not a convenience. This build's catalog carries the default state of a
+     * handful of blocks by name and nothing more, so a name is the only thing that reaches those and
+     * a state id is the only thing that reaches a particular facing of a stair or a particular
+     * fence. An operator who needs one gets it out of the game's own generated block report.
+     */
+    private int javaStateOf(String value) {
+        if (value == null || value.isBlank()) {
+            return BedrockBlockMapping.UNMAPPED;
+        }
+        String text = value.trim();
+        if (text.chars().allMatch(Character::isDigit)) {
+            try {
+                int state = Integer.parseInt(text);
+                return state >= 0 && state < joints.declaredStates()
+                        ? state
+                        : BedrockBlockMapping.UNMAPPED;
+            } catch (NumberFormatException exception) {
+                return BedrockBlockMapping.UNMAPPED;
+            }
+        }
+        OptionalInt named = facts.blockStateId(text);
+        return named.isPresent() ? named.getAsInt() : BedrockBlockMapping.UNMAPPED;
     }
 
     private static int chunkOf(double coordinate) {
@@ -1659,6 +2042,10 @@ final class JavaPlaySession {
             onJavaSwing(swing);
         } else if (packet instanceof UseItem use) {
             onJavaUseItem(use);
+        } else if (packet instanceof Java776Packets.RenameItem rename) {
+            onJavaRenameItem(rename);
+        } else if (packet instanceof Java776Packets.ContainerButtonClick button) {
+            onJavaContainerButtonClick(button);
         } else if (packet instanceof UseItemOn use) {
             onJavaUseItemOn(use);
         } else if (packet instanceof Java776Packets.PlayerAction action) {
@@ -1669,6 +2056,8 @@ final class JavaPlaySession {
             onJavaContainerClick(click);
         } else if (packet instanceof Java776Packets.Attack attack) {
             onJavaAttackEntity(attack.entityId(), true, null);
+        } else if (packet instanceof Java776Packets.ResourcePackStatus status) {
+            onJavaResourcePackStatus(status);
         } else if (packet instanceof Java776Packets.Interact interact) {
             onJavaAttackEntity(interact.entityId(), false,
                     Vector3f.from(interact.x(), interact.y(), interact.z()));
@@ -2216,6 +2605,7 @@ final class JavaPlaySession {
         if (packet instanceof StartGamePacket start) {
             bedrockRuntimeEntityId = handshake.runtimeEntityId();
             bedrockUniqueEntityId = start.getUniqueEntityId();
+            learnBackendContent(start);
             boolean announceMode;
             synchronized (bedrockLock) {
                 // The player's own scoreboard lines - a hub's coin count under the name tag - are
@@ -2305,6 +2695,14 @@ final class JavaPlaySession {
             onBackendContainerClose(close);
             return;
         }
+        if (packet instanceof ContainerSetDataPacket data) {
+            onBackendContainerData(data);
+            return;
+        }
+        if (packet instanceof PlayerEnchantOptionsPacket options) {
+            onBackendEnchantOptions(options);
+            return;
+        }
         if (packet instanceof InventoryContentPacket content) {
             onInventoryContent(content);
             return;
@@ -2388,6 +2786,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof MoveEntityDeltaPacket move) {
             onEntityDelta(move);
+            return;
+        }
+        if (packet instanceof SetEntityDataPacket entityData) {
+            onBackendEntityData(entityData);
             return;
         }
         if (packet instanceof RemoveEntityPacket remove) {
@@ -2493,8 +2895,13 @@ final class JavaPlaySession {
             if (abovesHotbar(text)) {
                 // A tip, a popup and the jukebox line are all drawn above the hotbar on the other
                 // edition, which is the action bar here - not the chat, where they used to go
-                // because the chat was the only place this side could put a sentence.
-                deliverActionBar(body);
+                // because the chat was the only place this side could put a sentence. Laid out over
+                // several rows when the client can draw them, from the message rather than from the
+                // component, because splitting a string is exact where splitting a tree is not.
+                deliverActionBar(localised(text)
+                        ? body.singleLine()
+                        : oneSurface(text.getMessage(),
+                                row -> BedrockChatText.convert(row, text.getSourceName())));
             } else {
                 deliverSystemMessage(body);
             }
@@ -2557,9 +2964,60 @@ final class JavaPlaySession {
         }
     }
 
-    private static Java776Text titleText(SetTitlePacket packet) {
-        String text = packet.getText();
-        return BedrockChatText.convert(text == null ? "" : text, "");
+    private Java776Text titleText(SetTitlePacket packet) {
+        return oneSurface(packet.getText(), row -> BedrockChatText.convert(row, ""));
+    }
+
+    /**
+     * One Bedrock message as a Java client can draw it, where Java draws one line.
+     *
+     * <p>Java's action bar, title and subtitle are each drawn by a call that never splits, so a line
+     * break reaches the font as a character it has no glyph for and comes out as the small box a
+     * missing glyph is drawn as. Two answers, and which one is used is the client's own doing.
+     *
+     * <ul>
+     *   <li>A client carrying the operator's pack gets the rows drawn one above another, each in a
+     *       font the pack declares a line higher up, wound back to the left margin between them.</li>
+     *   <li>A client without it gets the break as a space, which keeps every word the server
+     *       wrote - and is what it got before the pack existed.</li>
+     * </ul>
+     */
+    private Java776Text oneSurface(
+            String message, java.util.function.Function<String, Java776Text> convert) {
+        Java776Text converted = convert.apply(message == null ? "" : message);
+        // The built component is split, not the message it was built from. A Bedrock message often
+        // arrives as rawtext - JSON with the break written inside a string as an escape - so the
+        // message itself holds no break and only the component does. Splitting the message found
+        // nothing, the break reached the client, and the client drew it as the box its font has for
+        // a character it cannot print, which is exactly what a player reported.
+        return laidOut(converted.lines(), converted);
+    }
+
+    /**
+     * Several rows drawn as one piece of text, or one line of it when they cannot be.
+     *
+     * <p>The rows are drawn by the pack's fonts, so this needs the pack to have loaded. Without it
+     * there is one line to be had and it is flattened rather than sent with its breaks still in,
+     * because a break the client cannot lay out is drawn as the box its font keeps for a character
+     * it cannot print.
+     *
+     * @param rows the rows, already split
+     * @param whole the same text unsplit, which is what one row means
+     * @return one component, whether that is one row or all of them
+     */
+    private Java776Text laidOut(List<Java776Text> rows, Java776Text whole) {
+        if (rows.size() <= 1) {
+            return whole;
+        }
+        if (!packLoaded) {
+            return whole.singleLine();
+        }
+        try {
+            return Java776TextRows.rows(rows, Java776Font.load());
+        } catch (JavaProtocolException exception) {
+            safeLog("Could not lay a message out over several lines: " + exception);
+            return whole.singleLine();
+        }
     }
 
     /** Draws one line above the hotbar, or holds it until the client has joined. */
@@ -3079,13 +3537,38 @@ final class JavaPlaySession {
         if (position == null) {
             return;
         }
-        String javaIdentifier = BedrockEntityTypes.javaIdentifier(packet.getIdentifier());
+        String backendIdentifier = packet.getIdentifier();
+        // The spawn carries the entity's data with it, which is what lets a stand-in be chosen at the
+        // moment the thing appears rather than a tick later when the first update arrives - a
+        // hologram that spawns as a body and turns into text is a hologram that flickers on join.
+        BedrockEntityAppearance appearance = BedrockEntityAppearance.read(packet.getMetadata());
+
+        String javaIdentifier = BedrockEntityTypes.javaIdentifier(backendIdentifier);
         OptionalInt entityType = javaIdentifier == null
                 ? OptionalInt.empty()
                 : facts.entityTypeId(javaIdentifier);
+        boolean textDisplay = false;
         if (entityType.isEmpty()) {
-            logUnhandled("Bedrock entity " + packet.getIdentifier());
-            return;
+            // Everything a server defined for itself lands here. It is drawn as a stand-in rather
+            // than dropped: a plaza furnished out of a server's own entities was an empty square.
+            Placeholder placeholder = placeholderFor(backendIdentifier);
+            if (placeholder == null) {
+                logUnhandled("Bedrock entity " + backendIdentifier);
+                return;
+            }
+            // Named once per kind, because this is the list an operator writes mapping lines
+            // against, and because what a stand-in was chosen from is invisible afterwards. The
+            // data the choice was made from goes with it: the classification is only as good as
+            // what the backend actually declares, and this is the one place that can be seen.
+            logOnce("entity placeholder " + backendIdentifier,
+                    "is drawing the backend's own entity " + backendIdentifier + " as "
+                            + placeholder.javaIdentifier()
+                            + (appearance.hasName()
+                                    ? " named " + quotedOneLine(appearance.name()) : "")
+                            + "; " + describeMetadata(packet.getMetadata()));
+            javaIdentifier = placeholder.javaIdentifier();
+            entityType = OptionalInt.of(placeholder.entityType());
+            textDisplay = placeholder.textDisplay();
         }
         Vector2f rotation = packet.getRotation();
         float yaw = rotation == null ? 0F : rotation.getY();
@@ -3099,7 +3582,9 @@ final class JavaPlaySession {
                     packet.getUniqueEntityId(),
                     entityUuid(packet.getUniqueEntityId()),
                     position.getX(),
-                    position.getY(),
+                    // Java draws a text display where it stands; Bedrock draws a name tag above
+                    // whatever is carrying it. The same lift every later movement of it gets.
+                    position.getY() + (textDisplay ? textDisplayLift() : 0),
                     position.getZ(),
                     yaw,
                     pitch,
@@ -3110,12 +3595,133 @@ final class JavaPlaySession {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
             }
+            tracked.updateAppearance(appearance);
+            tracked.setTextDisplay(textDisplay);
+            if (!javaIdentifier.equals(BedrockEntityTypes.javaIdentifier(backendIdentifier))) {
+                tracked.setBackendIdentifier(backendIdentifier);
+            }
             if (!joined) {
                 // Nothing can be sent before Join Game; join() draws everything tracked by then.
                 return;
             }
         }
         sendSpawn(tracked);
+    }
+
+    /** What an entity with no Java counterpart is drawn as. */
+    private record Placeholder(String javaIdentifier, int entityType, boolean textDisplay) {
+    }
+
+    /**
+     * Chooses a stand-in for one of the backend's own entities, or null for one to leave undrawn.
+     *
+     * <p><b>One stand-in, for everything, unless an operator says otherwise.</b> The backend spawned
+     * an entity, so an entity is drawn: what it looks like, whether its name is shown and whether it
+     * can be seen at all are carried across from what the backend declared, and none of them change
+     * <em>what</em> is drawn.
+     *
+     * <p>An earlier version of this decided for itself. It read a small bounding box as "this is
+     * floating text rather than a thing" and drew the words with no body under them, and it dropped
+     * an invisible entity that had nothing to say. Both were inferences about meaning taken from one
+     * server's habits, and neither is something the backend ever said - which is exactly the shape
+     * of thing that works on the server it was written against and on no other. What is left keys
+     * off nothing but the fact that an entity exists.
+     *
+     * <p>An operator's mapping still beats it, including the choice to draw nothing at all and the
+     * choice to draw Java's text display, which is the better rendering for a line of floating text
+     * and is theirs to ask for by name.
+     */
+    private Placeholder placeholderFor(String backendIdentifier) {
+        EndlinkJavaContent.EntityAppearance configured =
+                backendIdentifier == null ? null : content.entity(backendIdentifier);
+        if (configured != null) {
+            switch (configured.kind()) {
+                case HIDDEN -> {
+                    return null;
+                }
+                case TEXT -> {
+                    if (!textDisplayEntityType.isEmpty()) {
+                        return new Placeholder("minecraft:text_display",
+                                textDisplayEntityType.getAsInt(), true);
+                    }
+                    logOnce("no text display", "was asked to draw " + backendIdentifier
+                            + " as text, and this build's catalog has no text display");
+                }
+                case ENTITY -> {
+                    OptionalInt chosen = facts.entityTypeId(configured.javaEntityId());
+                    if (chosen.isPresent()) {
+                        return new Placeholder(configured.javaEntityId(), chosen.getAsInt(), false);
+                    }
+                    logOnce("bad entity mapping " + backendIdentifier,
+                            "was asked to draw " + backendIdentifier + " as "
+                                    + configured.javaEntityId() + ", which is not a Java entity");
+                }
+                default -> {
+                    // Every kind is handled above; this is here so a new one cannot be forgotten.
+                }
+            }
+        }
+        String chosen = content.defaultEntity();
+        OptionalInt type = facts.entityTypeId(chosen);
+        if (type.isEmpty()) {
+            chosen = EndlinkJavaContent.DEFAULT_ENTITY;
+            type = facts.entityTypeId(chosen);
+        }
+        return type.isEmpty() ? null : new Placeholder(chosen, type.getAsInt(), false);
+    }
+
+    /**
+     * What one entity's data map holds, in one bounded line.
+     *
+     * <p>Written once per kind of entity. The whole placeholder choice is made from this map and
+     * nothing else, so when a stand-in comes out wrong this is the only thing that says why: a
+     * hologram that is not marked invisible is a hologram this cannot tell from an NPC, and that is
+     * a fact about the backend rather than a bug to be guessed at.
+     */
+    private static String describeMetadata(EntityDataMap metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return "the spawn carried no entity data";
+        }
+        StringBuilder text = new StringBuilder("data ");
+        int written = 0;
+        for (EntityDataType<?> type : metadata.keySet()) {
+            if (written++ >= MAX_DESCRIBED_ENTITY_FIELDS) {
+                text.append(", and ").append(metadata.size() - written + 1).append(" more");
+                break;
+            }
+            if (written > 1) {
+                text.append(", ");
+            }
+            text.append(type);
+            Object value = metadata.get(type);
+            if (value instanceof Number || value instanceof Boolean) {
+                text.append('=').append(value);
+            } else if (value instanceof CharSequence characters) {
+                text.append('=').append(quotedOneLine(characters.toString()));
+            }
+        }
+        Map<EntityFlag, Boolean> flags = metadata.getFlags();
+        if (flags != null) {
+            List<String> raised = new ArrayList<>();
+            for (Map.Entry<EntityFlag, Boolean> flag : flags.entrySet()) {
+                if (Boolean.TRUE.equals(flag.getValue())
+                        && raised.size() < MAX_DESCRIBED_ENTITY_FIELDS) {
+                    raised.add(flag.getKey().name());
+                }
+            }
+            text.append("; flags ").append(raised.isEmpty() ? "none" : String.join(",", raised));
+        }
+        return text.toString();
+    }
+
+    /** How many data fields and how many raised flags one description names. */
+    private static final int MAX_DESCRIBED_ENTITY_FIELDS = 24;
+
+    /** Text on one line, bounded, so a hologram's own newlines cannot break up a log line. */
+    private static String quotedOneLine(String text) {
+        String flattened = text.replace("\n", "\\n").replace("\r", "");
+        return '"' + (flattened.length() > 120 ? flattened.substring(0, 120) + "..." : flattened)
+                + '"';
     }
 
     /**
@@ -3146,7 +3752,7 @@ final class JavaPlaySession {
         ItemStack stack;
         BedrockEntityTracker.Tracked tracked;
         synchronized (bedrockLock) {
-            stack = inventory.translate(packet.getItemInHand()).orElse(null);
+            stack = inventory.translateForDisplay(packet.getItemInHand()).orElse(null);
             if (stack == null) {
                 // An item this edition has no counterpart for. Drawing an empty entity would be a
                 // stack the player cannot see and cannot explain; the log names it once.
@@ -3207,9 +3813,248 @@ final class JavaPlaySession {
                 // already tracked, furnishes them too.
                 channel.write(encoder.entityItem(tracked.entityId(), carried));
             }
+            // For the same reason: a name tag, a hologram's words and a mob's flags are what the
+            // thing looks like, and a rejoin has to draw them again along with the body.
+            sendAppearance(tracked, tracked.appearance());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }
+    }
+
+    /**
+     * Tells the Java client what one entity looks like.
+     *
+     * <p>A text display is furnished differently from everything else and the difference is not
+     * cosmetic: its words are a data field, so a text display sent without them draws <em>nothing at
+     * all</em>, exactly as an item entity with no item does. Everything else gets its name tag, its
+     * flags, and the silence a Bedrock backend asked for.
+     */
+    private void sendAppearance(BedrockEntityTracker.Tracked tracked,
+            BedrockEntityAppearance appearance) {
+        if (appearance == null || appearance.isNothing()) {
+            return;
+        }
+        try {
+            if (tracked.isTextDisplay()) {
+                if (!appearance.hasName()) {
+                    // Its words have not arrived yet. A display with no text draws nothing, which is
+                    // what the backend is drawing too; the next entity-data packet gives it its line.
+                    return;
+                }
+                Float scale = appearance.scale();
+                channel.write(encoder.textDisplay(
+                        tracked.entityId(),
+                        BedrockChatText.convert(appearance.name(), null),
+                        scale == null ? 1.0F : Math.min(scale, MAX_TEXT_DISPLAY_SCALE),
+                        TEXT_DISPLAY_LINE_WIDTH));
+                return;
+            }
+            // A Java name tag is one line and a backend's may be several. The rows are split off
+            // the built component rather than the string it was built from, for the reason spelled
+            // out on Java776Text.lines(): a break can be an escape inside a rawtext and so not be
+            // in the string at all.
+            Java776Text name = appearance.hasName()
+                    ? BedrockChatText.convert(appearance.name(), null)
+                    : null;
+            List<Java776Text> rows = name == null ? List.of() : name.lines();
+            // With the pack the tag draws its own rows and the whole name rides on the body, so one
+            // entity carries a name of any number of rows; without it the rows above the last are
+            // stood up one entity each. Passing no rows to the one takes down the other's, so a
+            // player who has just finished loading the pack is not left holding both.
+            boolean onTheTag = rows.size() <= 1 || packLoaded;
+            syncNameLines(tracked, onTheTag ? List.of() : rows, appearance);
+            byte[] packet = encoder.entityAppearance(
+                    tracked.entityId(),
+                    // The backend's own flags and no others. Nothing is raised here that the backend
+                    // did not raise: an entity it never called invisible is drawn.
+                    appearance.mentionsSharedFlags() ? appearance.javaSharedFlags() : null,
+                    // The last line, which is the one that sits closest to the body - a Bedrock tag
+                    // reads downwards from its top line and a Java one hangs just above the head.
+                    name == null ? null
+                            : onTheTag ? laidOut(rows, name) : rows.get(rows.size() - 1),
+                    // Whether the packet speaks about the name at all. A backend that takes a name
+                    // off an entity has to be able to take it off, and "absent" is not "blank" -
+                    // which is why this is its own flag rather than a null check. Reading it as one
+                    // was a real fault: this backend sends an empty name with every spawn, so every
+                    // entity was answered with a name-clearing packet and nothing else, and the
+                    // flags and the gravity below were never sent at all.
+                    appearance.nameSet(),
+                    // Whether the tag stays up is the backend's word too. The two editions differ
+                    // about the default and the crossing is in the record, not here.
+                    appearance.wantsNameShown(),
+                    appearance.silent(),
+                    appearance.javaNoGravity());
+            if (packet != null) {
+                channel.write(packet);
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw what an entity looks like: " + exception);
+        }
+    }
+
+    /**
+     * The most rows one name tag is stood up as entities, when there is no pack to draw them.
+     *
+     * <p>A bound rather than a rule: the row count comes off the wire and each row costs an entity
+     * on this path. The pack's path has its own bound and pays no entities for it.
+     */
+    private static final int MAX_NAME_LINES = 16;
+
+
+    /** Java's shared-flags bit for an entity that draws no body. */
+    private static final int JAVA_FLAG_INVISIBLE = 0x20;
+
+    /**
+     * Draws the lines of a name tag above the last one entity each, and takes back any no longer
+     * needed.
+     *
+     * <p><b>This is the fallback and no longer the usual path.</b> Java's renderer never splits a
+     * name tag - a break in one reaches the font as a character it has no glyph for and is drawn as
+     * the box kept for exactly that - so a Java server has always stood one entity per line instead.
+     * The pack draws the rows on the tag itself now, one entity instead of several, and this is what
+     * a client without the pack still gets. It is also what draws the tag while the pack is still on
+     * its way, which is why both paths stay live rather than one being settled on at join.
+     *
+     * <p>The body carries the last row itself and these carry the rest, each a name tag's height
+     * above the one below, so the tag reads downwards the way the backend wrote it. They are this
+     * side's own scaffolding: invisible, weightless, and standing for nothing the backend spawned.
+     *
+     * @param rows every row of the name, or none at all to take the scaffolding back down
+     */
+    private void syncNameLines(BedrockEntityTracker.Tracked tracked, List<Java776Text> rows,
+            BedrockEntityAppearance appearance) throws IOException {
+        int wanted = Math.min(Math.max(0, rows.size() - 1), MAX_NAME_LINES);
+        int[] existing = tracked.nameLines();
+        if (existing.length != wanted) {
+            if (existing.length > 0) {
+                List<Integer> gone = new ArrayList<>(existing.length);
+                for (int id : existing) {
+                    gone.add(id);
+                }
+                tracked.setNameLines(BedrockEntityTracker.NO_NAME_LINES);
+                channel.write(encoder.removeEntities(gone));
+            }
+            int[] allocated = new int[wanted];
+            boolean room = true;
+            synchronized (bedrockLock) {
+                for (int index = 0; index < wanted; index++) {
+                    allocated[index] = entities.allocateEntityId();
+                    room = room && allocated[index] >= 0;
+                }
+            }
+            if (!room) {
+                logOnce("name line cap", "has drawn as many entities as it will and cannot stand"
+                        + " another line of a name tag");
+                return;
+            }
+            tracked.setNameLines(allocated);
+            for (int index = 0; index < wanted; index++) {
+                channel.write(encoder.addEntity(
+                        allocated[index],
+                        UUID.nameUUIDFromBytes(("endlinkjava:name-line:" + tracked.entityId() + ":"
+                                + index).getBytes(StandardCharsets.UTF_8)),
+                        tracked.entityType(),
+                        tracked.x(),
+                        nameLineY(tracked, wanted + 1, index),
+                        tracked.z(),
+                        0F,
+                        0F,
+                        0F,
+                        0));
+            }
+        }
+        int[] drawn = tracked.nameLines();
+        for (int index = 0; index < drawn.length && index < rows.size(); index++) {
+            byte[] furnished = encoder.entityAppearance(
+                    drawn[index],
+                    // Invisible, because a line of a name tag is words rather than a thing. That is
+                    // this side's own scaffolding and not a claim about the backend's entity, which
+                    // is drawn exactly as the backend declared it.
+                    JAVA_FLAG_INVISIBLE,
+                    rows.get(index),
+                    true,
+                    Boolean.TRUE,
+                    appearance.silent(),
+                    Boolean.TRUE);
+            if (furnished != null) {
+                channel.write(furnished);
+            }
+        }
+        sendNameLinePositions(tracked);
+    }
+
+    /** Where one line of a name tag stands: a line's height above the one below it. */
+    private static double nameLineY(BedrockEntityTracker.Tracked tracked, int lineCount, int index) {
+        return tracked.y() + (lineCount - 1 - index) * NAME_TAG_LINE_HEIGHT;
+    }
+
+    /**
+     * How tall one line of a Java name tag is in the world, in blocks.
+     *
+     * <p>{@code EntityRenderer.NAMETAG_SCALE} is {@code 0.025} and the font's line height is nine
+     * pixels, so one line occupies {@code 0.225} of a block. Read off the game rather than eyeballed,
+     * which is what makes a three-line tag look like one block of text rather than three tags that
+     * happen to be near each other. {@code -Dendlinkjava.nameLineHeight=} retunes it.
+     */
+    private static final double NAME_TAG_LINE_HEIGHT =
+            positiveProperty("endlinkjava.nameLineHeight", 0.225);
+
+    /** Puts every line of a name tag back over the body once the body has moved. */
+    private void sendNameLinePositions(BedrockEntityTracker.Tracked tracked) throws IOException {
+        int[] lines = tracked.nameLines();
+        for (int index = 0; index < lines.length; index++) {
+            channel.write(encoder.entityPositionSync(
+                    lines[index],
+                    tracked.x(),
+                    nameLineY(tracked, lines.length + 1, index),
+                    tracked.z(),
+                    0F,
+                    0F,
+                    false));
+        }
+    }
+
+
+    /**
+     * Where a hologram's text wraps, in pixels.
+     *
+     * <p>Bedrock's floating text does not wrap at all - a server writes its own line breaks - so
+     * this is set wide enough that a line a server meant as one line stays one line.
+     */
+    private static final int TEXT_DISPLAY_LINE_WIDTH = 1_000;
+
+    /** A ceiling on a backend's scale, so a bad value cannot fill a player's screen. */
+    private static final float MAX_TEXT_DISPLAY_SCALE = 16.0F;
+
+    /**
+     * What the backend now says one of its entities looks like.
+     *
+     * <p>Deltas, all of them: a packet that carries a name and nothing else must not be read as one
+     * that turned every flag off. What is accumulated on the tracked entity is what is sent.
+     */
+    private void onBackendEntityData(SetEntityDataPacket packet) {
+        BedrockEntityAppearance update = BedrockEntityAppearance.read(packet.getMetadata());
+        if (update.isNothing()) {
+            return;
+        }
+        BedrockEntityTracker.Tracked tracked;
+        BedrockEntityAppearance appearance;
+        synchronized (bedrockLock) {
+            if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+                // The player's own. Their name tag is their tab list entry and their flags are their
+                // own client's business; nothing here belongs to them.
+                return;
+            }
+            tracked = entities.byRuntimeId(packet.getRuntimeEntityId());
+            if (tracked == null) {
+                return;
+            }
+            appearance = tracked.updateAppearance(update);
+            if (!joined) {
+                return;
+            }
+        }
+        sendAppearance(tracked, appearance);
     }
 
     /** Everything already tracked when the client finally joined, drawn at once. */
@@ -3254,11 +4099,42 @@ final class JavaPlaySession {
     private double anchorOffset(long runtimeEntityId) {
         synchronized (bedrockLock) {
             BedrockEntityTracker.Tracked tracked = entities.byRuntimeId(runtimeEntityId);
-            return tracked == null || tracked.entityType() == playerEntityType
-                    ? BEDROCK_EYE_HEIGHT
-                    : 0;
+            if (tracked == null || tracked.entityType() == playerEntityType) {
+                return BEDROCK_EYE_HEIGHT;
+            }
+            return tracked.isTextDisplay() ? -textDisplayLift() : 0;
         }
     }
+
+    /**
+     * How far above the backend's own position a hologram's words are drawn, in blocks.
+     *
+     * <p>The two editions anchor floating text differently and neither is wrong. Bedrock's is a name
+     * tag, drawn above the head of an entity that has one; Java's text display draws at the entity's
+     * own position. Sending the backend's position through unchanged therefore puts every line of a
+     * plaza's signage lower than the server put it, by whatever that entity's height is - which is
+     * not on the wire and is not the same for every kind.
+     *
+     * <p>So it is one number, and one an operator can move. The default is what a name tag sits at
+     * above a marker entity with no body worth speaking of, which is what a hologram is; a backend
+     * that hangs its text off something taller wants a larger one.
+     * {@code -Dendlinkjava.textDisplayLift=} sets it without a rebuild.
+     */
+    private static double textDisplayLift() {
+        String configured = System.getProperty("endlinkjava.textDisplayLift");
+        if (configured == null) {
+            return DEFAULT_TEXT_DISPLAY_LIFT;
+        }
+        try {
+            double value = Double.parseDouble(configured.trim());
+            return Double.isFinite(value) && Math.abs(value) <= 16 ? value
+                    : DEFAULT_TEXT_DISPLAY_LIFT;
+        } catch (NumberFormatException exception) {
+            return DEFAULT_TEXT_DISPLAY_LIFT;
+        }
+    }
+
+    private static final double DEFAULT_TEXT_DISPLAY_LIFT = 0.6;
 
     private void onEntityDelta(MoveEntityDeltaPacket packet) {
         Set<MoveEntityDeltaPacket.Flag> flags = packet.getFlags();
@@ -3312,6 +4188,9 @@ final class JavaPlaySession {
             if (turned) {
                 channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
             }
+            if (moved) {
+                sendNameLinePositions(tracked);
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not move an entity: " + exception);
         }
@@ -3319,19 +4198,40 @@ final class JavaPlaySession {
 
     /** One entity leaving. The removal names the unique id, where movement names the runtime one. */
     private void onRemoveEntity(RemoveEntityPacket packet) {
-        int entityId;
+        List<Integer> drawn;
         synchronized (bedrockLock) {
-            entityId = entities.remove(packet.getUniqueEntityId());
+            BedrockEntityTracker.Tracked tracked = entities.remove(packet.getUniqueEntityId());
             profileNames.remove(packet.getUniqueEntityId());
-            if (entityId < 0 || !joined) {
+            if (tracked == null || !joined) {
                 return;
             }
+            drawn = drawnEntityIds(tracked);
         }
         try {
-            channel.write(encoder.removeEntities(List.of(entityId)));
+            channel.write(encoder.removeEntities(drawn));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not remove an entity: " + exception);
         }
+    }
+
+    /**
+     * Every Java entity that draws one of the backend's: its body, and a line of its name tag each.
+     *
+     * <p>One backend entity is usually one Java entity and sometimes several, because a Java name
+     * tag is one line and a backend's may be three. Anything that removes or moves the body has to
+     * do the same to the rest of it.
+     */
+    private static List<Integer> drawnEntityIds(BedrockEntityTracker.Tracked tracked) {
+        int[] lines = tracked.nameLines();
+        if (lines.length == 0) {
+            return List.of(tracked.entityId());
+        }
+        List<Integer> ids = new ArrayList<>(lines.length + 1);
+        ids.add(tracked.entityId());
+        for (int line : lines) {
+            ids.add(line);
+        }
+        return List.copyOf(ids);
     }
 
     private void sendTabListAdditions(List<TabListEntry> entries) {
@@ -3480,6 +4380,10 @@ final class JavaPlaySession {
         // The respawn above carried the mode, and a Java client derives that mode's abilities from
         // one exactly as it does from a join, so only what the backend added to them is resent.
         writePlayerAbilities();
+        // Java rebuilds the player behind a respawn and the bar goes with it, so the level is
+        // restated here rather than waited for: the next backend states its attributes when it
+        // feels like it, and until then a player who had thirty levels has none.
+        writeExperience();
         if (inventoryKnown) {
             sendWholeInventory();
             channel.write(encoder.setHeldSlot(heldHotbarSlot));
@@ -3879,8 +4783,8 @@ final class JavaPlaySession {
             return;
         }
         synchronized (bedrockLock) {
-            pendingContainer =
-                    new PendingContainer(containerId, packet.getType(), System.nanoTime());
+            pendingContainer = new PendingContainer(containerId, packet.getType(),
+                    chestlikeAt(packet.getBlockPosition()), System.nanoTime());
         }
     }
 
@@ -3935,7 +4839,7 @@ final class JavaPlaySession {
                 pendingType = pending.type();
                 Optional<BedrockContainerWindow> opened = BedrockContainerWindow.open(
                         containerId, javaWindowIdFor(containerId), pending.type(), contents.size(),
-                        facts, inventory);
+                        pending.block(), facts, inventory);
                 if (opened.isEmpty()) {
                     unmodelled = true;
                     window = null;
@@ -3950,11 +4854,13 @@ final class JavaPlaySession {
             }
         }
         if (unmodelled) {
-            // A furnace, an anvil, a merchant: a window whose slots each mean something, laid out
-            // differently on the two editions. Drawing it as a chest would let the player put an
-            // item into a slot that means something else, so it is refused outright - and the
-            // backend is told, or it would go on believing the player has it open.
-            logUnhandled("backend container kind " + containerId);
+            // A brewing stand, a smithing table, a merchant: a window whose slots each mean
+            // something, laid out differently on the two editions and with no slot mapping worked
+            // out yet. Drawing it as a chest would let the player put an item into a slot that means
+            // something else, so it is refused outright - and the backend is told, or it would go on
+            // believing the player has it open.
+            logOnce("backend container kind " + pendingType, describeRefusedContainer(
+                    pendingType, contents));
             refuseBackendContainer(containerId, pendingType);
             return;
         }
@@ -3968,12 +4874,59 @@ final class JavaPlaySession {
         showContainerWindow(window, newlyOpened);
     }
 
-    /** Writes a whole container's contents, which is what a backend sends when it opens one. */
+    /**
+     * Writes a whole container's contents, which is what a backend sends when it opens one.
+     *
+     * <p>The list is in the container's own order, which is not the order the Java menu draws its
+     * slots in: an anvil sends its two inputs and its result where Java wants input, additional,
+     * result, and a loom sends banner, dye and pattern where Java wants the same three followed by
+     * a slot the backend never states. So each entry is placed by the layout rather than by its
+     * index. See {@link BedrockContainerWindow.Address}.
+     */
+    /**
+     * What a refused container held, said once per kind.
+     *
+     * <p>The two things a refused kind needs before it can be drawn are how many slots the backend
+     * states and which of them is which, and this line carries both: a run of identifiers in the
+     * container's own order, which is the order an {@code InventoryContentPacket} carries. Put a
+     * different item in each slot with the backend's own command and this line reads the layout
+     * straight off - which is the whole of what is still missing for a brewing stand and a smithing
+     * table, and is otherwise a session with a real client and a packet capture.
+     *
+     * <p>Bounded and named rather than dumped: the identifier and the count are what decide a
+     * layout, and the rest of an item is somebody's lore.
+     */
+    private static String describeRefusedContainer(ContainerType type, List<ItemData> contents) {
+        StringBuilder line = new StringBuilder("was shown a backend container it will not draw: ")
+                .append(type).append(" of ").append(contents.size()).append(", holding");
+        for (int index = 0; index < contents.size() && index < MAX_DESCRIBED_CONTAINER_SLOTS; index++) {
+            ItemData item = contents.get(index);
+            line.append(' ').append(index).append('=');
+            if (item == null || item.isNull() || item.getCount() <= 0) {
+                line.append("empty");
+                continue;
+            }
+            line.append(item.getDefinition() == null ? "?" : item.getDefinition().getIdentifier())
+                    .append('x').append(item.getCount());
+        }
+        return line.toString();
+    }
+
+    /** How many of a refused container's slots are named, which is more than any of them has. */
+    private static final int MAX_DESCRIBED_CONTAINER_SLOTS = 16;
+
     private void fillContainerLocked(BedrockContainerWindow window, List<ItemData> contents) {
-        for (int index = 0; index < window.size(); index++) {
-            ItemData item = index < contents.size() ? contents.get(index) : null;
+        for (int slot = 0; slot < window.size(); slot++) {
+            window.set(slot, null);
+        }
+        for (int index = 0; index < contents.size(); index++) {
+            OptionalInt windowSlot = window.windowSlotOfContentIndex(index);
+            if (windowSlot.isEmpty()) {
+                continue;
+            }
+            ItemData item = contents.get(index);
             noteUntranslatedItem(item);
-            window.set(index, item);
+            window.set(windowSlot.getAsInt(), item);
         }
     }
 
@@ -4009,6 +4962,69 @@ final class JavaPlaySession {
                     window.javaWindowId(), inventoryStateId(), contents, carried));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not open a container window: " + exception);
+        }
+        if (open) {
+            sendOpeningWindowData(window);
+        }
+    }
+
+    /**
+     * One of the open window's own numbers: a furnace's fire, an anvil's cost, a beacon's level.
+     *
+     * <p>A Java client draws every one of these from the menu's own little array of shorts and draws
+     * <em>nothing</em> where it has not been told - so a furnace that really was smelting showed a
+     * cold fire and a motionless arrow, and a beacon with a payment in it kept its buttons grey.
+     * Both editions number these their own way, which is the same shape of problem as the slots and
+     * is answered by the same kind of table: {@link BedrockContainerWindow.WindowData}.
+     *
+     * <p>A property this side has no Java home for is named once and dropped, rather than written
+     * into whatever Java property happens to share its number - which would be a fire gauge fed by a
+     * fuel counter.
+     */
+    private void onBackendContainerData(ContainerSetDataPacket packet) {
+        int windowId;
+        int javaProperty;
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.bedrockContainerId() != (packet.getWindowId() & 0xff)) {
+                return;
+            }
+            OptionalInt java = open.data().javaProperty(packet.getProperty());
+            if (java.isEmpty()) {
+                // The list of what to map next, and the only thing that says a backend really sends
+                // it. Named per kind and per property rather than per packet: a furnace sends these
+                // every tick it burns.
+                logOnce("container data " + open.type() + " " + packet.getProperty(),
+                        "was sent a " + open.type() + " window number it does not draw: property "
+                                + packet.getProperty() + " = " + packet.getValue());
+                return;
+            }
+            windowId = open.javaWindowId();
+            javaProperty = java.getAsInt();
+        }
+        sendWindowData(windowId, javaProperty, packet.getValue());
+    }
+
+    /** One window number, which is one small packet and never worth batching. */
+    private void sendWindowData(int windowId, int property, int value) {
+        try {
+            channel.write(encoder.containerSetData(windowId, property, value));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a container property: " + exception);
+        }
+    }
+
+    /**
+     * The numbers a window needs that the backend never sends.
+     *
+     * <p>One so far, and it is the one that decides whether a furnace's arrow moves at all: Java
+     * divides how far a smelt has got by how long it takes, and Bedrock never states the second
+     * because its own client knows it. See {@link BedrockContainerWindow.WindowData}.
+     */
+    private void sendOpeningWindowData(BedrockContainerWindow window) {
+        int[] pairs = window.data().onOpen();
+        for (int index = 0; index + 1 < pairs.length; index += 2) {
+            sendWindowData(window.javaWindowId(), pairs[index], pairs[index + 1]);
         }
     }
 
@@ -4064,6 +5080,8 @@ final class JavaPlaySession {
                 // Every plan still to run was worked out inside a window that is no longer there.
                 abandonItemRequestsLocked();
                 inventory.holdOnCursor(null);
+                typedItemName = "";
+                enchantOptions = List.of();
             }
         }
         if (closing == null) {
@@ -4129,9 +5147,12 @@ final class JavaPlaySession {
                 logUnhandled("backend container " + packet.getContainerId());
                 return;
             }
-            if (slot < 0 || slot >= open.size()) {
+            // The slot is the container's own index, which is the Java menu's only for a chest.
+            OptionalInt drawnAt = open.windowSlotOfContentIndex(slot);
+            if (drawnAt.isEmpty()) {
                 return;
             }
+            slot = drawnAt.getAsInt();
             noteUntranslatedItem(packet.getItem());
             open.set(slot, packet.getItem());
             takePredictedInventoryChange();
@@ -4269,6 +5290,7 @@ final class JavaPlaySession {
             carried = inventory.cursorStack();
         }
         writeWindow(PLAYER_WINDOW, contents, carried);
+        notePlaceholderItems();
     }
 
     /**
@@ -4457,7 +5479,31 @@ final class JavaPlaySession {
         // is every placement that worked before this, so nothing that worked stops working, and it
         // is wrong only where the block being aimed at is one a placement would have replaced.
         int clickedId = bedrockIdAt(use.blockX(), use.blockY(), use.blockZ());
-        Vector3i where = clickedId != 0
+        // The fallback below is a placement's fallback and only a placement's. Re-aiming one step
+        // off the face is a block going into the empty space beside the one that was clicked, which
+        // is what a placement means anyway - but a use that places nothing is the player *opening*
+        // the block they are looking at, and moving that click one step off the face aims it at the
+        // air above a furnace. The backend then discards the whole transaction and the window never
+        // opens, with nothing said anywhere.
+        //
+        // That is what a live test found: a row of blocks where everything at x<=63 opened and
+        // nothing at x>=64 did, which is a chunk boundary - the column holding the second half was
+        // not in the kept set, so every id in it came back unknown and every activation in it was
+        // re-aimed into the air. A furnace, a blast furnace, a smoker and an enchanting table all
+        // failed together for that one reason and none of them for a reason of their own.
+        //
+        // Whether the item can place anything is the backend's own field rather than a judgement
+        // here; see BedrockItemActions.placesABlock.
+        boolean placing = BedrockItemActions.placesABlock(held);
+        if (clickedId == 0 && !placing) {
+            // Named once rather than silent. A use that names a block the backend does not agree is
+            // there is discarded whole, so if this line appears and the window still does not open,
+            // the block id is the thing to chase and not the container code.
+            logOnce("use on an unnamed block",
+                    "used a block this side could not name, which happens where the column holding"
+                            + " it is not one of the " + BEDROCK_COLUMNS + " kept around the player");
+        }
+        Vector3i where = clickedId != 0 || !placing
                 ? Vector3i.from(use.blockX(), use.blockY(), use.blockZ())
                 : Vector3i.from(
                         use.blockX() + FACE_X[use.face()],
@@ -4650,6 +5696,148 @@ final class JavaPlaySession {
         driveItemRequests();
     }
 
+    /**
+     * The name typed into an anvil.
+     *
+     * <p>Held rather than sent. Bedrock has no packet for renaming: the name travels beside the
+     * request that takes the result, in a list of its own that the craft action points into - so
+     * there is nothing to do here but remember it until the player clicks the result.
+     *
+     * <p>This is the whole of why an anvil looked as though it worked and did not. A Java client
+     * draws the renamed result itself the moment the text changes, without waiting for any server,
+     * and the name was going nowhere - so the item that came back was the one the backend still had.
+     */
+    private void onJavaRenameItem(Java776Packets.RenameItem rename) {
+        synchronized (bedrockLock) {
+            typedItemName = rename.name() == null ? "" : rename.name();
+        }
+    }
+
+    /**
+     * A button inside a window rather than a slot of it.
+     *
+     * <p>Nothing here yet acts on one, and the line is the list of what to build next: an enchanting
+     * table's three offers, a loom's patterns, a stonecutter's list and a beacon's effects are all
+     * buttons, and none of them is a click on a slot. What this does do is stop the click being
+     * silently swallowed by the decoder's default case, which is where it went until now.
+     */
+    private void onJavaContainerButtonClick(Java776Packets.ContainerButtonClick button) {
+        BedrockPacket request;
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.javaWindowId() != button.containerId()
+                    || open.type() != ContainerType.ENCHANTMENT) {
+                // A loom's patterns, a stonecutter's list and a beacon's effects are buttons too and
+                // none of them is built. Named rather than swallowed.
+                logOnce("container button " + (open == null ? "none" : open.type()),
+                        "pressed a button inside a window nothing acts on yet: "
+                                + (open == null ? "no window" : open.type().toString())
+                                + " button " + button.buttonId());
+                return;
+            }
+            request = enchantRequestLocked(open, button.buttonId());
+            if (request == null) {
+                return;
+            }
+        }
+        notePredictedInventoryChange();
+        frontend.sendToProxy(request);
+    }
+
+    /**
+     * The three offers an enchanting table is showing, which the backend states and nothing read.
+     *
+     * <p>Java carries them as the menu's own numbers rather than as slots: three level costs, a
+     * seed, three enchantment ids and three levels. The costs are what a player actually chooses on
+     * - the button is enabled by the cost and the player's own level - so the three that matter
+     * cross exactly. The enchantment ids are the *clue* shown on hover, and are sent as
+     * {@link #NO_ENCHANTMENT_CLUE} because the Bedrock id of an enchantment is not the Java one and
+     * nothing on this wire states the pair. A vanilla table shows no clue until the player has the
+     * levels either, so this is the same screen with one tooltip missing rather than a wrong one.
+     */
+    private void onBackendEnchantOptions(PlayerEnchantOptionsPacket packet) {
+        int windowId;
+        int[] data;
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.type() != ContainerType.ENCHANTMENT) {
+                return;
+            }
+            enchantOptions = List.copyOf(packet.getOptions());
+            windowId = open.javaWindowId();
+            data = new int[JAVA_ENCHANT_PROPERTIES];
+            java.util.Arrays.fill(data, 0);
+            for (int offer = 0; offer < JAVA_ENCHANT_OFFERS; offer++) {
+                data[JAVA_ENCHANT_CLUE + offer] = NO_ENCHANTMENT_CLUE;
+            }
+            for (int offer = 0; offer < JAVA_ENCHANT_OFFERS
+                    && offer < enchantOptions.size(); offer++) {
+                data[offer] = enchantOptions.get(offer).getCost();
+            }
+        }
+        for (int property = 0; property < data.length; property++) {
+            sendWindowData(windowId, property, data[property]);
+        }
+    }
+
+    /**
+     * The request that takes one of the three offers.
+     *
+     * <p>Every field is the shape a real 1.26.44 client sent on this wire, and two of them would not
+     * have been guessed: <b>only the item is consumed, never the lapis</b> - the backend takes that
+     * itself - and <b>the enchanted item goes back into the table's own item slot</b> rather than to
+     * the cursor, which is where a Bedrock player then picks it up from.
+     *
+     * <pre>
+     * CRAFT_RECIPE recipeNetworkId=3790 crafts=1
+     * CRAFT_RESULTS_DEPRECATED timesCrafted=1 results=[the enchanted item]
+     * CONSUME count=1 from=ENCHANTING_INPUT[14] netId=501
+     * PLACE   count=1 from=CREATED_OUTPUT[50] netId=-611 to=ENCHANTING_INPUT[14] netId=-611
+     * </pre>
+     *
+     * <p>The recipe network id is the offer's own {@code enchantNetId}, which is why the offers have
+     * to be remembered rather than only drawn.
+     */
+    private BedrockPacket enchantRequestLocked(BedrockContainerWindow window, int offer) {
+        if (offer < 0 || offer >= enchantOptions.size()) {
+            return null;
+        }
+        ItemData item = window.rawItem(JAVA_ENCHANT_ITEM_SLOT);
+        if (item == null || item.isNull() || item.getCount() <= 0) {
+            return null;
+        }
+        BedrockInventory.BedrockSlot address =
+                window.slotAddress(JAVA_ENCHANT_ITEM_SLOT).orElse(null);
+        if (address == null) {
+            return null;
+        }
+        ItemStackRequestSlotData slot = BedrockItemActions.slot(
+                address.container(), address.slot(), item.getNetId());
+        int requestId = nextItemRequestId;
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window,
+                List.of(new PositionBefore(JAVA_ENCHANT_ITEM_SLOT, item)));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(requestId,
+                BedrockItemActions.craftRecipe(enchantOptions.get(offer).getEnchantNetId(), 1),
+                BedrockItemActions.consume(1, slot),
+                BedrockItemActions.transfer(1, BedrockItemActions.createdOutput(requestId),
+                        BedrockItemActions.slot(address.container(), address.slot(), requestId)));
+    }
+
+    /** Java's enchanting menu carries ten numbers: three costs, a seed, three clues, three levels. */
+    private static final int JAVA_ENCHANT_PROPERTIES = 10;
+    /** How many offers an enchanting table shows, on both editions. */
+    private static final int JAVA_ENCHANT_OFFERS = 3;
+    /** Where the three clue enchantment ids begin in that run of ten. */
+    private static final int JAVA_ENCHANT_CLUE = 4;
+    /** What Java draws for a clue it has not been given, which is nothing at all. */
+    private static final int NO_ENCHANTMENT_CLUE = -1;
+    /** The item being enchanted, which Java draws first and Bedrock calls ENCHANTING_INPUT. */
+    private static final int JAVA_ENCHANT_ITEM_SLOT = 0;
+
     /** The window a Java container id names, or null when the client named one this side has not opened. */
     private JavaWindow windowById(int javaWindowId) {
         if (javaWindowId == PLAYER_WINDOW) {
@@ -4737,6 +5925,16 @@ final class JavaPlaySession {
             return;
         }
         currentWindow = window;
+        BedrockContainerWindow.Combiner combiner = window instanceof BedrockContainerWindow container
+                ? container.combiner()
+                : null;
+        if (combiner != null && click.slot() == combiner.resultSlot()) {
+            // An anvil's result is not a stack in a slot: nothing was ever put there, and taking it
+            // is the backend making it. Read before the comparison below, which would see an item
+            // arriving from nowhere and refuse the whole click.
+            planCombinerCraftLocked(click);
+            return;
+        }
         JavaWindow.CraftingGrid grid = window.craftingGrid().orElse(null);
         if (grid != null && click.slot() == JavaWindow.JAVA_RESULT_SLOT) {
             // Not a stack moving out of a slot: nothing was ever in that slot, and taking what it
@@ -4783,10 +5981,133 @@ final class JavaPlaySession {
         currentMoves = batches;
     }
 
+    /**
+     * A click on the result of an anvil, which is one craft and never more than one.
+     *
+     * <p>Unlike a crafting table there is no counting to do: an anvil makes one thing out of what is
+     * in it, and shift-clicking it makes that one thing too.
+     */
+    private void planCombinerCraftLocked(ContainerClick click) {
+        int destination = click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
+                ? WindowClickPlan.ANYWHERE
+                : WindowClickPlan.CURSOR;
+        // What the client says it will be holding, which is the only statement of how many there
+        // are: the result slot is empty on this side because the backend never fills it.
+        int count = click.carried() == null || !click.carried().present()
+                ? 1
+                : Math.max(1, click.carried().count());
+        currentMoves = List.of(List.of(
+                new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, count, false)));
+    }
+
+    /**
+     * The request an anvil's result is taken with.
+     *
+     * <p>Every field is the shape a real 1.26.44 client sent on this wire, which is three actions
+     * and no fourth - there is no {@code CRAFT_RESULTS_DEPRECATED} echo here, though every other
+     * craft carries one. The typed name rides in the request rather than in the action.
+     */
+    private BedrockPacket sendCombinerCraftLocked(
+            BedrockContainerWindow window, WindowClickPlan.Move move) {
+        BedrockContainerWindow.Combiner combiner = window.combiner();
+        if (combiner == null) {
+            return null;
+        }
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        List<PositionBefore> undo = new ArrayList<>();
+        actions.add(BedrockItemActions.craftRecipeOptional(0, 0));
+        // How many are being taken is decided before anything is spent, because for one shape of
+        // craft it is also how many are spent. See `consumed` below.
+        int count = Math.max(1, move.count());
+        List<Integer> occupied = new ArrayList<>();
+        for (int inputSlot : combiner.inputSlots()) {
+            ItemData held = window.rawItem(inputSlot);
+            if (held != null && !held.isNull() && held.getCount() > 0) {
+                occupied.add(inputSlot);
+            }
+        }
+        if (occupied.isEmpty()) {
+            // A result taken out of an empty anvil, which the client drew and the backend will not
+            // honour. Nothing is sent and the window is put back.
+            return null;
+        }
+        /*
+         * A rename spends the whole stack and a repair spends one of each.
+         *
+         * An anvil holding one item and a typed name renames every one of them in a single craft on
+         * both editions - sixty-two sheets of paper go in and sixty-two come out - and the take this
+         * side is answering carries all sixty-two, because that is what the Java client says it will
+         * be holding. Consuming one against a take of sixty-two is not a request any backend will
+         * honour, and that is exactly what a live test found: a single item renamed and a stack did
+         * nothing at all.
+         *
+         * Making both ends one is the wrong fix and worth naming: it renames one sheet out of
+         * sixty-two and silently eats the other sixty-one.
+         *
+         * Anything with a second input is a different craft - two items in and one out - so it
+         * spends one of each, which is what every other combiner window does as well.
+         */
+        boolean renameOnly = combiner.named() && occupied.size() == 1;
+        int consumed = renameOnly ? count : 1;
+        ItemData first = null;
+        for (int inputSlot : occupied) {
+            ItemData held = window.rawItem(inputSlot);
+            ItemStackRequestSlotData from = addressLocked(window, inputSlot, held);
+            if (from == null) {
+                return null;
+            }
+            if (first == null) {
+                first = held;
+            }
+            int spend = Math.min(consumed, held.getCount());
+            actions.add(BedrockItemActions.consume(spend, from));
+            undo.add(new PositionBefore(inputSlot, held));
+            int remaining = held.getCount() - spend;
+            setAtLocked(window, inputSlot,
+                    remaining <= 0 ? null : held.toBuilder().count(remaining).build());
+        }
+        int destination = move.to() == WindowClickPlan.ANYWHERE
+                ? whereACraftFitsLocked(window, first)
+                : move.to();
+        if (destination == NOWHERE) {
+            return null;
+        }
+        int requestId = nextItemRequestId;
+        ItemData landing = itemAtLocked(window, destination);
+        ItemStackRequestSlotData to = addressLocked(window, destination, landing);
+        if (to == null) {
+            return null;
+        }
+        actions.add(BedrockItemActions.transfer(
+                count, BedrockItemActions.createdOutput(requestId), to));
+        undo.add(new PositionBefore(destination, landing));
+        // What lands is the input under the name that was typed, written out in full here rather
+        // than waited for. The backend answers an accepted rename with `result=OK` and *no changed
+        // slot*, and says nothing about the inventory afterwards - the corrected stack arrives only
+        // with the next container it opens. A live test found exactly that: the renamed item came
+        // out under its old name and stayed wrong until the anvil was opened again.
+        ItemData landed = combiner.named()
+                ? BedrockItemText.renamed(first, typedItemName)
+                : first;
+        setAtLocked(window, destination, landed.toBuilder().count(count).build());
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        String[] filterStrings = combiner.named()
+                ? new String[] {typedItemName == null ? "" : typedItemName}
+                : new String[0];
+        return BedrockItemActions.request(
+                requestId, filterStrings, actions.toArray(new ItemStackRequestAction[0]));
+    }
+
     /** One position of a window as a Java client would draw it, the cursor included. */
     private WindowClickPlan.Stack stackOfLocked(JavaWindow window, int position) {
         ItemData item = itemAtLocked(window, position);
-        return inventory.translate(item)
+        // What the client was actually sent for this position, placeholder and all: a click is
+        // matched against what it can see, not against what the backend really holds.
+        return inventory.translateForDisplay(item)
                 .map(stack -> WindowClickPlan.Stack.of(stack.itemId(), stack.count()))
                 .orElse(WindowClickPlan.Stack.EMPTY);
     }
@@ -4834,6 +6155,9 @@ final class JavaPlaySession {
      */
     private BedrockPacket sendMovesLocked(JavaWindow window, List<WindowClickPlan.Move> batch) {
         if (batch.size() == 1 && batch.get(0).from() == WindowClickPlan.CRAFTED) {
+            if (window instanceof BedrockContainerWindow container && container.combiner() != null) {
+                return sendCombinerCraftLocked(container, batch.get(0));
+            }
             return sendCraftLocked(window, batch.get(0));
         }
         List<ItemStackRequestAction> actions = new ArrayList<>(batch.size());
@@ -6052,12 +7376,24 @@ final class JavaPlaySession {
             return;
         }
         boolean changed = false;
+        boolean experienceChanged = false;
         boolean died = false;
         synchronized (bedrockLock) {
             for (AttributeData attribute : packet.getAttributes()) {
                 String name = attribute.getName();
                 if (name == null) {
                     continue;
+                }
+                if (reportedAttributes.size() < MAX_REPORTED_ATTRIBUTES
+                        && reportedAttributes.add(name)) {
+                    // Named once each, whether it is read or not. Half of what Java draws lives in
+                    // these - the armour bar, the air bubbles, a raised maximum health - and this
+                    // is the only thing that says which of them a backend really sends, and with
+                    // what in it. It is also what settles which of the three numbers is which when
+                    // a value looks wrong.
+                    safeLog("EndlinkJava player attribute " + name + " = " + attribute.getValue()
+                            + " (min " + attribute.getMinimum()
+                            + ", max " + attribute.getMaximum() + ")");
                 }
                 if (dead && HEALTH_ATTRIBUTE.equals(name)) {
                     // Only while dead, where it is rare and worth reading: a backend hands the
@@ -6083,6 +7419,16 @@ final class JavaPlaySession {
                         saturation = Math.max(0F, attribute.getValue());
                         changed |= was != saturation;
                     }
+                    case LEVEL_ATTRIBUTE -> {
+                        int was = experienceLevel;
+                        experienceLevel = Math.max(0, Math.round(attribute.getValue()));
+                        experienceChanged |= was != experienceLevel;
+                    }
+                    case EXPERIENCE_ATTRIBUTE -> {
+                        float was = experienceProgress;
+                        experienceProgress = Math.max(0F, Math.min(1F, attribute.getValue()));
+                        experienceChanged |= was != experienceProgress;
+                    }
                     default -> {
                     }
                 }
@@ -6098,7 +7444,21 @@ final class JavaPlaySession {
         if (changed) {
             writeHealth();
         }
+        if (experienceChanged) {
+            writeExperience();
+        }
     }
+
+    /** The player attributes named in the log so far, so each is named once and not per tick. */
+    private final java.util.Set<String> reportedAttributes = new java.util.LinkedHashSet<>();
+
+    /** How many distinct attribute names are remembered for the log. */
+    private static final int MAX_REPORTED_ATTRIBUTES = 64;
+
+    /** Bedrock's name for the experience level, the number drawn over the bar. */
+    private static final String LEVEL_ATTRIBUTE = "minecraft:player.level";
+    /** Bedrock's name for how far across the bar the player is, which it sends as a fraction. */
+    private static final String EXPERIENCE_ATTRIBUTE = "minecraft:player.experience";
 
     /** Bedrock's name for the hearts. */
     private static final String HEALTH_ATTRIBUTE = "minecraft:health";
@@ -6112,6 +7472,73 @@ final class JavaPlaySession {
     private static int clampFood(float value) {
         return Math.max(0, Math.min(20, Math.round(value)));
     }
+
+    /**
+     * Sends the experience bar and the level as they now stand.
+     *
+     * <p>The total is the one number neither edition sends. Bedrock's {@code player.experience} is
+     * the fraction of the current level and nothing more, so nothing on this wire says how much has
+     * been earned altogether - and Java's packet carries it. What goes out is the total a vanilla
+     * server would have for a player standing at this level and this fraction, worked out from the
+     * game's own step, which is the same number and not a guess at one.
+     */
+    private void writeExperience() {
+        int level;
+        float progress;
+        synchronized (bedrockLock) {
+            level = experienceLevel;
+            progress = experienceProgress;
+        }
+        try {
+            channel.write(encoder.setExperience(progress, level, totalExperience(level, progress)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player's experience: " + exception);
+        }
+    }
+
+    /**
+     * Every point a player at this level and this far across the bar would have earned.
+     *
+     * <p>Summed one level at a time from {@link #experienceForLevel(int)} rather than from a closed
+     * form: the closed form is three quadratics with a break at 15 and another at 30, and the sum is
+     * the definition rather than a rearrangement of it.
+     */
+    private static int totalExperience(int level, float progress) {
+        int bounded = Math.max(0, Math.min(MAX_EXPERIENCE_LEVEL, level));
+        long total = 0;
+        for (int step = 0; step < bounded; step++) {
+            total += experienceForLevel(step);
+        }
+        total += Math.round(progress * experienceForLevel(bounded));
+        return (int) Math.min(Integer.MAX_VALUE, total);
+    }
+
+    /**
+     * How many points it takes to get from one level to the next, which is the game's own step.
+     *
+     * <p>Read out of {@code Player.getXpNeededForNextLevel} in the pinned 26.2 client jar, which is
+     * not obfuscated: three cases with the breaks at 15 and 30. Not written from memory - this is
+     * a number a player counts.
+     */
+    private static int experienceForLevel(int level) {
+        if (level >= 30) {
+            return 112 + (level - 30) * 9;
+        }
+        if (level >= 15) {
+            return 37 + (level - 15) * 5;
+        }
+        return 7 + level * 2;
+    }
+
+    /**
+     * As high a level as this side will count a total for.
+     *
+     * <p>Bedrock has no cap of its own, and the sum above is a loop: a backend that sets a player's
+     * level to a million would cost a million steps at every attribute packet. Past this the level
+     * itself is still sent exactly - it is only the total that stops growing, and nothing vanilla
+     * draws the total.
+     */
+    private static final int MAX_EXPERIENCE_LEVEL = 24_791;
 
     /** Sends the hearts and the hunger bar as they now stand. */
     private void writeHealth() {
@@ -7037,6 +8464,23 @@ final class JavaPlaySession {
         }
         if (inventory.translate(item).isEmpty()) {
             logUnhandled("Bedrock item with no Java counterpart: " + BedrockInventory.nameOf(item));
+        }
+        notePlaceholderItems();
+    }
+
+    /**
+     * Names each of the backend's own items the first time it is drawn as a placeholder.
+     *
+     * <p>Not a fault - the item is drawn, with its own name on it - but it is the list an operator
+     * needs to write mapping lines against, and it is the one that says which of the palette a
+     * player actually meets rather than which of it exists.
+     */
+    private void notePlaceholderItems() {
+        for (String identifier : inventory.placeholderItems()) {
+            if (reportedPlaceholderItems.add(identifier)) {
+                safeLog("EndlinkJava drew the backend's own item " + identifier
+                        + " as a placeholder carrying its own name");
+            }
         }
     }
 

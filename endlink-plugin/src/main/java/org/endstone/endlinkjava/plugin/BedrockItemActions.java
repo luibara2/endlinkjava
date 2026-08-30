@@ -15,6 +15,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemSt
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ConsumeAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeOptionalAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.DropAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
@@ -183,7 +184,7 @@ final class BedrockItemActions {
      * chest are opened by a use that has never carried a legacy request and has always worked, and
      * a use that claimed an inventory change where none happens would be a new way to be wrong.
      */
-    private static boolean placesABlock(ItemData item) {
+    static boolean placesABlock(ItemData item) {
         return item != null && !item.isNull() && item.getBlockDefinition() != null;
     }
 
@@ -371,8 +372,23 @@ final class BedrockItemActions {
      * they never repeat.
      */
     static ItemStackRequestPacket request(int requestId, ItemStackRequestAction... actions) {
+        return request(requestId, NO_FILTER_STRINGS, actions);
+    }
+
+    /** A request with no text in it, which is every request but an anvil's and a cartography table's. */
+    private static final String[] NO_FILTER_STRINGS = new String[0];
+
+    /**
+     * A request carrying text the server has to check before it will honour it.
+     *
+     * <p>The one text there is here is the name typed into an anvil. The backend filters it - a
+     * server may refuse a word - and the action names it by its position in this list rather than
+     * carrying it, so the two have to travel together.
+     */
+    static ItemStackRequestPacket request(
+            int requestId, String[] filterStrings, ItemStackRequestAction... actions) {
         ItemStackRequestPacket packet = new ItemStackRequestPacket();
-        packet.getRequests().add(new ItemStackRequest(requestId, actions, new String[0]));
+        packet.getRequests().add(new ItemStackRequest(requestId, actions, filterStrings));
         return packet;
     }
 
@@ -421,6 +437,27 @@ final class BedrockItemActions {
      */
     static ItemStackRequestAction craftRecipe(int recipeNetworkId, int crafts) {
         return new CraftRecipeAction(recipeNetworkId, crafts);
+    }
+
+    /**
+     * The action an anvil's result is taken with, which is a craft with no recipe behind it.
+     *
+     * <p>Read off a real 1.26.44 client renaming an item on this wire. The whole request is three
+     * actions and no more - there is no {@code CRAFT_RESULTS_DEPRECATED} echo here, which every
+     * other craft carries:
+     *
+     * <pre>
+     * CRAFT_RECIPE_OPTIONAL recipeNetworkId=0 filteredStringIndex=0
+     * CONSUME count=1 from=ANVIL_INPUT[1] netId=116
+     * PLACE   count=1 from=CREATED_OUTPUT[50] netId=-311 to=HOTBAR_AND_INVENTORY[5]
+     * </pre>
+     *
+     * <p>The name is not in the action. It is in the <em>request</em>, in a list of its own, and the
+     * action points at it by index - which is why {@link #request(int, String[],
+     * ItemStackRequestAction...)} exists beside the ordinary one.
+     */
+    static ItemStackRequestAction craftRecipeOptional(int recipeNetworkId, int filteredStringIndex) {
+        return new CraftRecipeOptionalAction(recipeNetworkId, filteredStringIndex);
     }
 
     /**

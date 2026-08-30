@@ -1,0 +1,60 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-generated-font",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-font.txt",
+  "description": "How wide the Java client draws each glyph, and which cell of which sheet it is drawn from. The advances let this side measure a line the way the game measures one, which is what centres a row; the cells let a generated resource pack declare the same glyphs again at a higher baseline, which is the only way Java draws a second line where it draws one.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-client-font",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/2dc72797acbc1b63fc16a11c4ac393605f453754/client.jar",
+      "revision": "sha1:2dc72797acbc1b63fc16a11c4ac393605f453754",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "2dc72797acbc1b63fc16a11c4ac393605f453754"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJava776Font.java",
+    "tool_revision": "procedure:java-776-font-v1",
+    "command": "java tools/GenerateJava776Font.java --client-jar <26.2.jar> --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-font.txt",
+    "environment": "JDK 21, reading the hash-pinned official client jar; the jar is never committed",
+    "steps": [
+      "Refuse to run unless the client jar is the pinned 26.2 artifact by SHA-1.",
+      "Read assets/minecraft/font/include/default.json and include/space.json, following a reference provider to the file it names, and refuse any provider type that is not bitmap or space - the shape of the font changing is something that must stop the build rather than pass quietly.",
+      "For each bitmap provider, read the texture named by the provider and measure each cell the way BitmapProvider.Definition.getActualGlyphWidth does: scan inwards from the cell's right edge for the first column holding any non-transparent pixel and take that column plus one, or zero for an empty cell. The advance is then (int)(0.5 + actualWidth * scale) + 1, where scale is the provider's declared height over the cell's pixel height.",
+      "Keep the FIRST provider that holds a codepoint, which is what FontSet does when it walks its providers - the space provider is declared before the sheets, which is why a space is four wide rather than the one its empty cell in the ASCII sheet would give.",
+      "Emit one line per codepoint carrying its advance and the sheet, row and column it lives in, plus one line per sheet naming its texture path, height, baseline and grid. No glyph image is read out and no texture is copied.",
+      "Assert the result against widths every player has seen for a decade - a capital A six, an i two, an l three - which is what says the measuring rule was read correctly."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "688acbdb68f61d7eb1c43d6ab631c41e1777d3aec31317bc76dc64bb2810ff47",
+    "size_bytes": 39069
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "repository maintainer, recorded 2026-08-30",
+    "reviewed_on": "2026-08-30",
+    "redistribution_approved": true,
+    "notes": "Numbers only: an advance and a grid position per codepoint. The advances ship in the plugin so a row can be centred; the cell positions are written into a resource pack so the client can find the same glyphs at a raised baseline. No glyph image is carried in either - the pack names the textures the client already has, by the paths it already knows them by. The maintainer chose this over shipping our own glyphs, which would need no Mojang data but would not match the game's own typeface."
+  }
+}

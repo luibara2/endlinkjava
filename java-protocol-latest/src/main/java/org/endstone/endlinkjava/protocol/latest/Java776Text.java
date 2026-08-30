@@ -35,6 +35,14 @@ public final class Java776Text {
     private final boolean underlined;
     private final boolean strikethrough;
     private final boolean obfuscated;
+    /**
+     * The font this is drawn with, or null for the client's own.
+     *
+     * <p>Only ever set by {@link Java776TextRows}, and only to a font an operator's resource pack
+     * supplies. A client without that pack draws the text in its default font instead, which is why
+     * nothing composes a component naming one until the client has said the pack loaded.
+     */
+    private final String font;
     private final List<Java776Text> extra;
 
     private Java776Text(
@@ -47,6 +55,7 @@ public final class Java776Text {
             boolean underlined,
             boolean strikethrough,
             boolean obfuscated,
+            String font,
             List<Java776Text> extra
     ) {
         this.literal = literal;
@@ -58,13 +67,14 @@ public final class Java776Text {
         this.underlined = underlined;
         this.strikethrough = strikethrough;
         this.obfuscated = obfuscated;
+        this.font = font;
         this.extra = List.copyOf(extra);
     }
 
     /** Plain text, rendered exactly as given. */
     public static Java776Text literal(String text) {
         return new Java776Text(Objects.requireNonNull(text, "text"), null, List.of(), null,
-                false, false, false, false, false, List.of());
+                false, false, false, false, false, null, List.of());
     }
 
     /**
@@ -77,13 +87,13 @@ public final class Java776Text {
      */
     public static Java776Text translatable(String key, List<Java776Text> arguments) {
         return new Java776Text(null, Objects.requireNonNull(key, "key"), arguments, null,
-                false, false, false, false, false, List.of());
+                false, false, false, false, false, null, List.of());
     }
 
     /** This component with {@code color} applied, or with none when it is null. */
     public Java776Text withColor(String value) {
         return new Java776Text(literal, translate, with, value,
-                bold, italic, underlined, strikethrough, obfuscated, extra);
+                bold, italic, underlined, strikethrough, obfuscated, font, extra);
     }
 
     public Java776Text withFormats(
@@ -94,17 +104,188 @@ public final class Java776Text {
             boolean isObfuscated
     ) {
         return new Java776Text(literal, translate, with, color,
-                isBold, isItalic, isUnderlined, isStrikethrough, isObfuscated, extra);
+                isBold, isItalic, isUnderlined, isStrikethrough, isObfuscated, font, extra);
     }
 
     /** This component followed by {@code parts}, which inherit nothing from it that it has not set. */
     public Java776Text withExtra(List<Java776Text> parts) {
         return new Java776Text(literal, translate, with, color,
-                bold, italic, underlined, strikethrough, obfuscated, parts);
+                bold, italic, underlined, strikethrough, obfuscated, font, parts);
+    }
+
+    /** This component drawn with {@code name}, which a resource pack has to supply. */
+    public Java776Text withFont(String name) {
+        return new Java776Text(literal, translate, with, color,
+                bold, italic, underlined, strikethrough, obfuscated, name, extra);
     }
 
     public boolean hasExtra() {
         return !extra.isEmpty();
+    }
+
+    /**
+     * This component with every line break in it turned into a space, throughout.
+     *
+     * <p>For the places Java draws on one line and cannot be argued with: the action bar, a title
+     * and a subtitle, and a name tag. Each is drawn by a call that never splits, so a line break
+     * reaches the font as a character it has no glyph for and comes out as the small box a missing
+     * glyph is drawn as - which is what a player sees, rather than a second line. <b>No resource
+     * pack changes that</b>: a pack supplies glyphs, and where a line ends is layout.
+     *
+     * <p>A space keeps every word, which is the half of it that can be kept. Where more than that is
+     * wanted - a hologram of three lines - the answer is more than one thing to draw it with, and
+     * that is the caller's problem rather than this one's.
+     *
+     * <p>Recursive, because a line break can be in any part of a tree: a Bedrock rawtext arrives as
+     * a run of parts and the break is as likely to be in the third as the first.
+     */
+    public Java776Text singleLine() {
+        String flattened = literal == null ? null : flatten(literal);
+        String flattenedKey = translate == null ? null : flatten(translate);
+        List<Java776Text> flattenedWith = singleLine(with);
+        List<Java776Text> flattenedExtra = singleLine(extra);
+        if (flattened == literal && flattenedKey == translate
+                && flattenedWith == with && flattenedExtra == extra) {
+            return this;
+        }
+        return new Java776Text(flattened, flattenedKey, flattenedWith, color,
+                bold, italic, underlined, strikethrough, obfuscated, font, flattenedExtra);
+    }
+
+    /** The same list with every part flattened, or the list itself when none of them changed. */
+    private static List<Java776Text> singleLine(List<Java776Text> parts) {
+        List<Java776Text> flattened = null;
+        for (int index = 0; index < parts.size(); index++) {
+            Java776Text part = parts.get(index);
+            Java776Text single = part.singleLine();
+            if (single != part && flattened == null) {
+                flattened = new ArrayList<>(parts);
+            }
+            if (flattened != null) {
+                flattened.set(index, single);
+            }
+        }
+        return flattened == null ? parts : List.copyOf(flattened);
+    }
+
+    private static String flatten(String text) {
+        if (text.indexOf('\n') < 0 && text.indexOf('\r') < 0) {
+            return text;
+        }
+        return text.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ');
+    }
+
+    /**
+     * This component as one component per line, split wherever its text breaks.
+     *
+     * <p><b>The split has to happen here rather than on the string it was built from.</b> A Bedrock
+     * message often arrives as rawtext - JSON with the break written inside a string as an escape -
+     * so the raw message holds no line break at all and only the built component does. Splitting the
+     * string found nothing and the break survived all the way to the client, which drew it as the
+     * box a font has for a character it cannot print.
+     *
+     * <p>Style is carried into every row. A component's parts inherit from the one above them, so
+     * the tree is first flattened into runs of text each carrying the style that actually applies to
+     * it, and each row is then rebuilt out of the runs that fall in it. A translation key is one run
+     * and is never split: what it stands for is the receiving client's business, not this side's.
+     *
+     * @return one component per line, never empty; a component with no break in it is one row
+     */
+    public List<Java776Text> lines() {
+        List<Java776Text> runs = new ArrayList<>();
+        collectRuns(this, this, runs);
+
+        List<List<Java776Text>> rows = new ArrayList<>();
+        List<Java776Text> row = new ArrayList<>();
+        for (Java776Text run : runs) {
+            if (run.literal == null) {
+                row.add(run);
+                continue;
+            }
+            String[] pieces = run.literal.split("\\r?\\n", -1);
+            for (int index = 0; index < pieces.length; index++) {
+                if (index > 0) {
+                    rows.add(List.copyOf(row));
+                    row = new ArrayList<>();
+                }
+                if (!pieces[index].isEmpty()) {
+                    row.add(run.withLiteral(pieces[index]));
+                }
+            }
+        }
+        rows.add(List.copyOf(row));
+
+        List<Java776Text> lines = new ArrayList<>(rows.size());
+        for (List<Java776Text> parts : rows) {
+            lines.add(parts.size() == 1 && !parts.get(0).hasExtra()
+                    ? parts.get(0)
+                    : literal("").withExtra(parts));
+        }
+        return List.copyOf(lines);
+    }
+
+    /** The tree as a flat run of styled pieces, each carrying the style that applies to it. */
+    private static void collectRuns(Java776Text node, Java776Text style, List<Java776Text> runs) {
+        Java776Text applied = style.styleOf(node);
+        if (node.literal != null && !node.literal.isEmpty()) {
+            runs.add(applied.withLiteral(node.literal));
+        } else if (node.translate != null) {
+            runs.add(applied.withTranslate(node.translate, node.with));
+        }
+        for (Java776Text part : node.extra) {
+            collectRuns(part, applied, runs);
+        }
+    }
+
+    /** This style with anything the child sets of its own written over it. */
+    private Java776Text styleOf(Java776Text child) {
+        return new Java776Text(null, null, List.of(),
+                child.color != null ? child.color : color,
+                child.bold || bold,
+                child.italic || italic,
+                child.underlined || underlined,
+                child.strikethrough || strikethrough,
+                child.obfuscated || obfuscated,
+                child.font != null ? child.font : font,
+                List.of());
+    }
+
+    private Java776Text withLiteral(String text) {
+        return new Java776Text(text, null, List.of(), color,
+                bold, italic, underlined, strikethrough, obfuscated, font, List.of());
+    }
+
+    private Java776Text withTranslate(String key, List<Java776Text> arguments) {
+        return new Java776Text(null, key, arguments, color,
+                bold, italic, underlined, strikethrough, obfuscated, font, List.of());
+    }
+
+    /**
+     * How wide this is drawn, in pixels, with {@code inheritedBold} as the boldness around it.
+     *
+     * <p>Only boldness changes a width, and a part inherits its parent's unless it sets its own -
+     * which is Java's own rule for a component tree. Package-private and taking the font rather than
+     * finding one, so the font stays the thing that knows about widths and this stays the thing that
+     * knows about the tree.
+     */
+    int measure(Java776Font font, boolean inheritedBold) {
+        boolean isBold = bold || inheritedBold;
+        int width = 0;
+        if (literal != null) {
+            width += font.width(literal, isBold);
+        }
+        if (translate != null) {
+            // A key this side cannot resolve is drawn as the key, which is what a client does with
+            // one it does not know either.
+            width += font.width(translate, isBold);
+            for (Java776Text argument : with) {
+                width += argument.measure(font, isBold);
+            }
+        }
+        for (Java776Text part : extra) {
+            width += part.measure(font, isBold);
+        }
+        return width;
     }
 
     /**
@@ -135,7 +316,7 @@ public final class Java776Text {
 
     /** Whether this is text and nothing else: no style, no arguments and nothing after it. */
     private boolean isPlainLiteral() {
-        return literal != null && color == null && extra.isEmpty()
+        return literal != null && color == null && font == null && extra.isEmpty()
                 && !bold && !italic && !underlined && !strikethrough && !obfuscated;
     }
 
@@ -152,6 +333,9 @@ public final class Java776Text {
         }
         if (color != null) {
             writeString(output, "color", color);
+        }
+        if (font != null) {
+            writeString(output, "font", font);
         }
         writeFlag(output, "bold", bold);
         writeFlag(output, "italic", italic);

@@ -8,8 +8,10 @@ import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerId;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerSlotType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.Java776Text;
 
 import java.util.Arrays;
 import java.util.List;
@@ -88,6 +90,15 @@ final class BedrockInventory implements JavaWindow {
     static final int BEDROCK_CARRIED_SLOTS = 36;
 
     private final Java776Facts facts;
+    /** What the operator says the backend's own items should be drawn as, empty when they said nothing. */
+    private final EndlinkJavaContent content;
+    /**
+     * The backend's item identifiers that this side has no Java item for, in the order they were met.
+     *
+     * <p>Kept so the log can name them once each rather than at every slot, and bounded because it
+     * is filled from the wire.
+     */
+    private final java.util.Set<String> placeholders = new java.util.LinkedHashSet<>();
     private final ItemStack[] slots = new ItemStack[JAVA_SLOTS];
     /**
      * What the backend actually sent for each slot, kept beside the translation.
@@ -117,8 +128,26 @@ final class BedrockInventory implements JavaWindow {
     private boolean known;
 
     BedrockInventory(Java776Facts facts) {
-        this.facts = facts;
+        this(facts, EndlinkJavaContent.empty(), null);
     }
+
+    BedrockInventory(Java776Facts facts, EndlinkJavaContent content) {
+        this(facts, content, null);
+    }
+
+    BedrockInventory(Java776Facts facts, EndlinkJavaContent content, java.util.function.Consumer<String> log) {
+        this.facts = facts;
+        this.content = content == null ? EndlinkJavaContent.empty() : content;
+        this.log = log == null ? message -> { } : log;
+    }
+
+    /**
+     * Where a line about an item this side could not fully translate goes.
+     *
+     * <p>Nothing by default: an inventory is built in tests as well as in a session, and a test that
+     * has to be given a logger to hold an item would be the wrong way round.
+     */
+    private final java.util.function.Consumer<String> log;
 
     /** Whether the backend has said anything about the inventory or the held slot. */
     boolean isKnown() {
@@ -162,7 +191,7 @@ final class BedrockInventory implements JavaWindow {
 
     /** What is on the cursor as a Java client draws it, or null for an empty cursor. */
     ItemStack cursorStack() {
-        return translate(cursor).orElse(null);
+        return translateForDisplay(cursor).orElse(null);
     }
 
     /**
@@ -361,7 +390,7 @@ final class BedrockInventory implements JavaWindow {
             return OptionalInt.empty();
         }
         known = true;
-        ItemStack translated = translate(item).orElse(null);
+        ItemStack translated = translateForDisplay(item).orElse(null);
         ItemStack previous = slots[javaSlot];
         raw[javaSlot] = item;
         if (java.util.Objects.equals(previous, translated)) {
@@ -372,14 +401,22 @@ final class BedrockInventory implements JavaWindow {
     }
 
     /**
-     * One Bedrock item as a Java one, or empty for a slot that holds nothing and for an item this
-     * edition has no counterpart for.
+     * One Bedrock item as the Java item it really is, or empty when this edition has no such item.
      *
      * <p>The join is by identifier. Bedrock names an item on the wire and Java names it by a numeric
      * id, and the two editions agree on the great majority of those names, so the generated item
-     * table answers most of them outright. What it cannot answer - a Bedrock-only item, or one of the
-     * handful whose names genuinely differ - comes back empty and is named once in the log rather
-     * than guessed at, because an item drawn as the wrong item is worse than an empty slot.
+     * table answers most of them outright. What it cannot answer - a Bedrock-only item, or one a
+     * server defined for itself - comes back empty here.
+     *
+     * <p><b>Empty, and not a placeholder, because this is the answer everything that reasons about
+     * an item uses.</b> A recipe's ingredient, a recipe's result, the ingredient a craft has to find
+     * in the pack: for all of those "no Java item" is a fact and a stand-in is a lie that gets acted
+     * on. A recipe book listing a recipe whose ingredient is really a placeholder would tell a player
+     * they can make something out of paper. {@link #translateForDisplay} is the one for a slot a
+     * player looks at.
+     *
+     * <p>The name and the lore are carried either way. Bedrock puts both in the item's own NBT and
+     * both were dropped, so a compass a backend renamed "Server Selector" arrived as a plain compass.
      */
     Optional<ItemStack> translate(ItemData item) {
         if (item == null || item.isNull() || item.getCount() <= 0) {
@@ -389,21 +426,147 @@ final class BedrockInventory implements JavaWindow {
         if (definition == null) {
             return Optional.empty();
         }
+        String backendIdentifier = definition.getIdentifier();
         // Nearly always the identifier it arrived with. The exceptions are the items Bedrock never
         // flattened - one bed with its colour in the damage value where Java has sixteen - which
         // find no Java item at all under the name they came in with.
-        String identifier =
-                BedrockItemNames.javaIdentifier(definition.getIdentifier(), item.getDamage());
-        if (identifier == null || identifier.isEmpty() || "minecraft:air".equals(identifier)) {
+        String identifier = BedrockItemNames.javaIdentifier(backendIdentifier, item.getDamage());
+        if ("minecraft:air".equals(identifier) || "minecraft:air".equals(backendIdentifier)) {
             return Optional.empty();
         }
-        OptionalInt javaId = facts.itemId(identifier);
+        OptionalInt javaId = identifier == null || identifier.isEmpty()
+                ? OptionalInt.empty()
+                : facts.itemId(identifier);
         if (javaId.isEmpty()) {
             return Optional.empty();
         }
-        int count = Math.min(item.getCount(),
+        return Optional.of(new ItemStack(
+                javaId.getAsInt(),
+                count(item),
+                BedrockItemText.displayName(item),
+                BedrockItemText.lore(item),
+                null,
+                enchantments(item),
+                wear(item)));
+    }
+
+    /**
+     * The enchantments on one stack, in Java's own numbering, and a log line for any this side
+     * cannot name.
+     *
+     * <p>An unnamed one is dropped rather than guessed at - see {@link BedrockEnchantments} - and
+     * the log line is the only thing that says a backend really sends it, which is what the table
+     * is grown from. Each id is named once per session rather than once per slot: a full inventory
+     * redraw carries the same sword forty times.
+     */
+    private List<ItemEnchantment> enchantments(ItemData item) {
+        List<BedrockEnchantments.BedrockEnchantment> carried = BedrockEnchantments.raw(item);
+        if (carried.isEmpty()) {
+            return List.of();
+        }
+        for (BedrockEnchantments.BedrockEnchantment entry : carried) {
+            if (BedrockEnchantments.javaName(entry.id()) != null) {
+                continue;
+            }
+            if (unnamedEnchantments.size() < MAX_REPORTED_ENCHANTMENTS
+                    && unnamedEnchantments.add(entry.id())) {
+                log.accept("EndlinkJava was sent an enchantment id it has no name for: "
+                        + entry.id() + " level " + entry.level()
+                        + " on " + nameOf(item));
+            }
+        }
+        return BedrockEnchantments.translate(
+                item, name -> facts.enchantmentId(name).orElse(-1));
+    }
+
+    /**
+     * How worn the item is, or zero for an item whose damage value is not wear at all.
+     *
+     * <p>Bedrock's damage field carries two unrelated things - a sword's wear and a bed's colour -
+     * and {@link BedrockItemNames} is the one place that knows which items use it as a name. The
+     * wildcard value a recipe uses to mean "any of them" is not a number of hit points either.
+     */
+    private static int wear(ItemData item) {
+        if (item == null || item.getDefinition() == null) {
+            return 0;
+        }
+        int damage = item.getDamage();
+        if (damage <= 0 || damage == BedrockItemNames.ANY_DAMAGE) {
+            return 0;
+        }
+        return BedrockItemNames.damageNamesTheItem(item.getDefinition().getIdentifier()) ? 0 : damage;
+    }
+
+    /** The Bedrock enchantment ids named in the log so far, so each is named once and not per slot. */
+    private final java.util.Set<Integer> unnamedEnchantments = new java.util.LinkedHashSet<>();
+
+    /** How many distinct unnamed enchantment ids are remembered for the log. */
+    private static final int MAX_REPORTED_ENCHANTMENTS = 256;
+
+    /**
+     * One Bedrock item as something to <em>draw in a slot</em>, which is never nothing.
+     *
+     * <p>An item this edition has no counterpart for is drawn as a placeholder rather than left as an
+     * empty square. That used to be the other way round on the reasoning that a wrong item is worse
+     * than an empty slot, and that was right while the placeholder would have been anonymous: a
+     * server's coin, its dungeon key and its menu compass would have been three identical sheets of
+     * paper. It is a different trade once the slot carries the item's own name and lore, which
+     * Bedrock has been sending all along. An empty slot tells a player nothing and cannot be clicked;
+     * a named placeholder is at least the truth about what is there, and an operator can map it to
+     * something better.
+     */
+    Optional<ItemStack> translateForDisplay(ItemData item) {
+        Optional<ItemStack> exact = translate(item);
+        if (exact.isPresent()) {
+            return exact;
+        }
+        if (item == null || item.isNull() || item.getCount() <= 0
+                || item.getDefinition() == null) {
+            return Optional.empty();
+        }
+        String backendIdentifier = item.getDefinition().getIdentifier();
+        if (backendIdentifier == null || backendIdentifier.isEmpty()
+                || "minecraft:air".equals(backendIdentifier)) {
+            return Optional.empty();
+        }
+        OptionalInt placeholderId = facts.itemId(content.item(backendIdentifier).value());
+        if (placeholderId.isEmpty()) {
+            placeholderId = facts.itemId(EndlinkJavaContent.DEFAULT_ITEM);
+        }
+        if (placeholderId.isEmpty()) {
+            return Optional.empty();
+        }
+        if (placeholders.size() < MAX_REPORTED_PLACEHOLDER_ITEMS) {
+            placeholders.add(backendIdentifier);
+        }
+        Java776Text name = BedrockItemText.displayName(item);
+        return Optional.of(new ItemStack(
+                placeholderId.getAsInt(),
+                count(item),
+                // With no name of its own a placeholder would be an anonymous sheet of paper. The
+                // identifier is not a nice name but it is the true one, and it is what an operator
+                // needs to see to write a mapping line for it.
+                name != null ? name : Java776Text.literal(backendIdentifier),
+                BedrockItemText.lore(item),
+                content.itemModel(backendIdentifier),
+                enchantments(item),
+                wear(item)));
+    }
+
+    private static int count(ItemData item) {
+        return Math.min(item.getCount(),
                 org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.MAX_ITEM_COUNT);
-        return Optional.of(new ItemStack(javaId.getAsInt(), count));
+    }
+
+    /** How many distinct placeholder item identifiers are remembered for the log. */
+    private static final int MAX_REPORTED_PLACEHOLDER_ITEMS = 128;
+
+    /**
+     * The backend item identifiers drawn as placeholders so far, for the log and for an operator
+     * writing mapping lines.
+     */
+    java.util.Set<String> placeholderItems() {
+        return java.util.Set.copyOf(placeholders);
     }
 
     /**

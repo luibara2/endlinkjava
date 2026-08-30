@@ -1234,6 +1234,33 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Container Set Data {@code 0x13}: one numbered property of the open window.
+     *
+     * <p>This is the half of a window that is not slots: a furnace's fire and its arrow, a beacon's
+     * level, an anvil's cost in levels, a brewing stand's bubbles. A Java client draws every one of
+     * them from a small array of shorts belonging to the menu, and draws nothing at all where it has
+     * not been told - which is why a furnace that really was smelting drew a cold fire and a still
+     * arrow, and why a beacon with a payment in it kept its buttons greyed out.
+     *
+     * <p>The id and the value are each a short and are the menu's own numbering, not Bedrock's. See
+     * {@link org.endstone.endlinkjava.plugin.BedrockContainerWindow} for the join between the two,
+     * which is different for every kind of window.
+     *
+     * <p>The shape is the game's own: the container id is written as a VarInt and both the id and
+     * the value as shorts, read out of {@code ClientboundContainerSetDataPacket.write} in the pinned
+     * client. The packet id is the game's own registration order, which reproduces
+     * {@code container_close} 0x11, {@code container_set_content} 0x12 and
+     * {@code container_set_slot} 0x14 - three ids this project already knew were right.
+     */
+    public byte[] containerSetData(int containerId, int id, int value) throws JavaProtocolException {
+        if (containerId < 0) {
+            throw new IllegalArgumentException("a container id cannot be negative");
+        }
+        return packet(0x13, output ->
+                output.writeVarInt(containerId).writeShort(id).writeShort(value));
+    }
+
     /** Container Set Slot {@code 0x14}: one slot. The slot index is a short, not a varint. */
     public byte[] containerSetSlot(int containerId, int stateId, int slot, ItemStack item)
             throws JavaProtocolException {
@@ -1334,6 +1361,47 @@ public final class Java776ClientboundEncoder {
     }
 
     /**
+     * Set Experience {@code 0x67}: the green bar, the number over it, and the total behind both.
+     *
+     * <p>Bedrock has no such packet. The level and the progress towards the next one are two more
+     * named entries of {@code UpdateAttributesPacket} - {@code player.level} and
+     * {@code player.experience} - so a translation that reads no attributes leaves a Java player
+     * with no bar and no number at all, however much a backend has given them. That is not only a
+     * missing decoration: an enchanting table states its three costs in levels, so a player who
+     * cannot see their level cannot read the only number the table offers them.
+     *
+     * <p>The order on the wire is not the order the fields are declared in, which is the kind of
+     * thing only the codec says: {@code write} puts the progress first, then the <em>level</em>,
+     * then the total, while the class declares progress, total, level. Read out of
+     * {@code ClientboundSetExperiencePacket.write} in the pinned client jar.
+     *
+     * <p>The total is what the {@code /xp} readout and the death drop are counted from, and Bedrock
+     * does not send it either - {@code player.experience} is the fraction of the current level, not
+     * a running count. What is sent here is the total implied by the level and the fraction, which
+     * is the same number a vanilla server would have.
+     *
+     * @param progress how far across the bar, 0..1
+     * @param level    the number drawn over the bar
+     * @param total    every point earned since the last death
+     */
+    public byte[] setExperience(float progress, int level, int total) throws JavaProtocolException {
+        if (!Float.isFinite(progress)) {
+            throw new IllegalArgumentException("progress must be finite");
+        }
+        if (level < 0) {
+            throw new IllegalArgumentException("level cannot be negative");
+        }
+        if (total < 0) {
+            throw new IllegalArgumentException("total cannot be negative");
+        }
+        float bounded = Math.max(0F, Math.min(1F, progress));
+        return packet(0x67, output -> output
+                .writeFloat(bounded)
+                .writeVarInt(level)
+                .writeVarInt(total));
+    }
+
+    /**
      * Set Health {@code 0x68}: the hearts, the hunger bar and the saturation behind it.
      *
      * <p>Bedrock does not send this. Health is an <em>attribute</em> there - one entry of
@@ -1406,6 +1474,252 @@ public final class Java776ClientboundEncoder {
     private static final int ITEM_STACK_SERIALIZER = 7;
     /** The index that ends an entity data list, which is not an index. */
     private static final int END_OF_ENTITY_DATA = 0xFF;
+
+    // The rest of the entity data indices and serializer ids this writes. Every one was read out of
+    // the pinned 26.2 client jar with `javap -c` rather than assumed, and two of them would have
+    // been wrong if they had been: `Entity` defines its eight fields in one order, and
+    // `EntityDataSerializers` *registers* its serializers in an order that is not the order it
+    // declares them in, so BOOLEAN is 8 and not the 10 its field position suggests. ITEM_STACK
+    // above, at 7, is the same derivation and is already known correct on the wire, which is what
+    // says the derivation is right.
+
+    /** {@code EntityDataSerializers.BYTE}, the first registered. */
+    private static final int BYTE_SERIALIZER = 0;
+    /** {@code EntityDataSerializers.COMPONENT}, the sixth registered. */
+    private static final int COMPONENT_SERIALIZER = 5;
+    /** {@code EntityDataSerializers.OPTIONAL_COMPONENT}, the seventh registered. */
+    private static final int OPTIONAL_COMPONENT_SERIALIZER = 6;
+    /** {@code EntityDataSerializers.BOOLEAN}, registered ninth though it is declared eleventh. */
+    private static final int BOOLEAN_SERIALIZER = 8;
+    /** {@code EntityDataSerializers.VECTOR3}: three floats. */
+    private static final int VECTOR3_SERIALIZER = 39;
+
+    /** {@code Entity.DATA_SHARED_FLAGS_ID}: on fire, crouching, sprinting, swimming, invisible. */
+    private static final int ENTITY_SHARED_FLAGS_INDEX = 0;
+    /** {@code Entity.DATA_CUSTOM_NAME}. */
+    private static final int ENTITY_CUSTOM_NAME_INDEX = 2;
+    /** {@code Entity.DATA_CUSTOM_NAME_VISIBLE}. */
+    private static final int ENTITY_CUSTOM_NAME_VISIBLE_INDEX = 3;
+    /** {@code Entity.DATA_SILENT}. */
+    private static final int ENTITY_SILENT_INDEX = 4;
+    /** {@code Entity.DATA_NO_GRAVITY}. */
+    private static final int ENTITY_NO_GRAVITY_INDEX = 5;
+
+    /** {@code Display.DATA_SCALE_ID}, the fifth field {@code Display} adds after {@code Entity}'s eight. */
+    private static final int DISPLAY_SCALE_INDEX = 12;
+    /** {@code Display.DATA_BILLBOARD_RENDER_CONSTRAINTS_ID}. */
+    private static final int DISPLAY_BILLBOARD_INDEX = 15;
+    /** {@code Display.DATA_VIEW_RANGE_ID}, in units of sixty-four blocks. */
+    private static final int DISPLAY_VIEW_RANGE_INDEX = 17;
+    /** {@code Display$TextDisplay.DATA_TEXT_ID}, the first index after {@code Display}'s fifteen. */
+    private static final int TEXT_DISPLAY_TEXT_INDEX = 23;
+    /** {@code Display$TextDisplay.DATA_LINE_WIDTH_ID}. */
+    private static final int TEXT_DISPLAY_LINE_WIDTH_INDEX = 24;
+
+    /** {@code Display.BillboardConstraints.CENTER}: the text turns to face whoever reads it. */
+    public static final int BILLBOARD_CENTER = 3;
+
+    /**
+     * Set Entity Data {@code 0x63}, carrying what an entity looks like rather than where it is.
+     *
+     * <p>This is the packet a Bedrock backend's {@code SetEntityDataPacket} becomes. A null argument
+     * is a field the backend said nothing about and is left out of the list entirely, which matters:
+     * these packets are deltas, and writing a default for a field the backend did not mention turns
+     * every unrelated update into an instruction to forget something.
+     *
+     * <p>Returns null when there is nothing to say, so a caller never sends an empty list.
+     */
+    public byte[] entityAppearance(
+            int entityId,
+            Integer sharedFlags,
+            Java776Text customName,
+            boolean nameKnown,
+            Boolean customNameVisible,
+            Boolean silent,
+            Boolean noGravity
+    ) throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (sharedFlags == null && !nameKnown && customNameVisible == null
+                && silent == null && noGravity == null) {
+            return null;
+        }
+        byte[] name = customName == null ? null : customName.toNbt();
+        return packet(0x63, output -> {
+            output.writeVarInt(entityId);
+            if (sharedFlags != null) {
+                output.writeByte(ENTITY_SHARED_FLAGS_INDEX)
+                        .writeVarInt(BYTE_SERIALIZER)
+                        .writeByte(sharedFlags);
+            }
+            if (nameKnown) {
+                // An optional component: whether there is one, and then the one there is. A backend
+                // that takes a name off an entity has to be able to take it off, and absent is not
+                // the same as blank - which is why this is a flag rather than a null check.
+                output.writeByte(ENTITY_CUSTOM_NAME_INDEX)
+                        .writeVarInt(OPTIONAL_COMPONENT_SERIALIZER)
+                        .writeBoolean(name != null);
+                if (name != null) {
+                    output.writeBytes(name);
+                }
+            }
+            writeBooleanField(output, ENTITY_CUSTOM_NAME_VISIBLE_INDEX, customNameVisible);
+            writeBooleanField(output, ENTITY_SILENT_INDEX, silent);
+            writeBooleanField(output, ENTITY_NO_GRAVITY_INDEX, noGravity);
+            output.writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    /**
+     * Set Entity Data {@code 0x63} for a text display: the words, how wide, how big and which way it
+     * faces.
+     *
+     * <p>A text display spawned and left alone draws nothing at all - its text defaults to empty -
+     * exactly as an item entity with no item does. So this is not decoration: it is what makes the
+     * entity exist on the screen.
+     *
+     * <p>The billboard is {@link #BILLBOARD_CENTER} because a name tag always turns to face the
+     * reader, and this stands in for one. Fixed text would be invisible edge-on, which is what a
+     * plaza's signage would be from three of its four sides.
+     *
+     * <p>Nothing reaches this by itself: a text display is what an operator asks for by name in
+     * {@code mappings/}, because which of a backend's entities are lines of floating text is the
+     * operator's knowledge and not something this side can read off the wire.
+     *
+     * @param scale     the size the backend asked for, applied on all three axes
+     * @param lineWidth where the text wraps, in pixels
+     */
+    public byte[] textDisplay(int entityId, Java776Text text, float scale, int lineWidth)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        Objects.requireNonNull(text, "text");
+        if (!Float.isFinite(scale) || scale <= 0) {
+            throw new IllegalArgumentException("scale must be a positive, finite number");
+        }
+        if (lineWidth <= 0) {
+            throw new IllegalArgumentException("lineWidth must be positive");
+        }
+        byte[] component = text.toNbt();
+        return packet(0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(TEXT_DISPLAY_TEXT_INDEX)
+                    .writeVarInt(COMPONENT_SERIALIZER)
+                    .writeBytes(component)
+                    .writeByte(TEXT_DISPLAY_LINE_WIDTH_INDEX)
+                    .writeVarInt(INT_SERIALIZER)
+                    .writeVarInt(lineWidth)
+                    // The three below are written at the values the game itself defines them at,
+                    // rather than left to the client's own defaults. They cost nine bytes and they
+                    // remove "the client started from a different default" from the list of things
+                    // that can be wrong with a display that draws nothing.
+                    .writeByte(TEXT_DISPLAY_BACKGROUND_COLOUR_INDEX)
+                    .writeVarInt(INT_SERIALIZER)
+                    .writeVarInt(TEXT_DISPLAY_BACKGROUND)
+                    .writeByte(TEXT_DISPLAY_OPACITY_INDEX)
+                    .writeVarInt(BYTE_SERIALIZER)
+                    .writeByte(TEXT_DISPLAY_OPAQUE)
+                    .writeByte(TEXT_DISPLAY_STYLE_FLAGS_INDEX)
+                    .writeVarInt(BYTE_SERIALIZER)
+                    .writeByte(0)
+                    .writeByte(DISPLAY_SCALE_INDEX)
+                    .writeVarInt(VECTOR3_SERIALIZER)
+                    .writeFloat(scale)
+                    .writeFloat(scale)
+                    .writeFloat(scale)
+                    .writeByte(DISPLAY_BILLBOARD_INDEX)
+                    .writeVarInt(BYTE_SERIALIZER)
+                    .writeByte(BILLBOARD_CENTER)
+                    .writeByte(DISPLAY_VIEW_RANGE_INDEX)
+                    .writeVarInt(FLOAT_SERIALIZER)
+                    .writeFloat(TEXT_DISPLAY_VIEW_RANGE)
+                    .writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    /** {@code Display$TextDisplay.DATA_BACKGROUND_COLOR_ID}. */
+    private static final int TEXT_DISPLAY_BACKGROUND_COLOUR_INDEX = 25;
+    /** {@code Display$TextDisplay.DATA_TEXT_OPACITY_ID}. */
+    private static final int TEXT_DISPLAY_OPACITY_INDEX = 26;
+    /** {@code Display$TextDisplay.DATA_STYLE_FLAGS_ID}. */
+    private static final int TEXT_DISPLAY_STYLE_FLAGS_INDEX = 27;
+    /** {@code Display$TextDisplay.INITIAL_BACKGROUND}: a quarter-opaque black panel. */
+    private static final int TEXT_DISPLAY_BACKGROUND = 1_073_741_824;
+    /** The opacity the game starts a text display at, where anything negative means fully opaque. */
+    private static final int TEXT_DISPLAY_OPAQUE = -1;
+
+    /** {@code EntityDataSerializers.INT}, the second registered. */
+    private static final int INT_SERIALIZER = 1;
+    /** {@code EntityDataSerializers.FLOAT}, the fourth registered. */
+    private static final int FLOAT_SERIALIZER = 3;
+
+    /**
+     * How far a text display is drawn from, in units of sixty-four blocks.
+     *
+     * <p>Java's default is one, so a hologram vanishes at sixty-four blocks. Bedrock's floating text
+     * is a name tag, which its client draws far further than that, and a plaza's signage read from
+     * across the plaza is the whole point of it.
+     */
+    private static final float TEXT_DISPLAY_VIEW_RANGE = 4.0F;
+
+    private static void writeBooleanField(JavaPacketWriter output, int index, Boolean value)
+            throws JavaProtocolException {
+        if (value != null) {
+            output.writeByte(index).writeVarInt(BOOLEAN_SERIALIZER).writeBoolean(value);
+        }
+    }
+
+    /**
+     * Resource Pack Push {@code 0x51}: where a pack is, and what it should hash to.
+     *
+     * <p>Java's own pack handling is a URL <em>the client fetches for itself</em>. Nothing is served
+     * from this side and no socket is opened for it - which is the whole reason this route was built
+     * before the one where the proxy hosts the file, because a listening socket on a proxy is a
+     * security question and an address is not.
+     *
+     * <p>The hash is what stops a client re-downloading the pack at every join. It may be empty, and
+     * an empty one costs the player the download each time rather than failing.
+     *
+     * @param packId   names the pack so it can be replaced or popped later
+     * @param required whether a client that refuses it is disconnected
+     * @param prompt   the line shown in the accept dialog, or null for the client's own wording
+     */
+    public byte[] resourcePackPush(
+            UUID packId, String url, String hash, boolean required, Java776Text prompt)
+            throws JavaProtocolException {
+        Objects.requireNonNull(packId, "packId");
+        Objects.requireNonNull(url, "url");
+        String checksum = hash == null ? "" : hash;
+        if (checksum.length() > MAX_PACK_HASH_LENGTH) {
+            throw new IllegalArgumentException(
+                    "a pack hash is longer than " + MAX_PACK_HASH_LENGTH + " characters");
+        }
+        byte[] message = prompt == null ? null : prompt.toNbt();
+        return packet(0x51, output -> {
+            output.writeUuid(packId)
+                    .writeString(url, MAX_PACK_URL_LENGTH)
+                    .writeString(checksum, MAX_PACK_HASH_LENGTH)
+                    .writeBoolean(required)
+                    .writeBoolean(message != null);
+            if (message != null) {
+                output.writeBytes(message);
+            }
+        });
+    }
+
+    /** Resource Pack Pop {@code 0x50}: forget one pack, or every pack when none is named. */
+    public byte[] resourcePackPop(UUID packId) throws JavaProtocolException {
+        return packet(0x50, output -> {
+            output.writeBoolean(packId != null);
+            if (packId != null) {
+                output.writeUuid(packId);
+            }
+        });
+    }
+
+    /** {@code ClientboundResourcePackPushPacket.MAX_HASH_LENGTH}: a SHA-1 in hex and nothing longer. */
+    private static final int MAX_PACK_HASH_LENGTH = 40;
+
+    /** A URL is a string like any other; this is the bound rather than a rule about addresses. */
+    private static final int MAX_PACK_URL_LENGTH = 32_767;
 
     /**
      * Set Title Text {@code 0x72}: the large line across the middle of the screen, and the packet
@@ -1965,17 +2279,54 @@ public final class Java776ClientboundEncoder {
             return;
         }
         output.writeVarInt(item.count()).writeVarInt(item.itemId());
-        if (item.customName() == null) {
+        int added = (item.customName() == null ? 0 : 1)
+                + (item.lore().isEmpty() ? 0 : 1)
+                + (item.itemModel() == null ? 0 : 1)
+                + (item.enchantments().isEmpty() ? 0 : 1)
+                + (item.damage() == 0 ? 0 : 1);
+        if (added == 0) {
             output.writeVarInt(0).writeVarInt(0);
             return;
         }
-        // One component added and none removed. A patch is written as the two counts and then the
-        // components themselves, each named by its registry id and followed by its own value.
-        output.writeVarInt(1)
-                .writeVarInt(0)
-                .writeVarInt(CUSTOM_NAME_COMPONENT)
-                .writeBytes(item.customName().toNbt());
+        // A patch is written as the two counts - added, then removed - and then the components
+        // themselves, each named by its registry id and followed by its own value.
+        output.writeVarInt(added).writeVarInt(0);
+        if (item.customName() != null) {
+            output.writeVarInt(CUSTOM_NAME_COMPONENT).writeBytes(item.customName().toNbt());
+        }
+        if (item.itemModel() != null) {
+            output.writeVarInt(ITEM_MODEL_COMPONENT)
+                    .writeString(item.itemModel(), MAX_IDENTIFIER_CHARACTERS);
+        }
+        if (!item.lore().isEmpty()) {
+            output.writeVarInt(LORE_COMPONENT).writeVarInt(item.lore().size());
+            for (Java776Text line : item.lore()) {
+                output.writeBytes(line.toNbt());
+            }
+        }
+        if (item.damage() != 0) {
+            output.writeVarInt(DAMAGE_COMPONENT).writeVarInt(item.damage());
+        }
+        if (!item.enchantments().isEmpty()) {
+            output.writeVarInt(ENCHANTMENTS_COMPONENT).writeVarInt(item.enchantments().size());
+            for (ItemEnchantment enchantment : item.enchantments()) {
+                output.writeVarInt(enchantment.enchantmentId()).writeVarInt(enchantment.level());
+            }
+        }
     }
+
+    /**
+     * {@code minecraft:damage}, the fourth component registered: how worn a tool is, as a VarInt.
+     *
+     * <p><b>How much wear it takes to break is not sent with it, and does not need to be.</b> Java
+     * keeps {@code max_damage} on the item itself and draws the bar as one over the other, so an
+     * item's own maximum is already right on the client for every vanilla tool; and an item that
+     * has no maximum - a banner, a stack of paper - draws no bar at all whatever damage it is
+     * given, because {@code ItemStack.isDamageableItem} asks for the maximum first. So a value that
+     * turns out not to be wear is inert rather than wrong, which is what makes it safe to forward
+     * the field without a table of every damageable item in the game.
+     */
+    private static final int DAMAGE_COMPONENT = 3;
 
     /**
      * {@code minecraft:custom_name}'s index in the data-component registry, which is what names it
@@ -1984,15 +2335,112 @@ public final class Java776ClientboundEncoder {
     private static final int CUSTOM_NAME_COMPONENT = 6;
 
     /**
-     * One Java item stack: how many, of what, and what it is called.
+     * {@code minecraft:item_model}, the eleventh component registered.
      *
-     * <p>A name is the only component this writes, and it exists for one reason: a Bedrock form's
-     * buttons become slots of a window, and a slot with no name is a blank square. It is null for
-     * every item that came from a backend inventory, which is nearly all of them.
+     * <p>A namespaced id naming the model a resource pack supplies. It is what makes an operator's
+     * pack able to draw a backend's own item as itself rather than as the placeholder it stands in
+     * as, and it is written as a plain identifier string.
      */
-    public record ItemStack(int itemId, int count, Java776Text customName) {
+    private static final int ITEM_MODEL_COMPONENT = 10;
+
+    /**
+     * {@code minecraft:lore}, the twelfth component registered: a length-prefixed list of components.
+     *
+     * <p>Both these ids come from the order {@code DataComponents} declares its fields in, read out
+     * of the pinned client jar. {@code custom_name} lands on 6 by the same count, which is the id
+     * this file already had and knew to be right.
+     */
+    private static final int LORE_COMPONENT = 11;
+
+    /**
+     * {@code minecraft:enchantments}, the fourteenth component registered.
+     *
+     * <p>Its value is a map written as a count and then that many pairs of an enchantment and a
+     * level. The enchantment is a registry reference into {@code minecraft:enchantment} - a
+     * <em>dynamic</em> registry, so the number is a position in the list this side itself sent the
+     * client at join, and {@code Java776Facts.enchantmentId} is the only place that knows it.
+     *
+     * <p>The id 13 is counted the same way {@code custom_name} 6, {@code item_model} 10 and
+     * {@code lore} 11 were - the order {@code DataComponents} declares its fields in, read out of
+     * the pinned client jar - and the three this file already had right are what make the fourth
+     * checked rather than hoped for.
+     *
+     * <p>There is no "show in tooltip" flag beside it any more: that moved into
+     * {@code tooltip_display} and is not part of this component's shape, which is exactly the kind
+     * of thing a remembered wire format gets wrong. {@code ItemEnchantments.STREAM_CODEC} is one
+     * map and nothing else.
+     */
+    private static final int ENCHANTMENTS_COMPONENT = 13;
+
+    /** One enchantment on an item: the registry index of the enchantment and the level of it. */
+    public record ItemEnchantment(int enchantmentId, int level) {
+        public ItemEnchantment {
+            if (enchantmentId < 0) {
+                throw new IllegalArgumentException("enchantmentId cannot be negative");
+            }
+            if (level < 1 || level > MAX_ENCHANTMENT_LEVEL) {
+                throw new IllegalArgumentException("level is 1.." + MAX_ENCHANTMENT_LEVEL);
+            }
+        }
+    }
+
+    /**
+     * The highest level an enchantment may carry, which is the game's own bound.
+     *
+     * <p>{@code ItemEnchantments.LEVEL_CODEC} is {@code Codec.intRange(1, 255)}, so a level outside
+     * it is a stack a vanilla server could never have made and one this side will not forward.
+     */
+    public static final int MAX_ENCHANTMENT_LEVEL = 255;
+
+    /** More enchantments than any item in the game carries; a bound on a list from the wire. */
+    public static final int MAX_ENCHANTMENTS = 64;
+
+    /**
+     * One Java item stack: how many, of what, what it is called, what it says, and what draws it.
+     *
+     * <p>The name and the lore are how a Bedrock item that Java has never heard of is still something
+     * a player can tell apart: the placeholder is the same piece of paper for a server's coin and its
+     * dungeon key, and the item's own name and description are the only things that separate them.
+     * Bedrock sends both in the item's NBT and a backend that names an ordinary item - a compass
+     * called "Server Selector" - is answered the same way.
+     *
+     * <p>{@code itemModel} is an operator's doing rather than a backend's: it names a model in a
+     * resource pack the operator serves, and with one the placeholder stops looking like a
+     * placeholder.
+     */
+    public record ItemStack(
+            int itemId,
+            int count,
+            Java776Text customName,
+            List<Java776Text> lore,
+            String itemModel,
+            List<ItemEnchantment> enchantments,
+            int damage) {
         public ItemStack(int itemId, int count) {
-            this(itemId, count, null);
+            this(itemId, count, null, List.of(), null, List.of(), 0);
+        }
+
+        public ItemStack(int itemId, int count, Java776Text customName) {
+            this(itemId, count, customName, List.of(), null, List.of(), 0);
+        }
+
+        public ItemStack(
+                int itemId,
+                int count,
+                Java776Text customName,
+                List<Java776Text> lore,
+                String itemModel) {
+            this(itemId, count, customName, lore, itemModel, List.of(), 0);
+        }
+
+        public ItemStack(
+                int itemId,
+                int count,
+                Java776Text customName,
+                List<Java776Text> lore,
+                String itemModel,
+                List<ItemEnchantment> enchantments) {
+            this(itemId, count, customName, lore, itemModel, enchantments, 0);
         }
 
         public ItemStack {
@@ -2002,8 +2450,23 @@ public final class Java776ClientboundEncoder {
             if (count < 0 || count > MAX_ITEM_COUNT) {
                 throw new IllegalArgumentException("count is outside 0.." + MAX_ITEM_COUNT);
             }
+            lore = lore == null ? List.of() : List.copyOf(lore);
+            if (lore.size() > MAX_LORE_LINES) {
+                throw new IllegalArgumentException("lore is longer than " + MAX_LORE_LINES + " lines");
+            }
+            enchantments = enchantments == null ? List.of() : List.copyOf(enchantments);
+            if (enchantments.size() > MAX_ENCHANTMENTS) {
+                throw new IllegalArgumentException(
+                        "an item cannot carry more than " + MAX_ENCHANTMENTS + " enchantments");
+            }
+            if (damage < 0) {
+                throw new IllegalArgumentException("damage cannot be negative");
+            }
         }
     }
+
+    /** How many lines of lore one stack may carry, which is far past anything a player reads. */
+    public static final int MAX_LORE_LINES = 64;
 
     /**
      * An angle in degrees as the byte Java carries it in: one turn in 256 steps.

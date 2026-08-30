@@ -320,6 +320,22 @@ public final class Java776Facts {
         return id == null ? OptionalInt.empty() : OptionalInt.of(id);
     }
 
+    /** The registry an item's enchantments are keyed by, which the client learns at join. */
+    private static final String ENCHANTMENT_REGISTRY = "minecraft:enchantment";
+
+    /**
+     * The numeric id of an enchantment, or empty when this build's registry has no such name.
+     *
+     * <p>Enchantments are a <em>dynamic</em> registry: the client is told its entries at join, by
+     * this side, out of the same catalog this method reads - so the id is not a constant of the
+     * game but a position in a list this side chose, and reading it from anywhere else would be a
+     * different number. That is why an item's enchantments cannot be written without asking here.
+     */
+    public OptionalInt enchantmentId(String enchantmentId) {
+        return catalog.entryIndex(
+                ENCHANTMENT_REGISTRY, Objects.requireNonNull(enchantmentId, "enchantmentId"));
+    }
+
     /**
      * The numeric id of a menu, or empty when the name is not a Java menu.
      *
