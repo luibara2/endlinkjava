@@ -5984,20 +5984,23 @@ final class JavaPlaySession {
     /**
      * A click on the result of an anvil, which is one craft and never more than one.
      *
-     * <p>Unlike a crafting table there is no counting to do: an anvil makes one thing out of what is
-     * in it, and shift-clicking it makes that one thing too.
+     * <p>How many come out is <b>not</b> decided here, and used to be. It was read off what the
+     * client said it would be holding on the cursor after the click, which is the whole result for
+     * an ordinary click and <em>nothing at all</em> for a shift-click: a quick move never touches
+     * the cursor, so the claim was empty and the count fell to one. A stack of thirty-seven
+     * shift-clicked out of an anvil was sent as one in and one out, and the backend refused every
+     * one of them - {@code ITEM_REQUEST_ACTION_HANDLER_COMMIT_FAILED}, then
+     * {@code INVALID_CRAFT_RESULT} as the client retried.
+     *
+     * <p>It is decided in {@link #sendCombinerCraftLocked} instead, from the input the craft spends,
+     * which is a fact rather than a claim and is the same for both kinds of click.
      */
     private void planCombinerCraftLocked(ContainerClick click) {
         int destination = click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
                 ? WindowClickPlan.ANYWHERE
                 : WindowClickPlan.CURSOR;
-        // What the client says it will be holding, which is the only statement of how many there
-        // are: the result slot is empty on this side because the backend never fills it.
-        int count = click.carried() == null || !click.carried().present()
-                ? 1
-                : Math.max(1, click.carried().count());
         currentMoves = List.of(List.of(
-                new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, count, false)));
+                new WindowClickPlan.Move(WindowClickPlan.CRAFTED, destination, 1, false)));
     }
 
     /**
@@ -6016,9 +6019,6 @@ final class JavaPlaySession {
         List<ItemStackRequestAction> actions = new ArrayList<>();
         List<PositionBefore> undo = new ArrayList<>();
         actions.add(BedrockItemActions.craftRecipeOptional(0, 0));
-        // How many are being taken is decided before anything is spent, because for one shape of
-        // craft it is also how many are spent. See `consumed` below.
-        int count = Math.max(1, move.count());
         List<Integer> occupied = new ArrayList<>();
         for (int inputSlot : combiner.inputSlots()) {
             ItemData held = window.rawItem(inputSlot);
@@ -6032,23 +6032,30 @@ final class JavaPlaySession {
             return null;
         }
         /*
-         * A rename spends the whole stack and a repair spends one of each.
+         * A rename spends the whole stack and a repair spends one of each - and how many that is
+         * is a fact about the craft rather than anything the client says.
          *
          * An anvil holding one item and a typed name renames every one of them in a single craft on
-         * both editions - sixty-two sheets of paper go in and sixty-two come out - and the take this
-         * side is answering carries all sixty-two, because that is what the Java client says it will
-         * be holding. Consuming one against a take of sixty-two is not a request any backend will
-         * honour, and that is exactly what a live test found: a single item renamed and a stack did
-         * nothing at all.
+         * both editions: sixty-two sheets of paper go in and sixty-two come out. Anything with a
+         * second input is a different craft - two items in and one out - which is also what every
+         * other combiner window does.
          *
-         * Making both ends one is the wrong fix and worth naming: it renames one sheet out of
-         * sixty-two and silently eats the other sixty-one.
+         * Both wrong answers here have been seen live and neither looks wrong in the code:
          *
-         * Anything with a second input is a different craft - two items in and one out - so it
-         * spends one of each, which is what every other combiner window does as well.
+         *  - consuming one against a take of sixty-two is refused outright, which is a stack that
+         *    will not rename at all;
+         *  - making both ends one renames one sheet out of sixty-two and silently eats the other
+         *    sixty-one, which is worse because it looks like it worked.
+         *
+         * The count used to be read off what the client said it would be holding after the click.
+         * That is the whole result for an ordinary click and *nothing at all* for a shift-click,
+         * because a quick move never touches the cursor - so a stack of thirty-seven shift-clicked
+         * out of an anvil went out as one in and one out and the backend refused every one of them.
+         * The input is the answer to both kinds of click.
          */
         boolean renameOnly = combiner.named() && occupied.size() == 1;
-        int consumed = renameOnly ? count : 1;
+        int count = renameOnly ? Math.max(1, window.rawItem(occupied.get(0)).getCount()) : 1;
+        int consumed = count;
         ItemData first = null;
         for (int inputSlot : occupied) {
             ItemData held = window.rawItem(inputSlot);
@@ -6059,7 +6066,7 @@ final class JavaPlaySession {
             if (first == null) {
                 first = held;
             }
-            int spend = Math.min(consumed, held.getCount());
+            int spend = renameOnly ? Math.min(consumed, held.getCount()) : 1;
             actions.add(BedrockItemActions.consume(spend, from));
             undo.add(new PositionBefore(inputSlot, held));
             int remaining = held.getCount() - spend;

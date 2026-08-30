@@ -335,6 +335,8 @@ public final class PluginTestMain {
                 this::gridsAreMatchedAgainstTheBackendsOwnRecipes);
         test("taking a crafting result asks the backend for the recipe",
                 this::takingACraftingResultAsksForTheRecipe);
+        test("shift-clicking an anvil result renames the whole stack rather than one of it",
+                this::shiftClickingAnAnvilResultTakesTheWholeStack);
         test("shift-clicking a crafting result makes as many as the grid allows",
                 this::shiftClickingAResultCraftsAllOfThem);
         test("the recipe book is encoded the way the game encodes it",
@@ -4993,6 +4995,87 @@ public final class PluginTestMain {
             equal(ContainerSlotType.CURSOR,
                     taken.getDestination().getContainerName().getContainer(),
                     "onto the cursor, which is what makes it a TAKE rather than a PLACE");
+        }
+    }
+
+    /**
+     * Shift-clicking an anvil's result renames the whole stack, not one of it.
+     *
+     * <p>How many come out of a combiner used to be read off what the client said it would be
+     * holding on the cursor after the click. That is the whole result for an ordinary click and
+     * <b>nothing at all</b> for a shift-click, because a quick move never touches the cursor - so a
+     * stack of thirty-seven went out as one in and one out and the backend refused every one of
+     * them. The input is the answer for both kinds of click, and that is what this pins.
+     */
+    private void shiftClickingAnAnvilResultTakesTheWholeStack() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            for (int slot = 0; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(carried);
+            acceptor.transport.get().sendToFrontend(inventory);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the player's own window arrives first");
+
+            ContainerOpenPacket open = new ContainerOpenPacket();
+            open.setId((byte) 5);
+            open.setType(ContainerType.ANVIL);
+            open.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.from(1, 2, 3));
+            acceptor.transport.get().sendToFrontend(open);
+
+            // An anvil sends three: input, material, result. The stack to rename is the first.
+            InventoryContentPacket contents = new InventoryContentPacket();
+            contents.setContainerId(5);
+            contents.setContents(List.of(
+                    itemWithNetId("minecraft:paper", 37, 958), ItemData.AIR, ItemData.AIR));
+            acceptor.transport.get().sendToFrontend(contents);
+
+            JavaPacketReader screen = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x3b, screen.readVarInt(), "the anvil is opened");
+            equal(5, screen.readVarInt(), "under the backend's own container id");
+            equal(Java776Facts.load().menuId("minecraft:anvil").getAsInt(), screen.readVarInt(),
+                    "as the anvil menu");
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "and its contents follow");
+
+            // The typed name travels in a packet of its own; without it there is no rename to make.
+            JavaPacketWriter rename = new JavaPacketWriter(32);
+            rename.writeVarInt(0x30).writeString("Thirty Seven", 50);
+            client.send(rename.toByteArray(), FRAME_BYTES);
+
+            // Shift-click the result. The cursor stays empty, which is the whole of the old bug.
+            client.send(containerClick(5, 2, 0, Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{0, 0, 0}}, null), FRAME_BYTES);
+
+            ItemStackRequestPacket craft = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "the craft reaches the backend");
+            ItemStackRequestAction[] actions = craft.getRequests().get(0).getActions();
+            equal(3, actions.length, "a recipe, a consume and a take");
+            check(actions[1] instanceof ConsumeAction, "the input is consumed");
+            equal(37, ((ConsumeAction) actions[1]).getCount(),
+                    "all thirty-seven of them, because a rename spends as many as it makes");
+            check(actions[2] instanceof PlaceAction,
+                    "and the result goes into the player's own slots rather than onto the cursor");
+            equal(37, ((PlaceAction) actions[2]).getCount(),
+                    "carrying all thirty-seven, which is what the backend refuses to disagree with");
+            equal("Thirty Seven", craft.getRequests().get(0).getFilterStrings()[0],
+                    "and the typed name rides beside the request rather than inside the action");
         }
     }
 
