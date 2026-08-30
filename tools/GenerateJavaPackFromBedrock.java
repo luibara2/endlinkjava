@@ -256,7 +256,9 @@ public final class GenerateJavaPackFromBedrock {
             String packDescription,
             int packFormat,
             List<String> hosts,
-            List<String> wholeHosts) {
+            List<String> wholeHosts,
+            List<Path> extraGeometries,
+            boolean entities) {
 
         static Options parse(String[] arguments) {
             List<Path> resourcePacks = new ArrayList<>();
@@ -264,6 +266,8 @@ public final class GenerateJavaPackFromBedrock {
             Map<String, String> aliases = new LinkedHashMap<>();
             List<String> hosts = new ArrayList<>();
             List<String> wholeHosts = new ArrayList<>();
+            List<Path> extraGeometries = new ArrayList<>();
+            boolean entities = true;
             Path clientJar = null;
             Path blocksReport = null;
             Path reserved = null;
@@ -294,6 +298,8 @@ public final class GenerateJavaPackFromBedrock {
                     case "--pack-format" -> format = Integer.parseInt(value);
                     case "--host" -> hosts.add(value);
                     case "--host-all" -> wholeHosts.add(value);
+                    case "--geometry" -> extraGeometries.add(Path.of(value));
+                    case "--entities" -> entities = Boolean.parseBoolean(value);
                     case "--texture-alias" -> {
                         int split = value.indexOf('=');
                         if (split <= 0) {
@@ -306,13 +312,17 @@ public final class GenerateJavaPackFromBedrock {
                 }
             }
             require(!resourcePacks.isEmpty(), "--resource-pack");
-            require(!behaviourPacks.isEmpty(), "--behaviour-pack");
-            require(clientJar != null, "--client-jar");
-            require(blocksReport != null, "--blocks-report");
-            require(reserved != null, "--reserved-states");
             require(namespace != null, "--namespace");
             require(packOutput != null, "--pack-output");
-            require(mappingOutput != null, "--mapping-output");
+            // Blocks need all three: the report to know what a Java state is, the client jar to keep
+            // the untaken states of a host looking like themselves, and the edition mapping to know
+            // which states the world already uses. Without a behaviour pack there are no blocks to
+            // convert and the entities alone are the whole of the job.
+            if (!behaviourPacks.isEmpty()) {
+                require(clientJar != null, "--client-jar");
+                require(blocksReport != null, "--blocks-report");
+                require(reserved != null, "--reserved-states");
+            }
             return new Options(
                     List.copyOf(resourcePacks),
                     List.copyOf(behaviourPacks),
@@ -326,7 +336,9 @@ public final class GenerateJavaPackFromBedrock {
                     description,
                     format,
                     hosts.isEmpty() ? DEFAULT_HOSTS : List.copyOf(hosts),
-                    wholeHosts.isEmpty() ? DEFAULT_WHOLE_HOSTS : List.copyOf(wholeHosts));
+                    wholeHosts.isEmpty() ? DEFAULT_WHOLE_HOSTS : List.copyOf(wholeHosts),
+                    List.copyOf(extraGeometries),
+                    entities);
         }
 
         private static void require(boolean present, String flag) {
@@ -349,6 +361,7 @@ public final class GenerateJavaPackFromBedrock {
         private final Map<String, byte[]> output = new TreeMap<>();
         private final Map<String, String> javaTextureOf = new LinkedHashMap<>();
         private final Map<String, byte[]> models = new TreeMap<>();
+        private final Map<String, byte[]> entityModels = new TreeMap<>();
         private final Map<String, String> modelNameOf = new LinkedHashMap<>();
         private final List<String> mappingLines = new ArrayList<>();
         private final Set<String> hostsTakenWhole = new LinkedHashSet<>();
@@ -361,6 +374,22 @@ public final class GenerateJavaPackFromBedrock {
         void run() throws Exception {
             readGeometries();
             readTerrainTextures();
+            if (!options.behaviourPacks().isEmpty()) {
+                convertBlocks();
+            }
+            if (options.entities()) {
+                convertEntities();
+            }
+            writeModels();
+            writeMeta();
+            writeZip();
+            writeMapping();
+            for (String note : notes) {
+                System.out.println("  note: " + note);
+            }
+        }
+
+        private void convertBlocks() throws Exception {
             Map<String, JavaBlockStates.Block> javaBlocks =
                     JavaBlockStates.read(Files.readString(options.blocksReport(), StandardCharsets.UTF_8));
             Set<Integer> reserved = readReservedStates();
@@ -392,18 +421,25 @@ public final class GenerateJavaPackFromBedrock {
                 convert(block, pool, hostVariants);
             }
             writeBlockStateFiles(hostVariants, javaBlocks);
-            writeModels();
-            writeMeta();
-            writeZip();
-            writeMapping();
-            for (String note : notes) {
-                System.out.println("  note: " + note);
-            }
         }
 
         // -- inputs ---------------------------------------------------------------------------
 
         private void readGeometries() throws IOException {
+            // Named on the command line rather than found in a pack: a client entity may use one of
+            // the game's own rigs, which no pack carries a copy of. First declaration wins, so one
+            // named here is only reached when the packs themselves have nothing by that name.
+            for (Path file : options.extraGeometries()) {
+                Object parsed = Json.parse(read(file));
+                if (Json.get(parsed, "minecraft:geometry") instanceof List<?> entries) {
+                    for (Object entry : entries) {
+                        Object identifier = Json.get(Json.get(entry, "description"), "identifier");
+                        if (identifier instanceof String name) {
+                            geometries.putIfAbsent(name, entry);
+                        }
+                    }
+                }
+            }
             for (Path pack : options.resourcePacks()) {
                 Path models = pack.resolve("models");
                 if (!Files.isDirectory(models)) {
@@ -666,6 +702,226 @@ public final class GenerateJavaPackFromBedrock {
             }
         }
 
+
+        // -- entities ---------------------------------------------------------------------------
+
+        /**
+         * Turns every one of the backend's client entities into a Java item model.
+         *
+         * <p>Java has no way to add an entity and a resource pack cannot add one either. What a pack
+         * <em>can</em> do is give an item any model, and Java's item display is an entity whose
+         * whole appearance is one item - so a backend's statue, prop or shopkeeper crosses as a
+         * model in the pack plus a mapping line naming it.
+         *
+         * <p><b>An entity whose render controller hides parts is refused rather than guessed at.</b>
+         * Those geometries are kitbashes: one rig holding every variant the server has, with a
+         * controller picking which bones show from a property the entity carries at run time.
+         * Converting one wholesale would draw a villager holding a hoe, a pitchfork, a hammer, a
+         * sword and an axe at once, which is worse than the stand-in it already gets.
+         */
+        private void convertEntities() throws IOException {
+            Map<String, Object> controllers = readRenderControllers();
+            List<Path> files = new ArrayList<>();
+            for (Path pack : options.resourcePacks()) {
+                Path directory = pack.resolve("entity");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> listing = Files.list(directory)) {
+                    files.addAll(listing.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).sorted().toList());
+                }
+            }
+            int drawn = 0;
+            int refused = 0;
+            for (Path file : files) {
+                Object description =
+                        Json.get(Json.get(Json.parse(read(file)), "minecraft:client_entity"),
+                                "description");
+                Object identifier = Json.get(description, "identifier");
+                if (!(identifier instanceof String name)) {
+                    continue;
+                }
+                if (hidesParts(description, controllers)) {
+                    note(name + " has a render controller that hides parts, so which of its bones"
+                            + " are meant to show is a run-time property rather than a shape");
+                    refused++;
+                    continue;
+                }
+                String geometry = firstValue(Json.get(description, "geometry"));
+                Object shape = geometry == null ? null : geometries.get(geometry);
+                if (shape == null) {
+                    note(name + " names the geometry " + geometry + ", which no pack holds"
+                            + " (--geometry adds one)");
+                    refused++;
+                    continue;
+                }
+                if (!hasCubes(shape)) {
+                    note(name + " has a geometry with no cubes in it, so there is nothing to draw");
+                    refused++;
+                    continue;
+                }
+                entityModelFor(name, shape, firstValue(Json.get(description, "textures")));
+                drawn++;
+            }
+            System.out.println("Read " + files.size() + " entities: " + drawn
+                    + " drawn as a model of their own, " + refused + " refused.");
+        }
+
+        /** Every render controller the packs declare, by name. */
+        private Map<String, Object> readRenderControllers() throws IOException {
+            Map<String, Object> controllers = new LinkedHashMap<>();
+            for (Path pack : options.resourcePacks()) {
+                Path directory = pack.resolve("render_controllers");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> listing = Files.list(directory)) {
+                    for (Path file : listing.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                        Object declared = Json.get(Json.parse(read(file)), "render_controllers");
+                        if (declared instanceof Map<?, ?> entries) {
+                            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                                controllers.putIfAbsent(String.valueOf(entry.getKey()),
+                                        entry.getValue());
+                            }
+                        }
+                    }
+                }
+            }
+            return controllers;
+        }
+
+        /** Whether any controller this entity names decides for itself which bones to draw. */
+        private static boolean hidesParts(Object description, Map<String, Object> controllers) {
+            if (!(Json.get(description, "render_controllers") instanceof List<?> named)) {
+                return false;
+            }
+            for (Object entry : named) {
+                String name = entry instanceof String plain
+                        ? plain
+                        : entry instanceof Map<?, ?> map && !map.isEmpty()
+                                ? String.valueOf(map.keySet().iterator().next())
+                                : null;
+                Object controller = name == null ? null : controllers.get(name);
+                if (controller == null) {
+                    continue;
+                }
+                if (Json.get(controller, "part_visibility") instanceof List<?> visibility
+                        && !visibility.isEmpty()) {
+                    return true;
+                }
+                // A geometry chosen by an expression is the same problem in another place: which
+                // shape it is comes from a property this side cannot read.
+                if (Json.get(controller, "geometry") instanceof String chosen
+                        && !chosen.equals("Geometry.default")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** The {@code default} entry of a description map, or its first one. */
+        private static String firstValue(Object holder) {
+            if (!(holder instanceof Map<?, ?> entries) || entries.isEmpty()) {
+                return null;
+            }
+            Object chosen = entries.get("default");
+            if (chosen == null) {
+                chosen = entries.values().iterator().next();
+            }
+            return chosen instanceof String value ? value : null;
+        }
+
+        private static boolean hasCubes(Object geometry) {
+            if (!(Json.get(geometry, "bones") instanceof List<?> bones)) {
+                return false;
+            }
+            for (Object bone : bones) {
+                if (Json.get(bone, "cubes") instanceof List<?> cubes && !cubes.isEmpty()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Writes the model, the item that names it and the mapping lines that reach it.
+         *
+         * <p>The model is the geometry divided down until it fits, because <b>Java refuses an
+         * element more than sixteen units outside the block</b> and a backend's entity is very often
+         * taller than that. What it was divided by is written into the mapping as the scale that
+         * grows it back, so the size on screen is the size the backend drew.
+         *
+         * <p>It is centred on the entity rather than laid in the corner of a block: an item display
+         * draws its model's middle where the entity stands, and a Bedrock entity's own origin is the
+         * point between its feet. So the origin crosses to the middle and the feet land on the
+         * ground, which is where the backend put them.
+         */
+        private void entityModelFor(String identifier, Object geometry, String texture) {
+            double[] bounds = Geometry.bounds(geometry);
+            double extent = 0;
+            for (int index = 0; index < 3; index++) {
+                extent = Math.max(extent,
+                        Math.max(Math.abs(bounds[index]), Math.abs(bounds[index + 3])));
+            }
+            int factor = Math.max(1, (int) Math.ceil(extent / MAX_ENTITY_HALF_EXTENT));
+            String name = sanitise(identifier.replace(':', '_'));
+            String reference = options.namespace() + ":entity/" + name;
+            Map<String, String> faces = texture == null ? Map.of() : Map.of("*", texture);
+            byte[] model = Geometry.toJavaModel(
+                    geometry, faces, new double[3],
+                    bedrockName -> entityTexture(bedrockName, name), factor, ENTITY_ORIGIN);
+            entityModels.put(name, model);
+            output.put("assets/" + options.namespace() + "/items/" + name + ".json",
+                    ("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n    \"model\": \""
+                            + reference + "\"\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
+            mappingLines.add("entity." + identifier + " = display");
+            mappingLines.add("entity-model." + identifier + " = " + options.namespace() + ":" + name);
+            if (factor != 1) {
+                mappingLines.add("entity-scale." + identifier + " = " + factor);
+            }
+        }
+
+        /**
+         * How far from the middle of its own space a model may reach, in Java's units.
+         *
+         * <p>Java takes an element from -16 to 32 and the middle is 8, so twenty-four either way.
+         */
+        private static final double MAX_ENTITY_HALF_EXTENT = 24.0;
+
+        /** Where a Bedrock entity's own origin - the point between its feet - lands in a Java model. */
+        private static final double[] ENTITY_ORIGIN = {8, 8, 8};
+
+        /** The Java texture reference for one of a client entity's textures. */
+        private String entityTexture(String bedrockPath, String modelName) {
+            String alias = options.textureAliases().get(bedrockPath);
+            if (alias != null) {
+                return alias;
+            }
+            String cached = javaTextureOf.get(bedrockPath);
+            if (cached != null) {
+                return cached;
+            }
+            String source =
+                    bedrockPath.startsWith("textures/") ? bedrockPath : "textures/" + bedrockPath;
+            Path file = packFiles.get(source + ".png");
+            if (file == null) {
+                note("no texture file for " + bedrockPath + " (" + source + ".png)");
+                javaTextureOf.put(bedrockPath, "minecraft:block/stone");
+                return "minecraft:block/stone";
+            }
+            String reference = options.namespace() + ":entity/" + modelName;
+            javaTextureOf.put(bedrockPath, reference);
+            try {
+                output.put("assets/" + options.namespace() + "/textures/entity/" + modelName + ".png",
+                        Files.readAllBytes(file));
+            } catch (IOException exception) {
+                throw new IllegalStateException("Could not read " + file, exception);
+            }
+            return reference;
+        }
+
         // -- output ---------------------------------------------------------------------------
 
         /**
@@ -787,6 +1043,10 @@ public final class GenerateJavaPackFromBedrock {
                 output.put("assets/" + options.namespace() + "/models/block/" + entry.getKey()
                         + ".json", entry.getValue());
             }
+            for (Map.Entry<String, byte[]> entry : entityModels.entrySet()) {
+                output.put("assets/" + options.namespace() + "/models/entity/" + entry.getKey()
+                        + ".json", entry.getValue());
+            }
         }
 
         private void writeMeta() {
@@ -817,6 +1077,11 @@ public final class GenerateJavaPackFromBedrock {
         }
 
         private void writeMapping() throws IOException {
+            if (options.mappingOutput() == null) {
+                System.out.println("No --mapping-output, so the " + mappingLines.size()
+                        + " lines that would point EndlinkJava at this pack were not written.");
+                return;
+            }
             List<String> lines = new ArrayList<>();
             lines.add("# EndlinkJava mapping generated by tools/GenerateJavaPackFromBedrock.java.");
             lines.add("# One line per state the backend declares, naming the Java block state whose");
@@ -1024,11 +1289,66 @@ public final class GenerateJavaPackFromBedrock {
             String javaName(String bedrockName);
         }
 
+        /**
+         * The smallest box holding every cube, as min x, y, z then max x, y, z in Bedrock's units.
+         *
+         * <p>What it is for is deciding how far a model has to be divided down before Java will take
+         * it, which is the one thing about an entity's shape this side has to work out rather than
+         * carry across.
+         */
+        static double[] bounds(Object geometry) {
+            double[] box = {
+                    Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE,
+                    -Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+            if (Json.get(geometry, "bones") instanceof List<?> bones) {
+                for (Object bone : bones) {
+                    if (!(Json.get(bone, "cubes") instanceof List<?> cubes)) {
+                        continue;
+                    }
+                    for (Object cube : cubes) {
+                        double[] origin = array(Json.get(cube, "origin"), 3);
+                        double[] size = array(Json.get(cube, "size"), 3);
+                        double inflate = number(Json.get(cube, "inflate"), 0);
+                        for (int axis = 0; axis < 3; axis++) {
+                            box[axis] = Math.min(box[axis], origin[axis] - inflate);
+                            box[axis + 3] =
+                                    Math.max(box[axis + 3], origin[axis] + size[axis] + inflate);
+                        }
+                    }
+                }
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                if (box[axis] > box[axis + 3]) {
+                    box[axis] = 0;
+                    box[axis + 3] = 0;
+                }
+            }
+            return box;
+        }
+
+        /** A block's model: laid in the block's own space, at the size the backend drew it. */
         static byte[] toJavaModel(
                 Object geometry,
                 Map<String, String> faceTextures,
                 double[] translation,
                 Textures textures) {
+            return toJavaModel(geometry, faceTextures, translation, textures, 1, BLOCK_ORIGIN);
+        }
+
+        /** Where a Bedrock block's own origin - the middle of its bottom face - lands in a model. */
+        private static final double[] BLOCK_ORIGIN = {8, 0, 8};
+
+        /**
+         * @param factor what every coordinate is divided by, for a shape Java's bounds will not take
+         * @param origin where the Bedrock origin lands in the Java model's own space
+         */
+        static byte[] toJavaModel(
+                Object geometry,
+                Map<String, String> faceTextures,
+                double[] translation,
+                Textures textures,
+                int factor,
+                double[] origin) {
             Object description = Json.get(geometry, "description");
             double textureWidth = number(Json.get(description, "texture_width"), 16);
             double textureHeight = number(Json.get(description, "texture_height"), 16);
@@ -1064,7 +1384,7 @@ public final class GenerateJavaPackFromBedrock {
                     if (Json.get(bone, "cubes") instanceof List<?> cubes) {
                         for (Object cube : cubes) {
                             elements.add(element(cube, boneRotation, pivot, translation,
-                                    textureWidth, textureHeight, slots));
+                                    textureWidth, textureHeight, slots, factor, origin));
                         }
                     }
                 }
@@ -1080,23 +1400,25 @@ public final class GenerateJavaPackFromBedrock {
                 double[] translation,
                 double textureWidth,
                 double textureHeight,
-                Map<String, String> slots) {
+                Map<String, String> slots,
+                int factor,
+                double[] modelOrigin) {
             double[] origin = array(Json.get(cube, "origin"), 3);
             double[] size = array(Json.get(cube, "size"), 3);
             double inflate = number(Json.get(cube, "inflate"), 0);
             double offsetY = translation[1] * 16.0;
             double[] from = {
-                    origin[0] + 8 - inflate,
-                    origin[1] + offsetY - inflate,
-                    origin[2] + 8 - inflate};
+                    (origin[0] - inflate) / factor + modelOrigin[0],
+                    (origin[1] + offsetY - inflate) / factor + modelOrigin[1],
+                    (origin[2] - inflate) / factor + modelOrigin[2]};
             double[] to = {
-                    origin[0] + size[0] + 8 + inflate,
-                    origin[1] + size[1] + offsetY + inflate,
-                    origin[2] + size[2] + 8 + inflate};
+                    (origin[0] + size[0] + inflate) / factor + modelOrigin[0],
+                    (origin[1] + size[1] + offsetY + inflate) / factor + modelOrigin[1],
+                    (origin[2] + size[2] + inflate) / factor + modelOrigin[2]};
 
             StringBuilder text = new StringBuilder("    {\n      \"from\": ")
                     .append(point(from)).append(",\n      \"to\": ").append(point(to));
-            String rotation = rotation(boneRotation, pivot, offsetY);
+            String rotation = rotation(boneRotation, pivot, offsetY, factor, modelOrigin);
             if (rotation != null) {
                 text.append(",\n      \"rotation\": ").append(rotation);
             }
@@ -1112,10 +1434,10 @@ public final class GenerateJavaPackFromBedrock {
                     continue;
                 }
                 faces.add("        \"" + face + "\": {\"uv\": ["
-                        + trim(rect[0] * 16.0 / textureWidth) + ", "
-                        + trim(rect[1] * 16.0 / textureHeight) + ", "
-                        + trim(rect[2] * 16.0 / textureWidth) + ", "
-                        + trim(rect[3] * 16.0 / textureHeight) + "], \"texture\": \"#"
+                        + trim(clampUv(rect[0] * 16.0 / textureWidth)) + ", "
+                        + trim(clampUv(rect[1] * 16.0 / textureHeight)) + ", "
+                        + trim(clampUv(rect[2] * 16.0 / textureWidth)) + ", "
+                        + trim(clampUv(rect[3] * 16.0 / textureHeight)) + "], \"texture\": \"#"
                         + slots.get(face) + "\"}");
             }
             text.append(String.join(",\n", faces)).append("\n      }\n    }");
@@ -1129,7 +1451,9 @@ public final class GenerateJavaPackFromBedrock {
          * rotations these packs use. Anything else is dropped rather than approximated, and the cube
          * stands unrotated: a shape that is a little wrong beats a shape somewhere else entirely.
          */
-        private static String rotation(double[] boneRotation, double[] pivot, double offsetY) {
+        private static String rotation(
+                double[] boneRotation, double[] pivot, double offsetY, int factor,
+                double[] modelOrigin) {
             int axes = 0;
             int axis = -1;
             for (int index = 0; index < 3; index++) {
@@ -1155,7 +1479,10 @@ public final class GenerateJavaPackFromBedrock {
                 return null;
             }
             String name = axis == 0 ? "x" : axis == 1 ? "y" : "z";
-            double[] origin = {pivot[0] + 8, pivot[1] + offsetY, pivot[2] + 8};
+            double[] origin = {
+                    pivot[0] / factor + modelOrigin[0],
+                    (pivot[1] + offsetY) / factor + modelOrigin[1],
+                    pivot[2] / factor + modelOrigin[2]};
             return "{\"origin\": " + point(origin) + ", \"axis\": \"" + name + "\", \"angle\": "
                     + trim(closest) + "}";
         }
@@ -1239,6 +1566,19 @@ public final class GenerateJavaPackFromBedrock {
                     flipV ? v1 : v0,
                     flipU ? u0 : u1,
                     flipV ? v0 : v1};
+        }
+
+        /**
+         * A texture coordinate held inside the texture.
+         *
+         * <p>Bedrock lets a cube's uv run off its own texture and repeats what is there; Java puts
+         * every texture in one atlas, where running off the edge samples whichever sprite happens to
+         * be next to it. Clamping stretches the last row of pixels along that face instead, which is
+         * wrong in a way nobody can see and is what the faces this happens to - the top and bottom
+         * edges of a flat panel - would have shown anyway.
+         */
+        private static double clampUv(double value) {
+            return Math.min(16.0, Math.max(0.0, value));
         }
 
         private static String point(double[] values) {

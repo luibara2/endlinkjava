@@ -56,6 +56,8 @@ final class BedrockEntityTracker {
         private BedrockEntityAppearance appearance = BedrockEntityAppearance.NOTHING;
         private String backendIdentifier;
         private boolean textDisplay;
+        private String itemDisplayModel;
+        private float itemDisplayScale = 1.0F;
         private int[] nameLines = NO_NAME_LINES;
         private int itemCount;
         private double x;
@@ -173,6 +175,21 @@ final class BedrockEntityTracker {
         /** Whether this is drawn as Java's text display, which is furnished differently. */
         boolean isTextDisplay() {
             return textDisplay;
+        }
+
+        /** The item model this entity is drawn as, or null when it is not a Java item display. */
+        String itemDisplayModel() {
+            return itemDisplayModel;
+        }
+
+        /** How large that model is drawn, which is one unless the operator scaled it. */
+        float itemDisplayScale() {
+            return itemDisplayScale;
+        }
+
+        void setItemDisplay(String model, float scale) {
+            this.itemDisplayModel = model;
+            this.itemDisplayScale = scale;
         }
 
         void setTextDisplay(boolean value) {

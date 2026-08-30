@@ -1635,6 +1635,69 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * Set Entity Data {@code 0x63} for an item display: a model of the operator's own, in the world.
+     *
+     * <p>What this is for is a backend's own entity - a statue, a sign, a prop, a shopkeeper - none
+     * of which Java has a type for and none of which a resource pack can add one for. What a pack
+     * <em>can</em> do is give an item any model at all, and Java's item display is an entity whose
+     * whole appearance is one item. So the model goes in the pack, the item names it, and this puts
+     * that item in the world where the backend put its entity.
+     *
+     * <p>The item itself is only a carrier: {@code minecraft:item_model} replaces its model outright,
+     * so which item it is never shows. It has to be a real one all the same, because an empty stack
+     * draws nothing.
+     *
+     * <p>The billboard is left at the game's own default, which is the one that does not turn: a
+     * statue that swung to face every passing player would be worse than one facing the wrong way,
+     * and the backend's own yaw is already carried by the packets that move it.
+     *
+     * @param scale the size the model is drawn at, which is how a model too large for Java's own
+     *              element bounds is fitted into them and then grown back
+     */
+    public byte[] itemDisplay(int entityId, int itemId, String itemModel, float scale)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        Objects.requireNonNull(itemModel, "itemModel");
+        if (!Float.isFinite(scale) || scale <= 0) {
+            throw new IllegalArgumentException("scale must be a positive, finite number");
+        }
+        ItemStack carrier = new ItemStack(itemId, 1, null, List.of(), itemModel);
+        return packet(0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(ITEM_DISPLAY_ITEM_INDEX)
+                    .writeVarInt(ITEM_STACK_SERIALIZER);
+            writeItem(output, carrier);
+            output.writeByte(ITEM_DISPLAY_CONTEXT_INDEX)
+                    .writeVarInt(BYTE_SERIALIZER)
+                    .writeByte(ITEM_DISPLAY_CONTEXT_FIXED)
+                    .writeByte(DISPLAY_SCALE_INDEX)
+                    .writeVarInt(VECTOR3_SERIALIZER)
+                    .writeFloat(scale)
+                    .writeFloat(scale)
+                    .writeFloat(scale)
+                    .writeByte(DISPLAY_VIEW_RANGE_INDEX)
+                    .writeVarInt(FLOAT_SERIALIZER)
+                    .writeFloat(ITEM_DISPLAY_VIEW_RANGE)
+                    .writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    /** {@code Display$ItemDisplay.DATA_ITEM_STACK_ID}, the first index after {@code Display}'s fifteen. */
+    private static final int ITEM_DISPLAY_ITEM_INDEX = 23;
+    /** {@code Display$ItemDisplay.DATA_ITEM_DISPLAY_ID}. */
+    private static final int ITEM_DISPLAY_CONTEXT_INDEX = 24;
+    /** {@code ItemDisplayContext.FIXED}, the ninth: the way an item frame draws what is in it. */
+    private static final int ITEM_DISPLAY_CONTEXT_FIXED = 8;
+    /**
+     * How far an item display is drawn from, in units of sixty-four blocks.
+     *
+     * <p>The same as a text display's and for the same reason: a plaza's statues and signage are
+     * looked at from across the plaza, and Java's own default of one would take them away at
+     * sixty-four blocks where a Bedrock client still draws them.
+     */
+    private static final float ITEM_DISPLAY_VIEW_RANGE = 4.0f;
+
     /** {@code Display$TextDisplay.DATA_BACKGROUND_COLOR_ID}. */
     private static final int TEXT_DISPLAY_BACKGROUND_COLOUR_INDEX = 25;
     /** {@code Display$TextDisplay.DATA_TEXT_OPACITY_ID}. */

@@ -3575,6 +3575,8 @@ final class JavaPlaySession {
                 ? OptionalInt.empty()
                 : facts.entityTypeId(javaIdentifier);
         boolean textDisplay = false;
+        String itemDisplayModel = null;
+        float itemDisplayScale = 1.0F;
         if (entityType.isEmpty()) {
             // Everything a server defined for itself lands here. It is drawn as a stand-in rather
             // than dropped: a plaza furnished out of a server's own entities was an empty square.
@@ -3596,6 +3598,8 @@ final class JavaPlaySession {
             javaIdentifier = placeholder.javaIdentifier();
             entityType = OptionalInt.of(placeholder.entityType());
             textDisplay = placeholder.textDisplay();
+            itemDisplayModel = placeholder.itemModel();
+            itemDisplayScale = placeholder.scale();
         }
         Vector2f rotation = packet.getRotation();
         float yaw = rotation == null ? 0F : rotation.getY();
@@ -3624,6 +3628,7 @@ final class JavaPlaySession {
             }
             tracked.updateAppearance(appearance);
             tracked.setTextDisplay(textDisplay);
+            tracked.setItemDisplay(itemDisplayModel, itemDisplayScale);
             if (!javaIdentifier.equals(BedrockEntityTypes.javaIdentifier(backendIdentifier))) {
                 tracked.setBackendIdentifier(backendIdentifier);
             }
@@ -3635,8 +3640,34 @@ final class JavaPlaySession {
         sendSpawn(tracked);
     }
 
+    /**
+     * The largest an item display's model is grown, which is what a bad mapping line cannot exceed.
+     *
+     * <p>The scale exists to put back a division the pack had to make to fit Java's element bounds,
+     * so anything past a handful is a typo rather than a shape.
+     */
+    private static final float MAX_ITEM_DISPLAY_SCALE = 16.0F;
+
+    /**
+     * The item an item display carries, which is never seen.
+     *
+     * <p>{@code minecraft:item_model} replaces the model outright, so what the stack actually is
+     * does not show - but it has to be something, because an empty stack draws nothing at all.
+     */
+    private int displayCarrierItemId() {
+        OptionalInt carrier = facts.itemId(content.defaultItem());
+        if (carrier.isPresent()) {
+            return carrier.getAsInt();
+        }
+        return facts.itemId(EndlinkJavaContent.DEFAULT_ITEM).orElse(1);
+    }
+
     /** What an entity with no Java counterpart is drawn as. */
-    private record Placeholder(String javaIdentifier, int entityType, boolean textDisplay) {
+    private record Placeholder(
+            String javaIdentifier, int entityType, boolean textDisplay, String itemModel, float scale) {
+        Placeholder(String javaIdentifier, int entityType, boolean textDisplay) {
+            this(javaIdentifier, entityType, textDisplay, null, 1.0F);
+        }
     }
 
     /**
@@ -3673,6 +3704,19 @@ final class JavaPlaySession {
                     }
                     logOnce("no text display", "was asked to draw " + backendIdentifier
                             + " as text, and this build's catalog has no text display");
+                }
+                case DISPLAY -> {
+                    String model = content.entityModel(backendIdentifier);
+                    OptionalInt display = facts.entityTypeId("minecraft:item_display");
+                    if (model != null && display.isPresent()) {
+                        return new Placeholder("minecraft:item_display", display.getAsInt(), false,
+                                model, content.entityScale(backendIdentifier));
+                    }
+                    logOnce("no display model " + backendIdentifier,
+                            "was asked to draw " + backendIdentifier + " as a model from the pack"
+                                    + (model == null
+                                            ? ", and no entity-model line names one"
+                                            : ", and this build's catalog has no item display"));
                 }
                 case ENTITY -> {
                     OptionalInt chosen = facts.entityTypeId(configured.javaEntityId());
@@ -3839,6 +3883,17 @@ final class JavaPlaySession {
                 // Sent here rather than beside the spawn so that a rejoin, which draws everything
                 // already tracked, furnishes them too.
                 channel.write(encoder.entityItem(tracked.entityId(), carried));
+            }
+            // An item display draws nothing until it is given an item, exactly as a text display
+            // draws nothing until it is given words - and unlike a name tag, no backend packet is
+            // ever going to arrive carrying one. So it is written here, beside the spawn, and again
+            // on a rejoin for the same reason everything else here is.
+            if (tracked.itemDisplayModel() != null) {
+                channel.write(encoder.itemDisplay(
+                        tracked.entityId(),
+                        displayCarrierItemId(),
+                        tracked.itemDisplayModel(),
+                        Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE)));
             }
             // For the same reason: a name tag, a hologram's words and a mob's flags are what the
             // thing looks like, and a rejoin has to draw them again along with the body.

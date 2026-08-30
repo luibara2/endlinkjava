@@ -1729,6 +1729,19 @@ public final class Protocol776TestMain {
                         + "ff"),
                 encoder.textDisplay(42, Java776Text.literal("RULES"), 1.0F, 1000),
                 "text display");
+
+        // An item display: the stack it carries with nothing on it but the model a pack supplies,
+        // the transform an item frame uses, the scale that puts back the division the pack made to
+        // fit Java's element bounds, and how far away it is still drawn.
+        bytes(hex("63" + "2a"
+                        + "17" + "07" + "01" + "8d07" + "01" + "00"
+                        + "0a" + "0d" + "6875623a6e70635f73746f7265"
+                        + "18" + "00" + "08"
+                        + "0c" + "27" + "40000000" + "40000000" + "40000000"
+                        + "11" + "03" + "40800000"
+                        + "ff"),
+                encoder.itemDisplay(42, 909, "hub:npc_store", 2.0F),
+                "item display carrying a model out of the operator's pack");
     }
 
     /**

@@ -1785,6 +1785,9 @@ public final class PluginTestMain {
                             "entity.example:hologram = text",
                             "entity.example:marker = hidden",
                             "entity.example:guard = minecraft:armor_stand",
+                            "entity.example:statue = display",
+                            "entity-model.example:statue = example:statue",
+                            "entity-scale.example:statue = 2",
                             "entity.example:broken = not an identifier",
                             "nonsense.key = value"),
                     StandardCharsets.UTF_8);
@@ -1815,6 +1818,14 @@ public final class PluginTestMain {
                     "or as nothing at all");
             equal("minecraft:armor_stand", loaded.entity("example:guard").javaEntityId(),
                     "or as a Java entity of the operator's choosing");
+            equal(EndlinkJavaContent.EntityKind.DISPLAY, loaded.entity("example:statue").kind(),
+                    "or as a model out of the operator's own pack");
+            equal("example:statue", loaded.entityModel("example:statue"),
+                    "which the pack supplies and an entity-model line names");
+            equal(2.0F, loaded.entityScale("example:statue"),
+                    "grown back by however much the pack had to divide it down");
+            equal(1.0F, loaded.entityScale("example:guard"),
+                    "and an entity nothing scaled is drawn at the size its model is");
             check(loaded.entity("example:broken") == null,
                     "a value that is not an identifier is refused rather than guessed at");
             check(loaded.notes().size() >= 2,

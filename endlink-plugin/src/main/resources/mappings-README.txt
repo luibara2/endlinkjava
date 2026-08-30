@@ -16,7 +16,9 @@ wins. The keys are:
     block.<identifier>[state=value,...]   one state of it, which beats the line above
     item.<bedrock identifier>             the Java item a stack of it is drawn as
     item-model.<bedrock identifier>       the item model your resource pack supplies for it
-    entity.<bedrock identifier>           text | hidden | a Java entity id
+    entity.<bedrock identifier>           text | display | hidden | a Java entity id
+    entity-model.<bedrock identifier>     the item model your pack supplies, for "display"
+    entity-scale.<bedrock identifier>     how much larger than the model that is drawn
     default.block                         the placeholder for a block with no line of its own
     default.item                          the placeholder for an item with no line of its own
     default.entity                        the placeholder for an entity with no line of its own
@@ -28,6 +30,16 @@ stair, a particular fence - that no name reaches.
 An entity value of "text" draws Java's text display, which is what floating text is on Java.
 "hidden" draws nothing, which is right for a marker the backend keeps invisible anyway. Anything
 else is a Java entity id, drawn with the backend's own name tag over it.
+
+"display" is the one that draws your entity as itself. Java has no way to add an entity, and a
+resource pack cannot add one either - but a pack can give an ITEM any model at all, and Java's item
+display is an entity whose whole appearance is one item. So the model goes in your pack, an
+entity-model line names it, and your statue, prop or shopkeeper is drawn where the backend put it.
+The item underneath is never seen.
+
+An entity-scale line exists because Java will not take an element more than two blocks across. A
+model larger than that is written divided down and grown back here; if you built the model yourself
+and it already fits, leave the line out.
 
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
@@ -41,6 +53,9 @@ Example, for a server whose decoration pack is called "decor":
     item-model.decor:coin = decor:coin
     entity.decor:hologram = text
     entity.decor:guard = minecraft:armor_stand
+    entity.decor:statue = display
+    entity-model.decor:statue = decor:statue
+    entity-scale.decor:statue = 2
 
 Identifiers are yours, not EndlinkJava's: nothing about any server's content is built in, and every
 name here is one your own backend declared at run time.

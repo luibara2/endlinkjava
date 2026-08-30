@@ -60,11 +60,21 @@ def project(p):
 
 def load_texture(ref):
     ns, path = ref.split(":")
-    if ns == "hub":
-        f = ROOT + "/assets/hub/textures/" + path + ".png"
-    else:
+    if ns == "minecraft":
         f = JARTEX + "/" + path + ".png"
+    else:
+        f = ROOT + "/assets/" + ns + "/textures/" + path + ".png"
     return np.array(Image.open(f).convert("RGBA")).astype(np.float32)
+
+def model_path(root, name):
+    """A bare name is a block model; a name with a slash in it is a path under models/."""
+    import glob as _glob
+    inner = name if "/" in name else "block/" + name
+    matches = _glob.glob(root + "/assets/*/models/" + inner + ".json")
+    if not matches:
+        raise SystemExit("no model " + inner + " under " + root)
+    return matches[0]
+
 
 def render(model_path, size=320, scale=9.0):
     m = json.load(open(model_path))
@@ -142,7 +152,7 @@ if __name__ == "__main__":
     for n in names:
         if isinstance(n, tuple):
             set_view(n[1], n[2]); continue
-        img = render(ROOT + f"/assets/hub/models/block/{n}.json")
+        img = render(model_path(ROOT, n))
         tiles.append((n,img))
     W = sum(t.width for _,t in tiles); H = max(t.height for _,t in tiles)
     sheet = Image.new("RGB",(W,H),(235,235,235))

@@ -78,11 +78,13 @@ final class EndlinkJavaContent {
      * How an entity with no Java counterpart is stood in for.
      *
      * <p>{@link #TEXT} is Java's text display, which is what floating text is on Java: no body, the
-     * words themselves drawn in the world. {@link #ENTITY} is an ordinary entity with the backend's
-     * name tag over it. {@link #HIDDEN} draws nothing, which an operator may want for a marker
-     * entity that is invisible on Bedrock too and means nothing to a player.
+     * words themselves drawn in the world. {@link #DISPLAY} is Java's item display carrying a model
+     * out of the operator's own pack, which is the only way a backend's own statue, prop or
+     * shopkeeper is drawn as itself rather than as a stand-in. {@link #ENTITY} is an ordinary entity
+     * with the backend's name tag over it. {@link #HIDDEN} draws nothing, which an operator may want
+     * for a marker entity that is invisible on Bedrock too and means nothing to a player.
      */
-    enum EntityKind { TEXT, ENTITY, HIDDEN }
+    enum EntityKind { TEXT, DISPLAY, ENTITY, HIDDEN }
 
     /** An operator's choice for one of the backend's entity kinds. */
     record EntityAppearance(EntityKind kind, String javaEntityId) {
@@ -96,6 +98,8 @@ final class EndlinkJavaContent {
     private final Map<String, Appearance> items;
     private final Map<String, String> itemModels;
     private final Map<String, EntityAppearance> entities;
+    private final Map<String, String> entityModels;
+    private final Map<String, Float> entityScales;
     private final String defaultBlock;
     private final String defaultItem;
     private final String defaultEntity;
@@ -107,6 +111,8 @@ final class EndlinkJavaContent {
             Map<String, Appearance> items,
             Map<String, String> itemModels,
             Map<String, EntityAppearance> entities,
+            Map<String, String> entityModels,
+            Map<String, Float> entityScales,
             String defaultBlock,
             String defaultItem,
             String defaultEntity,
@@ -116,6 +122,8 @@ final class EndlinkJavaContent {
         this.items = items;
         this.itemModels = itemModels;
         this.entities = entities;
+        this.entityModels = entityModels;
+        this.entityScales = entityScales;
         this.defaultBlock = defaultBlock;
         this.defaultItem = defaultItem;
         this.defaultEntity = defaultEntity;
@@ -139,7 +147,7 @@ final class EndlinkJavaContent {
 
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
-        return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(),
+        return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
 
@@ -311,6 +319,8 @@ final class EndlinkJavaContent {
         Map<String, Appearance> items = new HashMap<>();
         Map<String, String> itemModels = new HashMap<>();
         Map<String, EntityAppearance> entities = new HashMap<>();
+        Map<String, String> entityModels = new HashMap<>();
+        Map<String, Float> entityScales = new HashMap<>();
         String defaultBlock = DEFAULT_BLOCK;
         String defaultItem = DEFAULT_ITEM;
         String defaultEntity = DEFAULT_ENTITY;
@@ -330,6 +340,16 @@ final class EndlinkJavaContent {
                     blocks.put(name.substring("block.".length()), new Appearance(value));
                 } else if (name.startsWith("item-model.")) {
                     itemModels.put(name.substring("item-model.".length()), value);
+                } else if (name.startsWith("entity-model.")) {
+                    entityModels.put(name.substring("entity-model.".length()), value);
+                } else if (name.startsWith("entity-scale.")) {
+                    Float scale = positiveFloat(value);
+                    if (scale == null) {
+                        note(notes, file.getFileName() + " gives " + name
+                                + " the unreadable scale " + value);
+                    } else {
+                        entityScales.put(name.substring("entity-scale.".length()), scale);
+                    }
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
                 } else if (name.startsWith("entity.")) {
@@ -353,15 +373,29 @@ final class EndlinkJavaContent {
         }
         return new EndlinkJavaContent(
                 Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
+                Map.copyOf(entityModels), Map.copyOf(entityScales),
                 defaultBlock, defaultItem, defaultEntity,
                 readResourcePack(packs.resolve(PACK_FILE), notes),
                 List.copyOf(notes));
+    }
+
+    /** A scale an operator wrote, or null when it is not a number a model can be drawn at. */
+    private static Float positiveFloat(String value) {
+        try {
+            float parsed = Float.parseFloat(value);
+            return Float.isFinite(parsed) && parsed > 0 && parsed <= 64 ? parsed : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
     }
 
     private static EntityAppearance entityAppearance(String value) {
         String lowered = value.toLowerCase(Locale.ROOT);
         if (lowered.equals("text")) {
             return new EntityAppearance(EntityKind.TEXT, null);
+        }
+        if (lowered.equals("display")) {
+            return new EntityAppearance(EntityKind.DISPLAY, null);
         }
         if (lowered.equals("hidden") || lowered.equals("none")) {
             return new EntityAppearance(EntityKind.HIDDEN, null);
@@ -527,6 +561,23 @@ final class EndlinkJavaContent {
         return itemModels.get(identifier);
     }
 
+    /** The item model a pack supplies for one of the backend's entities, or null for none. */
+    String entityModel(String identifier) {
+        return entityModels.get(identifier);
+    }
+
+    /**
+     * How large one of the backend's entities is drawn, which is one because nothing said otherwise.
+     *
+     * <p>A pack's model is written in Java's own element bounds, which stop at two blocks across. A
+     * backend's entity is often larger than that, so the generated model is the shape divided down
+     * and this is what multiplies it back.
+     */
+    float entityScale(String identifier) {
+        Float scale = entityScales.get(identifier);
+        return scale == null ? 1.0f : scale;
+    }
+
     /** What to stand in for one of the backend's entities, or null when the operator said nothing. */
     EntityAppearance entity(String identifier) {
         return entities.get(identifier);
@@ -555,7 +606,7 @@ final class EndlinkJavaContent {
     /** Whether an operator has configured anything at all. */
     boolean isEmpty() {
         return blocks.isEmpty() && items.isEmpty() && itemModels.isEmpty() && entities.isEmpty()
-                && resourcePack == null;
+                && entityModels.isEmpty() && resourcePack == null;
     }
 
     /** How many identifiers are named, for the line the plugin logs on enable. */
