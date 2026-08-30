@@ -810,14 +810,16 @@ final class BedrockContainerWindow implements JavaWindow {
 
     /**
      * What one slot holds after the backend has accepted a move: the same item, a new count and a
-     * new stack network id. See {@link BedrockInventory#applyResponse(int, int, int)} - the id is
-     * what the next move in the same plan has to name.
+     * new stack network id, and how worn it now is when the answer bothers to say. See
+     * {@link BedrockInventory#applyResponse(int, int, int, int)} - the id is what the next move in
+     * the same plan has to name, and the wear is the only thing a backend ever says about
+     * durability.
      */
-    OptionalInt applyResponse(int windowSlot, int count, int netId) {
+    OptionalInt applyResponse(int windowSlot, int count, int netId, int wear) {
         if (windowSlot < 0 || windowSlot >= slotCount()) {
             return OptionalInt.empty();
         }
-        return set(windowSlot, BedrockInventory.restack(rawItem(windowSlot), count, netId));
+        return set(windowSlot, BedrockInventory.restack(rawItem(windowSlot), count, netId, wear));
     }
 
     @Override
@@ -841,11 +843,48 @@ final class BedrockContainerWindow implements JavaWindow {
                 : Optional.empty();
     }
 
+    /**
+     * What the client last said this window's result slot holds, or null when it has said nothing.
+     *
+     * <p>Held rather than computed, and never acted on: it decides what is drawn and nothing else.
+     * Taking the result is a craft built from the <em>inputs</em>, so a stale or wrong claim here
+     * costs a wrong picture for one click and cannot make a wrong request.
+     */
+    private ItemStack predictedResult;
+
+    /** Records what the client says its own result slot holds. */
+    void predictResult(ItemStack result) {
+        predictedResult = result;
+    }
+
     @Override
     public List<ItemStack> contents() {
         List<ItemStack> all = new ArrayList<>(slotCount());
         for (int slot = 0; slot < size(); slot++) {
             all.add(slots[slot]);
+        }
+        /*
+         * A combiner's result is the client's, and saying it is empty is a lie that stops the
+         * window working.
+         *
+         * A Java client runs the anvil's own menu locally and works the result out for itself -
+         * nothing on this wire states it, and this side has no way to compute a repair. So the
+         * result slot here is always empty, and sending that emptiness to the client overwrites
+         * what it had just worked out. `container_set_content` sets the slots without asking the
+         * menu to recompute, so the result never comes back: it appears for the instant between the
+         * click and the answer, and then goes, which is exactly what a player reported.
+         *
+         * What goes out instead is the client's own last claim about that slot, which it reports in
+         * the changed slots of every click that touches the window. That is not this side inventing
+         * an item - it is declining to contradict the one thing that does know.
+         *
+         * A rename is why this is not merely cosmetic: typing in the box makes the client recompute
+         * and the result comes back, so before this an anvil could only ever repair something that
+         * was also being renamed.
+         */
+        if (combiner != null && predictedResult != null
+                && combiner.resultSlot() >= 0 && combiner.resultSlot() < all.size()) {
+            all.set(combiner.resultSlot(), predictedResult);
         }
         List<ItemStack> playerContents = player.contents();
         for (int slot = BedrockInventory.JAVA_PACK_START;

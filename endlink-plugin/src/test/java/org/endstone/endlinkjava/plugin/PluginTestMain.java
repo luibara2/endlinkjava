@@ -5077,7 +5077,67 @@ public final class PluginTestMain {
                     "into the anvil's material slot, which is where the client put it");
             equal(2, place.getDestination().getSlot(),
                     "at the index a real client names that slot by");
+
+            /*
+             * And the window that goes back must not say the result slot is empty.
+             *
+             * The client runs the anvil's own menu locally and works the result out for itself.
+             * `container_set_content` sets the slots without asking the menu to recompute, so a
+             * window that asserts an empty result destroys it for good: the repaired item appeared
+             * for the instant between the click and the answer and then went, and the only way to
+             * bring it back was to type in the name box, which makes the client recompute. A player
+             * reported exactly that - "for a millisecond it flashes and then it's gone".
+             */
+            acceptor.transport.get().sendToFrontend(accepted(
+                    request.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.ANVIL_MATERIAL,
+                            List.of(new ItemStackResponseSlot(2, 2, 1, 997, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.ANVIL_MATERIAL, null))));
+
+            JavaPacketReader back = windowFor(client, 5);
+            back.readVarInt();
+            int slots = back.readVarInt();
+            check(slots > 2, "the anvil's own slots come first");
+            readOptionalItemCount(back);
+            readOptionalItemCount(back);
+            check(readOptionalItemCount(back) > 0,
+                    "and the result slot still holds what the client worked out, rather than the"
+                            + " emptiness this side would otherwise assert over it");
         }
+    }
+
+    /** Reads the next window this client is sent for one container id, skipping the others. */
+    private static JavaPacketReader windowFor(Client client, int containerId) throws Exception {
+        for (int attempt = 0; attempt < 8; attempt++) {
+            JavaPacketReader packet = new JavaPacketReader(client.read(FRAME_BYTES));
+            if (packet.readVarInt() != 0x12) {
+                continue;
+            }
+            if (packet.readVarInt() == containerId) {
+                return packet;
+            }
+        }
+        throw new AssertionError("no window arrived for container " + containerId);
+    }
+
+    /**
+     * How many are in the next optional item stack, and nothing else about it.
+     *
+     * <p>An empty stack is a single zero; anything else is a count, an item id, and the two
+     * component counts of a patch that these vectors never populate.
+     */
+    private static int readOptionalItemCount(JavaPacketReader packet) throws Exception {
+        int count = packet.readVarInt();
+        if (count == 0) {
+            return 0;
+        }
+        packet.readVarInt();
+        int added = packet.readVarInt();
+        int removed = packet.readVarInt();
+        if (added != 0 || removed != 0) {
+            throw new AssertionError("these vectors do not carry components: " + added + "/" + removed);
+        }
+        return count;
     }
 
     /**

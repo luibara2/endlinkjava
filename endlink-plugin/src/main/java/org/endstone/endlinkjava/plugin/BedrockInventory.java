@@ -299,16 +299,16 @@ final class BedrockInventory implements JavaWindow {
      * first click was refused on. Without this, one click works and the next one on the same stack
      * does not.
      */
-    OptionalInt applyResponse(int javaSlot, int count, int netId) {
+    OptionalInt applyResponse(int javaSlot, int count, int netId, int wear) {
         if (javaSlot < 0 || javaSlot >= JAVA_SLOTS) {
             return OptionalInt.empty();
         }
-        return set(javaSlot, restack(raw[javaSlot], count, netId));
+        return set(javaSlot, restack(raw[javaSlot], count, netId, wear));
     }
 
     /** The same for the cursor, which a response names as a container of its own. */
-    void applyCursorResponse(int count, int netId) {
-        holdOnCursor(restack(cursor, count, netId));
+    void applyCursorResponse(int count, int netId, int wear) {
+        holdOnCursor(restack(cursor, count, netId, wear));
     }
 
     /**
@@ -318,11 +318,29 @@ final class BedrockInventory implements JavaWindow {
      * tag, because a response carries none of the three and the backend has not changed them.
      */
     static ItemData restack(ItemData item, int count, int netId) {
+        return restack(item, count, netId, NO_WEAR_STATED);
+    }
+
+    /**
+     * The same, and how worn the item now is when the answer says so.
+     *
+     * <p><b>This is the only place a backend ever states tool wear.</b> Nothing else does: the item
+     * it hands over carries no {@code Damage} tag and a zero in the field beside the count, at join,
+     * in a container and after every break - measured all three ways. What it sends instead is a
+     * {@code durabilityCorrection} beside the count in the answer to the request that wore the tool,
+     * which is why a block broken on this wire is answered by a stack response naming the held slot
+     * and carrying no item at all.
+     */
+    static ItemData restack(ItemData item, int count, int netId, int wear) {
         if (item == null || item.isNull() || count <= 0) {
             return null;
         }
-        return item.toBuilder().count(count).netId(netId).usingNetId(netId != 0).build();
+        ItemData restacked = item.toBuilder().count(count).netId(netId).usingNetId(netId != 0).build();
+        return wear == NO_WEAR_STATED ? restacked : BedrockItemWear.worn(restacked, wear);
     }
+
+    /** What a response carries when it says nothing about wear, which is most of them. */
+    static final int NO_WEAR_STATED = 0;
 
     /**
      * One slot of the Java window as Bedrock addresses it in an item-stack request.
@@ -497,22 +515,8 @@ final class BedrockInventory implements JavaWindow {
      * with it.
      */
     private static int wear(ItemData item) {
-        if (item == null) {
-            return 0;
-        }
-        org.cloudburstmc.nbt.NbtMap tag = item.getTag();
-        if (tag == null) {
-            return 0;
-        }
-        Object stored = tag.get(BEDROCK_WEAR);
-        if (!(stored instanceof Number worn)) {
-            return 0;
-        }
-        return Math.max(0, worn.intValue());
+        return BedrockItemWear.of(item);
     }
-
-    /** Bedrock's name for how worn a tool is, inside the item's own tag. */
-    private static final String BEDROCK_WEAR = "Damage";
 
     /** The Bedrock enchantment ids named in the log so far, so each is named once and not per slot. */
     private final java.util.Set<Integer> unnamedEnchantments = new java.util.LinkedHashSet<>();

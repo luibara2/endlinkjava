@@ -5969,10 +5969,21 @@ final class JavaPlaySession {
                  * went back and the player could not repair anything. Found live, with the plan's
                  * own words for it - "a slot gained an item that left no other slot".
                  *
-                 * Dropped rather than modelled. Nothing on this side is ever true about that slot:
-                 * the backend does not fill it, and taking what it offers is a craft rather than a
-                 * move, which is what the two branches above are for.
+                 * Dropped from the comparison rather than modelled. Nothing on this side is ever
+                 * true about that slot: the backend does not fill it, and taking what it offers is
+                 * a craft rather than a move, which is what the two branches above are for.
+                 *
+                 * The claim is kept, though. It is the only statement anything makes about that
+                 * slot, and what a window sends back to the client would otherwise overwrite the
+                 * result the client had just worked out for itself - see
+                 * BedrockContainerWindow.contents.
                  */
+                if (window instanceof BedrockContainerWindow container) {
+                    WindowClickPlan.Stack claimed = stackOf(changed.stack());
+                    container.predictResult(claimed.equals(WindowClickPlan.Stack.EMPTY)
+                            ? null
+                            : new ItemStack(claimed.itemId(), claimed.count()));
+                }
                 continue;
             }
             before.put(slot, stackOfLocked(window, slot));
@@ -6319,15 +6330,31 @@ final class JavaPlaySession {
             }
             for (ItemStackResponseSlot item : items) {
                 applyResponseSlotLocked(kind, item.getSlot(), item.getCount(),
-                        item.getStackNetworkId());
+                        item.getStackNetworkId(), item.getDurabilityCorrection());
             }
         }
     }
 
-    /** One slot of one kind of container, wherever in this side's windows it lives. */
-    private void applyResponseSlotLocked(ContainerSlotType kind, int index, int count, int netId) {
+    /**
+     * One slot of one kind of container, wherever in this side's windows it lives.
+     *
+     * <p>The wear is the field this whole path exists for as much as the count is. A backend states
+     * how worn a tool is <b>nowhere else</b>: the item it hands over carries no {@code Damage} tag
+     * and a zero beside its count, at join, in a container, and after every single break. What it
+     * sends instead is a {@code durabilityCorrection} in the answer to the request that wore the
+     * tool - which is why a block broken on this wire is answered by a stack response naming the
+     * held slot and carrying no item at all, and why that answer used to be read for its count and
+     * thrown away.
+     */
+    private void applyResponseSlotLocked(
+            ContainerSlotType kind, int index, int count, int netId, int wear) {
+        if (wear != BedrockInventory.NO_WEAR_STATED && reportedWear < MAX_REPORTED_WEAR) {
+            reportedWear++;
+            safeLog("EndlinkJava was told how worn a stack is: " + kind + "[" + index + "] wear "
+                    + wear + " count " + count);
+        }
         if (kind == ContainerSlotType.CURSOR) {
-            inventory.applyCursorResponse(count, netId);
+            inventory.applyCursorResponse(count, netId, wear);
             return;
         }
         BedrockContainerWindow open = openWindow;
@@ -6337,7 +6364,7 @@ final class JavaPlaySession {
             // or a craft's answer would be written nine slots away from the squares it emptied.
             OptionalInt windowSlot = open.windowSlotOfBedrockSlot(kind, index);
             if (windowSlot.isPresent()) {
-                open.applyResponse(windowSlot.getAsInt(), count, netId);
+                open.applyResponse(windowSlot.getAsInt(), count, netId, wear);
                 return;
             }
         }
@@ -6353,9 +6380,18 @@ final class JavaPlaySession {
             default -> OptionalInt.empty();
         };
         if (javaSlot.isPresent()) {
-            inventory.applyResponse(javaSlot.getAsInt(), count, netId);
+            inventory.applyResponse(javaSlot.getAsInt(), count, netId, wear);
         }
     }
+
+    /**
+     * How many wear corrections have been named in the log, so the first few can be read and the
+     * rest are silent. A player mining says one per block.
+     */
+    private int reportedWear;
+
+    /** Enough to read the shape of the numbers off a log, and few enough to be free. */
+    private static final int MAX_REPORTED_WEAR = 12;
 
     /**
      * The backend's recipe list, which is the only thing that can fill a result slot.

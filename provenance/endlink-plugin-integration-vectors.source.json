@@ -120,13 +120,14 @@
       "Pin the two numberings Bedrock gives one window's slots, which is what every container but a chest turns on: the contents arrive in the container's own order counted from zero, while a stack request names a slot by its container kind and a position in one fixed game-wide numbering - so an anvil's first content is ANVIL_INPUT[1] and a loom's third is LOOM_MATERIAL[11]. Every address asserted here was sent by a real 1.26.44 client against a real backend, except the enchanting table's item slot, which is what is left once the measured runs are removed: the cartography table ends at 13 and the grindstone begins at 16, leaving exactly two numbers for a window with exactly two slots. Prove a result slot has no address at all, because Bedrock does not move a stack out of one; that a window whose size is fixed is refused when the backend sends a different count rather than drawn short; and that a brewing stand, a smithing table, a stonecutter and a merchant stay refused, because for each of them a slot mapping is still missing and drawing one would let a player put an item where something else belongs.",
       "Carry an item's enchantments, which are a list of numbers in Bedrock's NBT and a data component keyed by a dynamic registry on Java: assert that every Bedrock id measured against the real backend resolves to an enchantment this build's own catalog carries - because the number written on the wire is a position in the list this side sends the client at join, and a name the catalog does not have would silently lose the enchantment - that two on one sword both cross at their own levels, that an id never measured is dropped rather than turned into a wrong enchantment, and that an item with no list carries none.",
       "Shift-click an anvil result and prove the whole stack crosses: how many come out of a combiner is a fact about the input rather than a claim by the client, because a quick move never touches the cursor and the claim it used to be read from is empty for one - which sent a stack of thirty-seven as one in and one out and had every request refused.",
-      "Prove a click that fills an anvil is not refused for the result the client invents beside it: a Java client works out the result itself and reports it in the same click that filled the input, so a diamond dropped into an anvil arrives as an item appearing in a slot nothing left - the exact shape the plan refuses - and refusing the whole click made every repair spring back."
+      "Prove a click that fills an anvil is not refused for the result the client invents beside it: a Java client works out the result itself and reports it in the same click that filled the input, so a diamond dropped into an anvil arrives as an item appearing in a slot nothing left - the exact shape the plan refuses - and refusing the whole click made every repair spring back.",
+      "Answer a click that fills an anvil and read the window that comes back, requiring the result slot to still hold what the client worked out: a Java client runs the anvil menu locally, container_set_content sets slots without asking it to recompute, and asserting an empty result destroys it for good - which is why a repair only ever worked when the name was changed too."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "a05a1ab34c4f046a4a6eb4347357c4bdcbad3c9dc51cd5499a67367de9562f35",
-    "size_bytes": 503276
+    "sha256": "78783ffb56f90fbbd003d33657398f03676998b8018fc1baf84208393f0fa246",
+    "size_bytes": 506277
   },
   "review": {
     "status": "approved",
