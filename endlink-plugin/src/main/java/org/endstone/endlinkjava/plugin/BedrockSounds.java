@@ -58,6 +58,67 @@ final class BedrockSounds {
     record Sound(String id, int source) {
     }
 
+    /**
+     * The sounds Bedrock sends as a <em>level event</em> rather than as a sound event.
+     *
+     * <p>A second table because Bedrock has two unrelated ways of asking for a noise, and only one
+     * of them was read. {@code LevelEventPacket} carries a mixed enum of particles and sounds, and
+     * the anvil is in it: taking a repair out of an anvil is {@code SOUND_ANVIL_USED} and nothing
+     * else on the wire mentions it, which is why an anvil worked in silence.
+     *
+     * <p>Kept to the entries whose Java counterpart is one particular sound. The same rule as the
+     * table above applies and rules several of them out: {@code SOUND_DOOR_OPEN} names the action
+     * and leaves the material to the block, exactly as {@code STEP} and {@code PLACE} do, so one
+     * Java name for it would make every door in the world sound like oak; {@code SOUND_CLICK} and
+     * {@code SOUND_LAUNCH} are used for several unrelated things. Those are left out on purpose and
+     * are named once each in the log, which is the list of what to look at next.
+     */
+    private static final Map<String, Sound> BY_LEVEL_EVENT = Map.ofEntries(
+            Map.entry("SOUND_ANVIL_USED", new Sound("minecraft:block.anvil.use", BLOCKS)),
+            Map.entry("SOUND_ANVIL_BROKEN", new Sound("minecraft:block.anvil.destroy", BLOCKS)),
+            Map.entry("SOUND_ANVIL_LAND", new Sound("minecraft:block.anvil.land", BLOCKS)),
+            Map.entry("SOUND_FIZZ", new Sound("minecraft:block.fire.extinguish", BLOCKS)),
+            Map.entry("SOUND_EXPERIENCE_ORB_PICKUP",
+                    new Sound("minecraft:entity.experience_orb.pickup", PLAYERS)),
+            Map.entry("SOUND_TOTEM_USED", new Sound("minecraft:item.totem.use", PLAYERS)),
+            Map.entry("SOUND_ENDERMAN_TELEPORT",
+                    new Sound("minecraft:entity.enderman.teleport", HOSTILE)),
+            Map.entry("SOUND_GHAST_WARNING", new Sound("minecraft:entity.ghast.warn", HOSTILE)),
+            Map.entry("SOUND_GHAST_FIREBALL", new Sound("minecraft:entity.ghast.shoot", HOSTILE)),
+            Map.entry("SOUND_BLAZE_FIREBALL", new Sound("minecraft:entity.blaze.shoot", HOSTILE)),
+            Map.entry("SOUND_ITEMFRAME_ITEM_ADD",
+                    new Sound("minecraft:entity.item_frame.add_item", NEUTRAL)),
+            Map.entry("SOUND_ITEMFRAME_ITEM_REMOVE",
+                    new Sound("minecraft:entity.item_frame.remove_item", NEUTRAL)),
+            Map.entry("SOUND_ITEMFRAME_ITEM_ROTATE",
+                    new Sound("minecraft:entity.item_frame.rotate_item", NEUTRAL)),
+            Map.entry("SOUND_ITEMFRAME_PLACE", new Sound("minecraft:entity.item_frame.place", NEUTRAL)),
+            Map.entry("SOUND_ITEMFRAME_BREAK", new Sound("minecraft:entity.item_frame.break", NEUTRAL)),
+            Map.entry("SOUND_ARMOR_STAND_PLACE",
+                    new Sound("minecraft:entity.armor_stand.place", NEUTRAL)),
+            Map.entry("SOUND_ARMOR_STAND_BREAK",
+                    new Sound("minecraft:entity.armor_stand.break", NEUTRAL)),
+            Map.entry("SOUND_ARMOR_STAND_HIT", new Sound("minecraft:entity.armor_stand.hit", NEUTRAL)),
+            Map.entry("SOUND_ARMOR_STAND_LAND",
+                    new Sound("minecraft:entity.armor_stand.fall", NEUTRAL)),
+            Map.entry("SOUND_POINTED_DRIPSTONE_LAND",
+                    new Sound("minecraft:block.pointed_dripstone.land", BLOCKS)),
+            Map.entry("SOUND_DYE_USED", new Sound("minecraft:item.dye.use", BLOCKS)),
+            Map.entry("SOUND_INK_SACE_USED", new Sound("minecraft:item.ink_sac.use", BLOCKS)),
+            Map.entry("SOUND_AMETHYST_RESONATE",
+                    new Sound("minecraft:block.amethyst_block.resonate", BLOCKS)));
+
+    /**
+     * The Java sound one Bedrock level event asks for, or empty for one that is not a sound at all
+     * or is not named here.
+     *
+     * <p>Most of that enum is particles and world effects rather than noises, so an empty answer is
+     * the ordinary case and not a gap.
+     */
+    static Optional<Sound> forLevelEvent(String event) {
+        return event == null ? Optional.empty() : Optional.ofNullable(BY_LEVEL_EVENT.get(event));
+    }
+
     private BedrockSounds() {
     }
 

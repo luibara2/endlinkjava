@@ -2737,6 +2737,10 @@ final class JavaPlaySession {
             onBackendForm(form);
             return;
         }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.LevelEventPacket event) {
+            onBackendLevelEvent(event);
+            return;
+        }
         if (packet instanceof LevelSoundEventPacket sound) {
             onBackendSound(sound);
             return;
@@ -8069,6 +8073,32 @@ final class JavaPlaySession {
             String of = packet.getIdentifier() == null || packet.getIdentifier().isEmpty()
                     ? "" : " of " + packet.getIdentifier();
             logOnce("sound " + event, "has no Java sound for " + event + of);
+            return;
+        }
+        Vector3f at = packet.getPosition();
+        playSound(sound.get(), at == null ? Vector3f.ZERO : at, 1F, 1F);
+    }
+
+    /**
+     * A level event, which is the other way Bedrock asks for a noise.
+     *
+     * <p>Bedrock has two unrelated packets for this and only one of them was read.
+     * {@code LevelEventPacket} carries a mixed enum of particles, world effects and sounds - and the
+     * anvil is in it. Taking a repair out of an anvil is {@code SOUND_ANVIL_USED} and nothing else
+     * on the wire mentions it, so an anvil worked in complete silence until this was handled.
+     *
+     * <p>Most of the enum is not a sound at all, so most of these are dropped without a word. The
+     * ones that <em>are</em> sounds and have no Java name here are named once each in the log, which
+     * is the same growth path every other sound table has.
+     */
+    private void onBackendLevelEvent(
+            org.cloudburstmc.protocol.bedrock.packet.LevelEventPacket packet) {
+        String event = packet.getType() == null ? null : packet.getType().toString();
+        Optional<BedrockSounds.Sound> sound = BedrockSounds.forLevelEvent(event);
+        if (sound.isEmpty()) {
+            if (event != null && event.startsWith("SOUND_")) {
+                logOnce("level event " + event, "has no Java sound for level event " + event);
+            }
             return;
         }
         Vector3f at = packet.getPosition();
