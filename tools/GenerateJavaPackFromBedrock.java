@@ -657,7 +657,20 @@ public final class GenerateJavaPackFromBedrock {
             return candidate;
         }
 
-        /** The Java texture reference for one of the pack's Bedrock texture names. */
+        /**
+         * The Java texture reference for one of the pack's Bedrock texture names, copying the file.
+         *
+         * <p><b>Every texture lands under {@code textures/block/}, whatever it is for.</b> A Java
+         * client does not load a model's texture by path: it looks the name up in the block atlas,
+         * and the block atlas is built from one directory - {@code textures/block/}, across every
+         * namespace - plus a handful of named singles. A texture written anywhere else is not in the
+         * atlas and the model drawn with it comes out in the black and magenta of a missing one,
+         * which is what the first entities converted here did.
+         *
+         * <p>The name is the whole of the Bedrock path with its separators flattened, so two files
+         * called {@code store.png} in different folders stay two textures, and so a texture used by
+         * both a block and an entity - a banner's, here - is written once and shared.
+         */
         private String javaTexture(String bedrockName) {
             String alias = options.textureAliases().get(bedrockName);
             if (alias != null) {
@@ -675,7 +688,7 @@ public final class GenerateJavaPackFromBedrock {
                 javaTextureOf.put(bedrockName, "minecraft:block/stone");
                 return "minecraft:block/stone";
             }
-            String name = sanitise(source.substring(source.lastIndexOf('/') + 1));
+            String name = sanitise(source.substring("textures/".length()).replace('/', '_'));
             String reference = options.namespace() + ":block/" + name;
             javaTextureOf.put(bedrockName, reference);
             try {
@@ -871,7 +884,7 @@ public final class GenerateJavaPackFromBedrock {
             Map<String, String> faces = texture == null ? Map.of() : Map.of("*", texture);
             byte[] model = Geometry.toJavaModel(
                     geometry, faces, new double[3],
-                    bedrockName -> entityTexture(bedrockName, name), factor, ENTITY_ORIGIN);
+                    this::javaTexture, factor, ENTITY_ORIGIN);
             entityModels.put(name, model);
             output.put("assets/" + options.namespace() + "/items/" + name + ".json",
                     ("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n    \"model\": \""
@@ -892,35 +905,6 @@ public final class GenerateJavaPackFromBedrock {
 
         /** Where a Bedrock entity's own origin - the point between its feet - lands in a Java model. */
         private static final double[] ENTITY_ORIGIN = {8, 8, 8};
-
-        /** The Java texture reference for one of a client entity's textures. */
-        private String entityTexture(String bedrockPath, String modelName) {
-            String alias = options.textureAliases().get(bedrockPath);
-            if (alias != null) {
-                return alias;
-            }
-            String cached = javaTextureOf.get(bedrockPath);
-            if (cached != null) {
-                return cached;
-            }
-            String source =
-                    bedrockPath.startsWith("textures/") ? bedrockPath : "textures/" + bedrockPath;
-            Path file = packFiles.get(source + ".png");
-            if (file == null) {
-                note("no texture file for " + bedrockPath + " (" + source + ".png)");
-                javaTextureOf.put(bedrockPath, "minecraft:block/stone");
-                return "minecraft:block/stone";
-            }
-            String reference = options.namespace() + ":entity/" + modelName;
-            javaTextureOf.put(bedrockPath, reference);
-            try {
-                output.put("assets/" + options.namespace() + "/textures/entity/" + modelName + ".png",
-                        Files.readAllBytes(file));
-            } catch (IOException exception) {
-                throw new IllegalStateException("Could not read " + file, exception);
-            }
-            return reference;
-        }
 
         // -- output ---------------------------------------------------------------------------
 

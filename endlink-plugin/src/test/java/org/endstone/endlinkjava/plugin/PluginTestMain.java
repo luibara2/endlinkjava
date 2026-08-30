@@ -1491,6 +1491,25 @@ public final class PluginTestMain {
                 "and a backend that says outright the name is not to be shown is answered with a"
                         + " hidden one rather than left to a default");
 
+        // The shape every stand-in on this backend arrives in: allowed to show a name, and given
+        // an empty one. Java has no visible tag with nothing in it - told to show a name it does
+        // not have, it draws the entity's TYPE - so a plaza came out under forty labels all
+        // reading "Armor Stand" where Bedrock draws nothing at all.
+        EntityDataMap unnamed = new EntityDataMap();
+        unnamed.putType(EntityDataTypes.NAME, "");
+        unnamed.setFlag(EntityFlag.CAN_SHOW_NAME, true);
+        BedrockEntityAppearance blank = BedrockEntityAppearance.read(unnamed);
+        check(blank.nameSet(), "an empty name is still a name the backend spoke about");
+        check(!blank.hasName(), "but it is not one there is a tag to draw");
+        equal(Boolean.FALSE, blank.wantsNameShown(),
+                "so the tag is hidden however loudly the backend says it may be shown, because a"
+                        + " visible one would be the entity's type rather than its name");
+
+        EntityDataMap nameless = new EntityDataMap();
+        nameless.setFlag(EntityFlag.HAS_GRAVITY, true);
+        check(BedrockEntityAppearance.read(nameless).wantsNameShown() == null,
+                "and a packet that says nothing about a name says nothing about its tag either");
+
         EntityDataMap invisible = new EntityDataMap();
         invisible.setFlag(EntityFlag.INVISIBLE, true);
         equal(0x20, BedrockEntityAppearance.read(invisible).javaSharedFlags(),

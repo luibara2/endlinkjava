@@ -151,8 +151,20 @@ record BedrockEntityAppearance(
      * otherwise hides it until the crosshair is on it. So a backend that says any of its three "show
      * this name" things is answered with a visible tag, and a backend that names an entity and says
      * none of them is answered with a hidden one - which is what each edition's own player sees.
+     *
+     * <p><b>An entity with no name is never answered with a visible tag, whatever the backend says
+     * about showing one.</b> Java has no such thing: told to show a name it does not have, it draws
+     * the entity's <em>type</em> instead. This backend sets "may show a name" on every stand-in it
+     * spawns and gives none of them a name, so a plaza came out with forty labels on it, every one
+     * of them reading "Armor Stand". Bedrock draws nothing for the same entity, because there is
+     * nothing to draw.
      */
     Boolean wantsNameShown() {
+        if (!hasName()) {
+            // Still say so when the backend spoke, so that a name being taken away takes its tag
+            // with it rather than leaving the type name standing where the name used to be.
+            return alwaysShowName == null && canShowName == null ? null : Boolean.FALSE;
+        }
         if (Boolean.TRUE.equals(alwaysShowName) || Boolean.TRUE.equals(canShowName)) {
             return Boolean.TRUE;
         }
