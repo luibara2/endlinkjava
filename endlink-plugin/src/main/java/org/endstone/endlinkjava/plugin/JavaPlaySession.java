@@ -6619,15 +6619,21 @@ final class JavaPlaySession {
      */
     private void onBackendCraftingData(CraftingDataPacket packet) {
         BedrockRecipes read = BedrockRecipes.read(packet, facts::itemTagMembers);
+        // The same list, read a second time for something else entirely: sixteen of its recipes
+        // pair a coloured wool with a banner of one aux value, which is the only statement anywhere
+        // of which Bedrock banner is which colour. See BedrockBannerColours.
+        BedrockBannerColours colours = BedrockBannerColours.read(packet);
         boolean changed;
         synchronized (bedrockLock) {
             recipes = read;
+            inventory.banners(colours);
             changed = refreshCraftingResultLocked();
         }
         // Said every time, not only when something looks wrong. A list that arrives empty and a list
         // that is read and thrown away are the same empty result slot to a player, and this number
         // is the only thing that tells the two apart.
         safeLog("EndlinkJava " + read.summary());
+        safeLog("EndlinkJava " + colours.summary());
         if (changed) {
             sendOpenWindows();
         }

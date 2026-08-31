@@ -109,6 +109,21 @@ final class BedrockItemNames {
         return Map.copyOf(named);
     }
 
+    /**
+     * The name of one dye colour by the index both editions give it, or null for anything else.
+     *
+     * <p>Read by {@link BedrockBannerColours} for a backend that still names its wool by that index
+     * rather than by the colour.
+     */
+    static String colourName(int index) {
+        return index >= 0 && index < COLOURS.size() ? COLOURS.get(index) : null;
+    }
+
+    /** Whether a word is one of the sixteen, which is what says a name really is a coloured one. */
+    static boolean isColourName(String colour) {
+        return colour != null && COLOURS.contains(colour);
+    }
+
     private BedrockItemNames() {
     }
 

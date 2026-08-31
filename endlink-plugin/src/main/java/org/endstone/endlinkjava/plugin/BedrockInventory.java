@@ -127,6 +127,20 @@ final class BedrockInventory implements JavaWindow {
      */
     private boolean known;
 
+    /**
+     * Which Java banner each of Bedrock's aux values means, as the backend's own recipes stated it.
+     *
+     * <p>Empty until a recipe list arrives, and empty for ever on a backend that sends none - in
+     * which case a banner keeps finding no Java item under the one name it came in with, exactly as
+     * it did before. See {@link BedrockBannerColours}.
+     */
+    private BedrockBannerColours banners = BedrockBannerColours.NONE;
+
+    /** Told what the backend's recipe list said about banners, once per recipe list. */
+    void banners(BedrockBannerColours derived) {
+        this.banners = derived == null ? BedrockBannerColours.NONE : derived;
+    }
+
     BedrockInventory(Java776Facts facts) {
         this(facts, EndlinkJavaContent.empty(), null);
     }
@@ -456,7 +470,18 @@ final class BedrockInventory implements JavaWindow {
                 ? OptionalInt.empty()
                 : facts.itemId(identifier);
         if (javaId.isEmpty()) {
-            return Optional.empty();
+            // The one family whose sixteen names cannot be written down here: a banner keeps the
+            // name it arrived with, which is no Java item at all, and the colour is the aux value
+            // beside the count under a numbering only the backend knows. It states that numbering
+            // in its own recipe list - see BedrockBannerColours - so this is asked last, after the
+            // name has been tried and found to name nothing.
+            String banner = banners.javaName(backendIdentifier, item.getDamage());
+            if (banner != null) {
+                javaId = facts.itemId(banner);
+            }
+            if (javaId.isEmpty()) {
+                return Optional.empty();
+            }
         }
         return Optional.of(new ItemStack(
                 javaId.getAsInt(),

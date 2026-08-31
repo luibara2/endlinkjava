@@ -254,6 +254,8 @@ public final class PluginTestMain {
                 this::bedrockItemNamesAndLore);
         test("an item carries the enchantments the backend put on it",
                 this::bedrockItemEnchantments);
+        test("which Bedrock banner is which colour is the backend's own answer",
+                this::bannerColoursAreDerivedFromTheBackendsOwnRecipes);
         test("the content directories are created and read", this::endlinkJavaContentDirectories);
         test("the resource pack server answers its own paths and refuses everything else",
                 this::endlinkJavaPackServer);
@@ -5009,6 +5011,105 @@ public final class PluginTestMain {
                         .isEmpty(),
                 "and a square Java has no item for satisfies no tag at all, rather than the first"
                         + " one that happens to be checked");
+    }
+
+    /**
+     * Which Bedrock banner is which colour, which the backend states and nothing else does.
+     *
+     * <p>Bedrock keeps one banner with the colour in the aux value beside the count, and it does
+     * <em>not</em> number them the way it numbers the dyes - so unlike the bed, the sixteen cannot
+     * be a list indexed by that value. The recipe list is the statement: sixteen recipes each
+     * pairing a coloured wool with a banner of one aux value.
+     *
+     * <p>The numbering used below is deliberately not the dye one - orange is 12 here and 1 there -
+     * because a derivation that happened to agree with the dye order would prove nothing.
+     */
+    private void bannerColoursAreDerivedFromTheBackendsOwnRecipes() throws Exception {
+        CraftingDataPacket packet = new CraftingDataPacket();
+        packet.getShapedData().add(bannerRecipe("minecraft:white_wool", 15, 5001));
+        packet.getShapedData().add(bannerRecipe("minecraft:orange_wool", 12, 5002));
+        // Stated the other way round, because a backend may write either grid.
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:banner_black",
+                List.of(ingredient("minecraft:black_wool"), ingredient("minecraft:stick")),
+                List.of(banner(0)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 5003, RecipeUnlockingRequirement.INVALID));
+        // An older backend that names the wool by the dye index instead of by its own name.
+        packet.getShapedData().add(ShapedRecipeData.shaped(
+                "test:banner_lime", 1, 2,
+                List.of(new ItemDescriptorWithCount(new DefaultDescriptor(
+                        new SimpleItemDefinition("minecraft:wool", 1, false), 5), 1),
+                        ingredient("minecraft:stick")),
+                List.of(banner(10)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 5004, false,
+                RecipeUnlockingRequirement.INVALID));
+        // Three that must teach it nothing: a banner made of two different wools, a recipe for
+        // something else that happens to take wool, and a banner whose aux value is not a colour.
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:mixed",
+                List.of(ingredient("minecraft:red_wool"), ingredient("minecraft:blue_wool")),
+                List.of(banner(3)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 5005, RecipeUnlockingRequirement.INVALID));
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:carpet", List.of(ingredient("minecraft:red_wool")),
+                List.of(bedrockItem("minecraft:carpet", 3)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 5006, RecipeUnlockingRequirement.INVALID));
+        packet.getShapelessData().add(ShapelessRecipeData.shapeless(
+                "test:ominous", List.of(ingredient("minecraft:cyan_wool")),
+                List.of(banner(29)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, 5007, RecipeUnlockingRequirement.INVALID));
+
+        BedrockBannerColours colours = BedrockBannerColours.read(packet);
+        equal(4, colours.size(), "four banner colours were stated and four were read");
+        equal("minecraft:white_banner", colours.javaName("minecraft:banner", 15),
+                "the aux value the backend paired with white wool is the white banner");
+        equal("minecraft:orange_banner", colours.javaName("minecraft:banner", 12),
+                "and it is read as the backend numbered it rather than as the dyes are numbered");
+        equal("minecraft:black_banner", colours.javaName("minecraft:banner", 0),
+                "a shapeless statement is read too");
+        equal("minecraft:lime_banner", colours.javaName("minecraft:banner", 10),
+                "and so is a wool that names its colour by the dye index it really does follow");
+        check(colours.javaName("minecraft:banner", 3) == null,
+                "a banner made of two different wools states nothing");
+        check(colours.javaName("minecraft:banner", 29) == null,
+                "and neither does one whose aux value is outside the sixteen");
+        check(colours.javaName("minecraft:bed", 15) == null,
+                "nothing but a banner is answered from here");
+        check(BedrockBannerColours.read(new CraftingDataPacket()).size() == 0,
+                "a backend with no banner recipe teaches it nothing");
+        check(BedrockBannerColours.read(null).size() == 0, "and neither does no list at all");
+
+        // And the whole point of it: the item a slot draws.
+        Java776Facts facts = Java776Facts.load();
+        BedrockInventory inventory = new BedrockInventory(facts);
+        ItemData carried = ItemData.builder()
+                .definition(new SimpleItemDefinition("minecraft:banner", 1, false))
+                .damage(12).count(1).build();
+        check(inventory.translate(carried).isEmpty(),
+                "before the recipe list arrives a banner is an item this side cannot name");
+        inventory.banners(colours);
+        equal(facts.itemId("minecraft:orange_banner").getAsInt(),
+                inventory.translate(carried).orElseThrow().itemId(),
+                "and after it, it is the orange banner the backend said it was");
+    }
+
+    /** A banner recipe in the shape vanilla writes it: wool over wool over a stick. */
+    private static ShapedRecipeData bannerRecipe(String wool, int aux, int netId) {
+        return ShapedRecipeData.shaped(
+                "test:banner_" + aux, 1, 3,
+                List.of(ingredient(wool), ingredient(wool), ingredient("minecraft:stick")),
+                List.of(banner(aux)), UUID.randomUUID(),
+                BedrockRecipes.CRAFTING_TABLE, 0, netId, false,
+                RecipeUnlockingRequirement.INVALID);
+    }
+
+    /** One banner of one aux value, which is the only way Bedrock says which colour it is. */
+    private static ItemData banner(int aux) {
+        return ItemData.builder()
+                .definition(new SimpleItemDefinition("minecraft:banner", 1, false))
+                .damage(aux)
+                .count(1)
+                .build();
     }
 
     /** One ingredient named by an item, which is the only way this side can read one. */
