@@ -406,21 +406,14 @@ public final class GenerateJavaPackFromBedrock {
             System.out.println("Read " + blocks.size() + " blocks declaring " + stateCount
                     + " states, " + geometries.size() + " geometries and "
                     + terrainTextures.size() + " textures.");
-            System.out.println("The host pool holds " + pool.size() + " Java block states: "
-                    + pool.spare() + " spare ones and " + (pool.size() - pool.spare())
-                    + " from blocks taken whole.");
-            if (stateCount > pool.size()) {
-                throw new IllegalStateException("The packs need " + stateCount
-                        + " Java block states and only " + pool.size()
-                        + " are available. Name more --host blocks that do not occlude, or more"
-                        + " --host-all blocks this world is known not to hold.");
-            }
-
             Map<String, String> hostVariants = new LinkedHashMap<>();
             for (BedrockBlock block : blocks) {
                 convert(block, pool, hostVariants);
             }
-            writeBlockStateFiles(hostVariants, javaBlocks);
+            writeBlockModelItems();
+            System.out.println("Wrote " + blockModelItems.size()
+                    + " block models, each drawn by an item display rather than hung on a spare"
+                    + " Java block state.");
         }
 
         // -- inputs ---------------------------------------------------------------------------
@@ -564,6 +557,30 @@ public final class GenerateJavaPackFromBedrock {
 
         // -- conversion -----------------------------------------------------------------------
 
+        /**
+         * One of the backend's blocks, as a model on a display and a shape to walk into.
+         *
+         * <p><b>The model is not hung on a spare vanilla block state.</b> That is what this used to
+         * do, and it was wrong three ways at once. Almost every state with a model to spare belongs
+         * to a door, a trapdoor, a fence gate, a button or a lever, and a Java client <em>predicts a
+         * right-click on those locally</em> - so a decoration answered the crosshair, played a
+         * trapdoor's noise, and flashed to whatever other decoration had been given the opened
+         * state before the proxy could say otherwise. The states that are not interactive come to
+         * 1,633 across the whole game and a furnished hub wants more. And taking a block whole
+         * ignores the reserved set on purpose, so a real bamboo trapdoor in the world was drawn as
+         * a flowerpot.
+         *
+         * <p>So the appearance is an item display carrying the model, and the block underneath
+         * exists only to be walked into. Nothing about a display can be clicked, toggled or
+         * predicted; there is no state budget, because a model is an item rather than a state; and
+         * no vanilla state is taken, so nothing real is drawn as anything else.
+         *
+         * <p>The collision is {@code minecraft:barrier} for a block that has any, and air for one
+         * that has none - which is 57 of this hub's 202. A barrier is invisible, is not interactive,
+         * does not occlude, and is the one Java block that is solid and draws nothing. It is also
+         * safe to share with the world: a real Bedrock barrier crosses to a Java barrier anyway, so
+         * a decoration standing on one is indistinguishable from what was already there.
+         */
         private void convert(BedrockBlock block, HostPool pool, Map<String, String> hostVariants) {
             for (Map<String, Object> state : block.expand()) {
                 Map<String, Object> components = block.componentsFor(state);
@@ -579,17 +596,65 @@ public final class GenerateJavaPackFromBedrock {
                         Json.get(components, "minecraft:transformation"), "translation"), 3);
                 Map<String, String> faceTextures = facesOf(components);
                 String modelName = modelFor(geometry, faceTextures, translation);
-                HostPool.State host = pool.take();
-                if (host.whole()) {
-                    hostsTakenWhole.add(host.host());
-                }
+                blockModelItems.add(modelName);
                 // Bedrock turns one way about y and Java the other, which is settled by vanilla
                 // Java's own furnace and ladder blockstates against this pack's cardinal answers.
+                // It goes on the display rather than into the model: Java lets an element turn about
+                // one axis by one of five angles, and ninety degrees is not among them.
                 int yaw = Math.floorMod(-(int) Math.round(rotation[1]), 360);
-                hostVariants.put(host.variantKey(), variant(modelName, yaw));
-                mappingLines.add("block." + block.describe(state) + " = " + host.id());
+                String described = block.describe(state);
+                mappingLines.add("block." + described + " = "
+                        + (hasCollision(components) ? COLLISION_BLOCK : NO_COLLISION_BLOCK));
+                mappingLines.add("block-model." + described + " = "
+                        + options.namespace() + ":" + modelName);
+                if (yaw != 0) {
+                    mappingLines.add("block-yaw." + described + " = " + yaw);
+                }
             }
         }
+
+        /**
+         * Whether a player can walk into this block, which decides whether it gets one at all.
+         *
+         * <p>Bedrock says so three ways: nothing at all, which is a whole cube; {@code false}, which
+         * is none; and a box, which is some. Only the middle one is drawn as air here - a box that
+         * is not a whole cube is still answered with a whole one, which is the part of this that is
+         * approximate and the part a shape table would improve.
+         */
+        private static boolean hasCollision(Map<String, Object> components) {
+            Object box = components.get("minecraft:collision_box");
+            if (box == null) {
+                return true;
+            }
+            if (box instanceof Boolean enabled) {
+                return enabled;
+            }
+            double[] size = doubles(Json.get(box, "size"), 3);
+            return size[0] > 0 && size[1] > 0 && size[2] > 0;
+        }
+
+        /** Invisible, solid, uninteractive, and the same thing a real Bedrock barrier crosses to. */
+        private static final String COLLISION_BLOCK = "minecraft:barrier";
+        /** A decoration a player walks through is no block at all. */
+        private static final String NO_COLLISION_BLOCK = "minecraft:air";
+
+        /**
+         * An item for every block model, because an item display carries an item and nothing else.
+         *
+         * <p>The item under it is never seen: {@code minecraft:item_model} replaces the model
+         * outright. It has to be something, because an empty stack draws nothing at all.
+         */
+        private void writeBlockModelItems() {
+            for (String name : blockModelItems) {
+                output.put("assets/" + options.namespace() + "/items/" + name + ".json",
+                        ("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n"
+                                + "    \"model\": \"" + options.namespace() + ":block/" + name
+                                + "\"\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        /** Every block model written, which is what needs an item apiece. */
+        private final Set<String> blockModelItems = new LinkedHashSet<>();
 
         private String variant(String modelName, int yaw) {
             StringBuilder text = new StringBuilder("{\"model\": \"")

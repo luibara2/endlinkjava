@@ -101,6 +101,8 @@ final class EndlinkJavaContent {
     private final Map<String, String> entityModels;
     private final Map<String, Float> entityScales;
     private final Map<String, float[]> entityHitboxes;
+    private final Map<String, String> blockModels;
+    private final Map<String, Integer> blockYaws;
     private final String defaultBlock;
     private final String defaultItem;
     private final String defaultEntity;
@@ -115,6 +117,8 @@ final class EndlinkJavaContent {
             Map<String, String> entityModels,
             Map<String, Float> entityScales,
             Map<String, float[]> entityHitboxes,
+            Map<String, String> blockModels,
+            Map<String, Integer> blockYaws,
             String defaultBlock,
             String defaultItem,
             String defaultEntity,
@@ -127,6 +131,8 @@ final class EndlinkJavaContent {
         this.entityModels = entityModels;
         this.entityScales = entityScales;
         this.entityHitboxes = entityHitboxes;
+        this.blockModels = blockModels;
+        this.blockYaws = blockYaws;
         this.defaultBlock = defaultBlock;
         this.defaultItem = defaultItem;
         this.defaultEntity = defaultEntity;
@@ -151,7 +157,8 @@ final class EndlinkJavaContent {
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
         return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
+                Map.of(), Map.of(), Map.of(),
+                DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
 
     /**
@@ -325,6 +332,8 @@ final class EndlinkJavaContent {
         Map<String, String> entityModels = new HashMap<>();
         Map<String, Float> entityScales = new HashMap<>();
         Map<String, float[]> entityHitboxes = new HashMap<>();
+        Map<String, String> blockModels = new HashMap<>();
+        Map<String, Integer> blockYaws = new HashMap<>();
         String defaultBlock = DEFAULT_BLOCK;
         String defaultItem = DEFAULT_ITEM;
         String defaultEntity = DEFAULT_ENTITY;
@@ -353,6 +362,16 @@ final class EndlinkJavaContent {
                                 + " the unreadable scale " + value);
                     } else {
                         entityScales.put(name.substring("entity-scale.".length()), scale);
+                    }
+                } else if (name.startsWith("block-model.")) {
+                    blockModels.put(name.substring("block-model.".length()), value);
+                } else if (name.startsWith("block-yaw.")) {
+                    Integer yaw = wholeTurn(value);
+                    if (yaw == null) {
+                        note(notes, file.getFileName() + " gives " + name
+                                + " the unreadable turn " + value);
+                    } else {
+                        blockYaws.put(name.substring("block-yaw.".length()), yaw);
                     }
                 } else if (name.startsWith("entity-hitbox.")) {
                     float[] box = hitbox(value);
@@ -386,6 +405,7 @@ final class EndlinkJavaContent {
         return new EndlinkJavaContent(
                 Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
                 Map.copyOf(entityModels), Map.copyOf(entityScales), Map.copyOf(entityHitboxes),
+                Map.copyOf(blockModels), Map.copyOf(blockYaws),
                 defaultBlock, defaultItem, defaultEntity,
                 readResourcePack(packs.resolve(PACK_FILE), notes),
                 List.copyOf(notes));
@@ -560,6 +580,48 @@ final class EndlinkJavaContent {
         }
         Appearance named = blocks.get(identifier);
         return named != null ? named : new Appearance(defaultBlock);
+    }
+
+    /**
+     * The item model a pack supplies for one of the backend's blocks, or null for none.
+     *
+     * <p>A block with one of these is not drawn by the state {@link #block} names at all: that state
+     * is there to be walked into and nothing else, and the shape a player sees is an item display
+     * carrying this model. A state of its own beats the block as a whole, exactly as it does there.
+     */
+    String blockModel(String identifier, String stateDescription) {
+        String exact = stateDescription == null ? null : blockModels.get(stateDescription);
+        return exact != null ? exact : blockModels.get(identifier);
+    }
+
+    /**
+     * How far about the vertical that model is turned, which is zero unless the mapping says.
+     *
+     * <p>It rides on the display rather than in the model because Java lets an element turn about
+     * one axis by one of five angles, and the four a block faces are not among them.
+     */
+    int blockYaw(String identifier, String stateDescription) {
+        Integer exact = stateDescription == null ? null : blockYaws.get(stateDescription);
+        if (exact != null) {
+            return exact;
+        }
+        Integer named = blockYaws.get(identifier);
+        return named == null ? 0 : named;
+    }
+
+    /** A turn an operator wrote, or null when it is not one a display can be given. */
+    private static Integer wholeTurn(String value) {
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            return parsed >= -360 && parsed <= 360 ? Math.floorMod(parsed, 360) : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    /** How many of the backend's blocks have a model, which is zero for most backends. */
+    int blockModelCount() {
+        return blockModels.size();
     }
 
     /** What to draw for one of the backend's items. */

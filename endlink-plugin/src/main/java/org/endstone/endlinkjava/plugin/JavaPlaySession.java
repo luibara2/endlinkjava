@@ -498,6 +498,31 @@ final class JavaPlaySession {
      * the one being stood on never does.
      */
     private final java.util.HashMap<Long, int[][]> bedrockColumns = new java.util.HashMap<>();
+    /**
+     * The displays drawing the backend's own blocks, by the column they stand in.
+     *
+     * <p>A backend's block is not a Java block state: it is an item display carrying a model, with
+     * an invisible block underneath for the player to walk into. So something has to remember which
+     * entities are drawing which column, and take them away again when that column goes - a display
+     * left behind is a crate floating where the ground used to be.
+     *
+     * <p>Keyed the same way {@link #bedrockColumns} is and emptied beside it, so the two cannot
+     * disagree about which columns this side is holding.
+     */
+    private final java.util.HashMap<Long, int[]> blockDisplays = new java.util.HashMap<>();
+    /**
+     * What each of the backend's block ids is drawn as, or null for one that is drawn as a state.
+     *
+     * <p>The same shape as {@link #customBlockStates} and filled at the same time: resolving a
+     * runtime id means reading the backend's declaration and the operator's mapping, and neither
+     * changes for the life of a backend.
+     */
+    private final java.util.Map<Integer, BlockDisplay> customBlockDisplays =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A model to hang on a display where one of the backend's blocks stands, and its turn. */
+    private record BlockDisplay(String model, int yaw) {
+    }
 
     /**
      * How many columns' worth of backend block ids are kept around the player.
@@ -638,6 +663,8 @@ final class JavaPlaySession {
     private final Set<String> reportedPlaceholderItems = ConcurrentHashMap.newKeySet();
     /** Java own interaction entity: a box and nothing else, which is what a display has not got. */
     private final OptionalInt interactionEntityType;
+    /** Java item display, which is what one of the backend's own blocks is drawn as. */
+    private final OptionalInt itemDisplayEntityType;
     /** Java's text display, which is what a Bedrock hologram becomes, or empty if the catalog lacks it. */
     private final OptionalInt textDisplayEntityType;
     /** The address of the pack last pushed to this client, so a switch does not push it again. */
@@ -994,6 +1021,7 @@ final class JavaPlaySession {
         // The box that gives a display back the click it has not got. Looked up once, because a
         // build whose catalog lacks it can still draw everything - it just cannot be pointed at.
         this.interactionEntityType = facts.entityTypeId("minecraft:interaction");
+        this.itemDisplayEntityType = facts.entityTypeId("minecraft:item_display");
         this.inventory = new BedrockInventory(facts, content, this::safeLog);
         this.clocks = new BedrockWorldClocks(facts.catalog());
     }
@@ -1957,6 +1985,35 @@ final class JavaPlaySession {
 
     /** How many resolutions are remembered, which is well past what any backend declares. */
     private static final int MAX_REMEMBERED_CUSTOM_BLOCK_STATES = 262_144;
+
+    /**
+     * The model one of the backend's block ids is drawn as, or null for one that is only a state.
+     *
+     * <p>Answered once per runtime id and remembered, because a column holds thousands of blocks
+     * and every one of them asks.
+     */
+    private BlockDisplay blockDisplayFor(int runtimeId) {
+        BlockDisplay remembered = customBlockDisplays.get(runtimeId);
+        if (remembered != null) {
+            return remembered == NO_BLOCK_DISPLAY ? null : remembered;
+        }
+        BedrockCustomBlocks.CustomBlock block = customBlocks.byRuntimeId(runtimeId);
+        BlockDisplay resolved = NO_BLOCK_DISPLAY;
+        if (block != null) {
+            String model = content.blockModel(block.identifier(), block.describe());
+            if (model != null) {
+                resolved = new BlockDisplay(model,
+                        content.blockYaw(block.identifier(), block.describe()));
+            }
+        }
+        if (customBlockDisplays.size() < MAX_REMEMBERED_CUSTOM_BLOCK_STATES) {
+            customBlockDisplays.put(runtimeId, resolved);
+        }
+        return resolved == NO_BLOCK_DISPLAY ? null : resolved;
+    }
+
+    /** Remembered for a block that is drawn as a state and nothing else, so it is asked once. */
+    private static final BlockDisplay NO_BLOCK_DISPLAY = new BlockDisplay("", 0);
 
     /**
      * A Java block state from what an operator wrote: a block id this build knows, or a plain number.
@@ -4538,6 +4595,13 @@ final class JavaPlaySession {
         synchronized (sentColumns) {
             sentColumns.clear();
         }
+        // The old world's blocks were drawn by entities of this side's own, and the respawn below
+        // does not take an entity away - it takes the world away and leaves them standing in the
+        // next one. The tracker was cleared above; this is the rest of it.
+        synchronized (blockDisplays) {
+            blockDisplays.clear();
+        }
+        customBlockDisplays.clear();
 
         double feetY = position == null ? y : position.getY() - BEDROCK_EYE_HEIGHT;
         double newX = position == null ? x : position.getX();
@@ -8724,8 +8788,10 @@ final class JavaPlaySession {
             centreX = chunkOf(x);
             centreZ = chunkOf(z);
         }
+        long own = columnKey(chunkX, chunkZ);
+        drawColumnBlockDisplays(own, chunkX, chunkZ, bedrockSections);
         synchronized (bedrockColumns) {
-            bedrockColumns.put(columnKey(chunkX, chunkZ), bedrockSections);
+            bedrockColumns.put(own, bedrockSections);
             while (bedrockColumns.size() > BEDROCK_COLUMNS) {
                 long furthest = 0;
                 long distance = -1;
@@ -8740,9 +8806,114 @@ final class JavaPlaySession {
                     }
                 }
                 bedrockColumns.remove(furthest);
+                forgetColumnBlockDisplays(furthest);
             }
         }
     }
+
+    /**
+     * Draws every one of the backend's own blocks in one column as a display.
+     *
+     * <p>A display sits at the middle of the block, because an item display draws its model centred
+     * on the entity and a block model fills the cube it is written in. The turn rides on the
+     * display; the invisible block that was sent with the column is what a player walks into.
+     *
+     * <p>A column that is drawn twice takes the first drawing away first, which happens whenever a
+     * backend resends one - a chunk the player has walked back into, or a world that changed under
+     * them.
+     */
+    private void drawColumnBlockDisplays(long key, int chunkX, int chunkZ, int[][] sections) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null || !joined || content.blockModelCount() == 0
+                || itemDisplayEntityType.isEmpty()) {
+            return;
+        }
+        forgetColumnBlockDisplays(key);
+        List<Integer> drawn = new ArrayList<>();
+        int carrier = displayCarrierItemId();
+        for (int index = 0; index < sections.length; index++) {
+            int[] blocks = sections[index];
+            if (blocks == null) {
+                continue;
+            }
+            for (int offset = 0; offset < blocks.length; offset++) {
+                BlockDisplay display = blockDisplayFor(blocks[offset]);
+                if (display == null) {
+                    continue;
+                }
+                if (drawn.size() >= MAX_BLOCK_DISPLAYS_PER_COLUMN) {
+                    logOnce("block display cap",
+                            "is drawing as many of the backend's blocks in one column as it will ("
+                                    + MAX_BLOCK_DISPLAYS_PER_COLUMN + "); the rest of that column"
+                                    + " keeps its shape but not its model");
+                    break;
+                }
+                int entityId;
+                synchronized (bedrockLock) {
+                    entityId = entities.allocateEntityId();
+                }
+                if (entityId < 0) {
+                    break;
+                }
+                // The reader turns Bedrock own x-major order into Java own as it decodes, so
+                // this is indexed the way ColumnNeighbourhood.index writes it: y, then z, then x.
+                double blockX = (chunkX << 4) + (offset & 15) + 0.5;
+                double blockZ = (chunkZ << 4) + ((offset >> 4) & 15) + 0.5;
+                double blockY = bedrockDimension.minimumY() + (index << 4) + ((offset >> 8) & 15)
+                        + 0.5;
+                try {
+                    channel.write(encoder.addEntity(entityId,
+                            UUID.nameUUIDFromBytes(("endlinkjava:block:" + entityId)
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                            itemDisplayEntityType.getAsInt(),
+                            blockX, blockY, blockZ, 0F, 0F, 0F, 0));
+                    channel.write(encoder.itemDisplay(entityId, carrier, display.model(), 1.0F,
+                            display.yaw()));
+                } catch (IOException | RuntimeException exception) {
+                    safeLog("Could not draw one of the backend's blocks: " + exception);
+                    break;
+                }
+                drawn.add(entityId);
+            }
+        }
+        if (!drawn.isEmpty()) {
+            int[] ids = new int[drawn.size()];
+            for (int at = 0; at < ids.length; at++) {
+                ids[at] = drawn.get(at);
+            }
+            synchronized (blockDisplays) {
+                blockDisplays.put(key, ids);
+            }
+        }
+    }
+
+    /** Takes one column's displays away, which is owed whenever the column itself goes. */
+    private void forgetColumnBlockDisplays(long key) {
+        int[] ids;
+        synchronized (blockDisplays) {
+            ids = blockDisplays.remove(key);
+        }
+        if (ids == null || ids.length == 0) {
+            return;
+        }
+        List<Integer> gone = new ArrayList<>(ids.length);
+        for (int id : ids) {
+            gone.add(id);
+        }
+        try {
+            channel.write(encoder.removeEntities(gone));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not take away a column's blocks: " + exception);
+        }
+    }
+
+    /**
+     * How many of the backend's blocks one column may draw.
+     *
+     * <p>A furnished hub runs to a couple of hundred over the whole world, so this is a bound on a
+     * backend that fills a column with them rather than a limit anything real meets.
+     */
+    private static final int MAX_BLOCK_DISPLAYS_PER_COLUMN = 512;
 
     /**
      * The backend's own id for the block at a position, or zero when nothing here knows it.

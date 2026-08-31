@@ -104,6 +104,8 @@ public final class Protocol776TestMain {
                 this::attributeVectors);
         test("the box that makes a display clickable is the game's own bytes",
                 this::interactionVectors);
+        test("a display turned about the vertical is the game's own bytes",
+                this::displayRotationVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -2292,6 +2294,61 @@ public final class Protocol776TestMain {
      * floats and not doubles, and the boolean serializer really is 8 - which this file already
      * assumed elsewhere, so the vector checks that assumption as well as this packet.
      */
+    /**
+     * A display turned about the vertical, against the bytes the game itself writes.
+     *
+     * <p>One of the backend blocks is very often the same shape facing four ways, and turning the
+     * display is what lets one model serve all four - baking the turn into the model is not open,
+     * because Java lets an element rotate about one axis by one of five angles and ninety degrees
+     * is not among them.
+     *
+     * <p>The quaternion came from {@code Display.DATA_LEFT_ROTATION_ID} run through the game own
+     * codec: a quarter turn is {@code (0, 0.7071, 0, 0.7071)}, a half turn is {@code (0, 1, 0, ~0)}
+     * where the {@code ~0} is the float nearest to zero that a cosine of pi over two produces, and a
+     * three-quarter turn is the quarter turn with a negative w. Written x, y, z then w.
+     *
+     * <p><b>Nothing is written at all for a display that is not turned.</b> An untouched display is
+     * already the identity rotation, and on a backend whose every decoration is one of these, saying
+     * so again would be sixteen bytes apiece to say nothing.
+     */
+    private void displayRotationVectors() throws Exception {
+        byte[] untouched = encoder.itemDisplay(7, 1, "hub:crate", 1.0F, 0);
+        bytes(untouched, encoder.itemDisplay(7, 1, "hub:crate", 1.0F),
+                "a display with no turn is the same bytes as one that was never offered one");
+
+        byte[] quarter = encoder.itemDisplay(7, 1, "hub:crate", 1.0F, 90);
+        check(contains(quarter, hex("0d28" + "00000000" + "3f3504f3" + "00000000" + "3f3504f3")),
+                "a quarter turn is the game own quaternion");
+        byte[] half = encoder.itemDisplay(7, 1, "hub:crate", 1.0F, 180);
+        check(contains(half, hex("0d28" + "00000000" + "3f800000" + "00000000" + "248d3132")),
+                "and so is a half turn");
+        byte[] threeQuarters = encoder.itemDisplay(7, 1, "hub:crate", 1.0F, 270);
+        check(contains(threeQuarters,
+                        hex("0d28" + "00000000" + "3f3504f3" + "00000000" + "bf3504f3")),
+                "and a three-quarter turn, which is the quarter turn with its w negated");
+        check(!contains(untouched, hex("0d28")),
+                "and an unturned display carries no rotation field at all");
+
+        bytes(encoder.itemDisplay(7, 1, "hub:crate", 1.0F, 450), quarter,
+                "a turn past a whole circle is the same as the turn inside it");
+        bytes(encoder.itemDisplay(7, 1, "hub:crate", 1.0F, -90), threeQuarters,
+                "and a turn the other way is the same as the turn round the other side");
+    }
+
+    /** Whether one run of bytes appears inside another, for a field in a packet of many. */
+    private static boolean contains(byte[] haystack, byte[] needle) {
+        outer:
+        for (int at = 0; at + needle.length <= haystack.length; at++) {
+            for (int index = 0; index < needle.length; index++) {
+                if (haystack[at + index] != needle[index]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     private void interactionVectors() throws Exception {
         // new ClientboundSetEntityDataPacket(7, [width 1.03, height 2.05, response true]), which is
         // the box one of this backend own shopkeepers is given.

@@ -1777,11 +1777,34 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] itemDisplay(int entityId, int itemId, String itemModel, float scale)
             throws JavaProtocolException {
+        return itemDisplay(entityId, itemId, itemModel, scale, 0);
+    }
+
+    /**
+     * The same, turned about the vertical.
+     *
+     * <p>A backend's block is very often the same shape facing one of four ways, and on the other
+     * edition that is a permutation of one geometry rather than four geometries. Turning the display
+     * keeps it that way: one model serves all four, where baking the turn into the model would need
+     * four copies of it - Java allows an element to rotate about one axis by one of five angles, and
+     * ninety degrees is not among them.
+     *
+     * <p>The rotation is a quaternion about y, written x, y, z then w. Read off the game's own
+     * {@code Display.DATA_LEFT_ROTATION_ID} and checked against the bytes its codec writes: a
+     * quarter turn is {@code (0, 0.7071, 0, 0.7071)} and a half turn is {@code (0, 1, 0, ~0)}.
+     */
+    public byte[] itemDisplay(int entityId, int itemId, String itemModel, float scale, int yaw)
+            throws JavaProtocolException {
         requireEntityId(entityId);
         Objects.requireNonNull(itemModel, "itemModel");
         if (!Float.isFinite(scale) || scale <= 0) {
             throw new IllegalArgumentException("scale must be a positive, finite number");
         }
+        int turn = Math.floorMod(yaw, 360);
+        boolean turned = turn != 0;
+        double radians = Math.toRadians(turn);
+        float turnY = (float) Math.sin(radians / 2);
+        float turnW = (float) Math.cos(radians / 2);
         ItemStack carrier = new ItemStack(itemId, 1, null, List.of(), itemModel);
         return packet(0x63, output -> {
             output.writeVarInt(entityId)
@@ -1796,12 +1819,29 @@ public final class Java776ClientboundEncoder {
                     .writeFloat(scale)
                     .writeFloat(scale)
                     .writeFloat(scale)
-                    .writeByte(DISPLAY_VIEW_RANGE_INDEX)
+                    ;
+            if (turned) {
+                // Written only when there is a turn. An untouched display is already the identity
+                // rotation, so saying so again is sixteen bytes per block to say nothing - and on a
+                // backend whose every decoration is a display, that is most of them.
+                output.writeByte(DISPLAY_LEFT_ROTATION_INDEX)
+                        .writeVarInt(QUATERNION_SERIALIZER)
+                        .writeFloat(0F)
+                        .writeFloat(turnY)
+                        .writeFloat(0F)
+                        .writeFloat(turnW);
+            }
+            output.writeByte(DISPLAY_VIEW_RANGE_INDEX)
                     .writeVarInt(FLOAT_SERIALIZER)
                     .writeFloat(ITEM_DISPLAY_VIEW_RANGE)
                     .writeByte(END_OF_ENTITY_DATA);
         });
     }
+
+    /** {@code Display.DATA_LEFT_ROTATION_ID}, which turns the model before it is scaled. */
+    private static final int DISPLAY_LEFT_ROTATION_INDEX = 13;
+    /** {@code EntityDataSerializers.QUATERNION}: four floats, x, y, z then w. */
+    private static final int QUATERNION_SERIALIZER = 40;
 
     /** {@code Display$ItemDisplay.DATA_ITEM_STACK_ID}, the first index after {@code Display}'s fifteen. */
     private static final int ITEM_DISPLAY_ITEM_INDEX = 23;
