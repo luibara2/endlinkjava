@@ -100,6 +100,7 @@ final class EndlinkJavaContent {
     private final Map<String, EntityAppearance> entities;
     private final Map<String, String> entityModels;
     private final Map<String, Float> entityScales;
+    private final Map<String, float[]> entityHitboxes;
     private final String defaultBlock;
     private final String defaultItem;
     private final String defaultEntity;
@@ -113,6 +114,7 @@ final class EndlinkJavaContent {
             Map<String, EntityAppearance> entities,
             Map<String, String> entityModels,
             Map<String, Float> entityScales,
+            Map<String, float[]> entityHitboxes,
             String defaultBlock,
             String defaultItem,
             String defaultEntity,
@@ -124,6 +126,7 @@ final class EndlinkJavaContent {
         this.entities = entities;
         this.entityModels = entityModels;
         this.entityScales = entityScales;
+        this.entityHitboxes = entityHitboxes;
         this.defaultBlock = defaultBlock;
         this.defaultItem = defaultItem;
         this.defaultEntity = defaultEntity;
@@ -148,7 +151,7 @@ final class EndlinkJavaContent {
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
         return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
+                Map.of(), DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
 
     /**
@@ -321,6 +324,7 @@ final class EndlinkJavaContent {
         Map<String, EntityAppearance> entities = new HashMap<>();
         Map<String, String> entityModels = new HashMap<>();
         Map<String, Float> entityScales = new HashMap<>();
+        Map<String, float[]> entityHitboxes = new HashMap<>();
         String defaultBlock = DEFAULT_BLOCK;
         String defaultItem = DEFAULT_ITEM;
         String defaultEntity = DEFAULT_ENTITY;
@@ -350,6 +354,14 @@ final class EndlinkJavaContent {
                     } else {
                         entityScales.put(name.substring("entity-scale.".length()), scale);
                     }
+                } else if (name.startsWith("entity-hitbox.")) {
+                    float[] box = hitbox(value);
+                    if (box == null) {
+                        note(notes, file.getFileName() + " gives " + name
+                                + " the unreadable hitbox " + value);
+                    } else {
+                        entityHitboxes.put(name.substring("entity-hitbox.".length()), box);
+                    }
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
                 } else if (name.startsWith("entity.")) {
@@ -373,7 +385,7 @@ final class EndlinkJavaContent {
         }
         return new EndlinkJavaContent(
                 Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
-                Map.copyOf(entityModels), Map.copyOf(entityScales),
+                Map.copyOf(entityModels), Map.copyOf(entityScales), Map.copyOf(entityHitboxes),
                 defaultBlock, defaultItem, defaultEntity,
                 readResourcePack(packs.resolve(PACK_FILE), notes),
                 List.copyOf(notes));
@@ -576,6 +588,29 @@ final class EndlinkJavaContent {
     float entityScale(String identifier) {
         Float scale = entityScales.get(identifier);
         return scale == null ? 1.0f : scale;
+    }
+
+    /**
+     * How wide and how tall a player may point at one of the backend's entities, or null for none.
+     *
+     * <p>A display entity has no interaction shape at all, so this is the only thing that says how
+     * big the box beside it should be. It is the model's own footprint and height, written by the
+     * converter, so the box is the shape the player can see rather than a guess at it.
+     */
+    float[] entityHitbox(String identifier) {
+        float[] box = entityHitboxes.get(identifier);
+        return box == null ? null : new float[] {box[0], box[1]};
+    }
+
+    /** {@code width height}, or {@code width}x{@code height}, in blocks. */
+    private static float[] hitbox(String value) {
+        String[] parts = value.split("[\sx*,]+");
+        if (parts.length != 2) {
+            return null;
+        }
+        Float width = positiveFloat(parts[0]);
+        Float height = positiveFloat(parts[1]);
+        return width == null || height == null ? null : new float[] {width, height};
     }
 
     /** What to stand in for one of the backend's entities, or null when the operator said nothing. */

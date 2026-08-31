@@ -1533,6 +1533,61 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /**
+     * The box a player can actually point at, which is what a display entity has not got.
+     *
+     * <p>Java's display entities are drawn and nothing else: they have no interaction shape at all,
+     * so a crosshair passes straight through one and the client never sends anything about it. A
+     * backend's shopkeeper drawn as an item display is therefore a shopkeeper nobody can talk to -
+     * which is what happened the moment the models arrived, because the armour stand it used to be
+     * drawn as had a body to click.
+     *
+     * <p>{@code minecraft:interaction} is the game's own answer: an entity that is nothing but a
+     * box, invisible, with a width and a height and no appearance of its own. One of these beside
+     * the display gives the model back the click it lost. Its three fields are all it has -
+     * {@code DATA_WIDTH_ID} 8, {@code DATA_HEIGHT_ID} 9 and {@code DATA_RESPONSE_ID} 10, read off
+     * {@code Interaction}'s own accessors rather than counted, which also cross-checks the boolean
+     * serializer this file already uses at 8.
+     *
+     * <p>The response flag is what makes the client play the arm swing and the hit sound for a click
+     * on it; without it a player gets no feedback that they touched anything at all.
+     */
+    public byte[] interaction(int entityId, float width, float height, boolean response)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (!Float.isFinite(width) || !Float.isFinite(height)) {
+            throw new IllegalArgumentException("width and height must be finite");
+        }
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("width and height must be positive");
+        }
+        if (width > MAX_INTERACTION_SIZE || height > MAX_INTERACTION_SIZE) {
+            throw new IllegalArgumentException(
+                    "width and height cannot exceed " + MAX_INTERACTION_SIZE);
+        }
+        return packet(0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(INTERACTION_WIDTH_INDEX)
+                .writeVarInt(FLOAT_SERIALIZER)
+                .writeFloat(width)
+                .writeByte(INTERACTION_HEIGHT_INDEX)
+                .writeVarInt(FLOAT_SERIALIZER)
+                .writeFloat(height)
+                .writeByte(INTERACTION_RESPONSE_INDEX)
+                .writeVarInt(BOOLEAN_SERIALIZER)
+                .writeBoolean(response)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    /** {@code Interaction.DATA_WIDTH_ID}, the first index after the eight every entity has. */
+    private static final int INTERACTION_WIDTH_INDEX = 8;
+    /** {@code Interaction.DATA_HEIGHT_ID}. */
+    private static final int INTERACTION_HEIGHT_INDEX = 9;
+    /** {@code Interaction.DATA_RESPONSE_ID}: whether a click on it swings the arm and makes a noise. */
+    private static final int INTERACTION_RESPONSE_INDEX = 10;
+    /** Larger than any model a pack can carry; a bound on a number that arrives from a mapping. */
+    private static final float MAX_INTERACTION_SIZE = 64F;
+
     /** Where {@code ItemEntity} puts its stack: the first index after the eight every entity has. */
     private static final int ITEM_ENTITY_STACK_INDEX = 8;
     /** {@code EntityDataSerializers.ITEM_STACK}, the eighth serializer registered. */

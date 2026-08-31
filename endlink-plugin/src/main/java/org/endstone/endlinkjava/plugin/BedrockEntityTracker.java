@@ -59,6 +59,15 @@ final class BedrockEntityTracker {
         private String itemDisplayModel;
         private float itemDisplayScale = 1.0F;
         private int[] nameLines = NO_NAME_LINES;
+        /**
+         * The box a player can point at, drawn beside this one, or -1 for an entity that needs none.
+         *
+         * <p>Only a display-drawn entity does. A display has no interaction shape of its own, so
+         * without one of these a backend's shopkeeper is a shopkeeper nobody can click.
+         */
+        private int interactionEntityId = -1;
+        private float interactionWidth;
+        private float interactionHeight;
         private int itemCount;
         private double x;
         private double y;
@@ -79,6 +88,26 @@ final class BedrockEntityTracker {
 
         int entityId() {
             return entityId;
+        }
+
+        /** The clickable box drawn beside this entity, or -1 for one that has none. */
+        int interactionEntityId() {
+            return interactionEntityId;
+        }
+
+        float interactionWidth() {
+            return interactionWidth;
+        }
+
+        float interactionHeight() {
+            return interactionHeight;
+        }
+
+        /** Give this entity a box a player can point at, of the size its model occupies. */
+        void setInteraction(int entityId, float width, float height) {
+            this.interactionEntityId = entityId;
+            this.interactionWidth = width;
+            this.interactionHeight = height;
         }
 
         /** The backend's own id for this entity, which is what its later packets name it by. */
@@ -288,7 +317,11 @@ final class BedrockEntityTracker {
      */
     Tracked byEntityId(int entityId) {
         for (Tracked tracked : byRuntimeId.values()) {
-            if (tracked.entityId() == entityId) {
+            // The interaction box counts as the entity it belongs to. It is the only part of a
+            // display-drawn entity a client can point at, so every click on one names the box and
+            // means the thing beside it; resolving it here is what lets the whole interact path
+            // stay unaware that displays cannot be clicked.
+            if (tracked.entityId() == entityId || tracked.interactionEntityId() == entityId) {
                 return tracked;
             }
         }

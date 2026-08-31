@@ -894,6 +894,39 @@ public final class GenerateJavaPackFromBedrock {
             if (factor != 1) {
                 mappingLines.add("entity-scale." + identifier + " = " + factor);
             }
+            writeHitbox(identifier, bounds);
+        }
+
+        /**
+         * How wide and how tall the model stands, which is the box a player can point at.
+         *
+         * <p>Java draws a display and nothing else: a display entity has no interaction shape, so a
+         * crosshair goes straight through one and the client never says a word about it. The box
+         * that gives the click back is a second entity, and the only honest size for it is the one
+         * the model actually occupies - which is known here and nowhere else.
+         *
+         * <p>The geometry is in Bedrock units about an origin between the entity feet, so the
+         * height is how far it reaches above that origin and the width is the larger of its two
+         * footprints. A model that reaches below the origin is measured from the ground up all the
+         * same: the part of a banner that hangs below where it is anchored is still part of what a
+         * player is pointing at.
+         */
+        private void writeHitbox(String identifier, double[] bounds) {
+            double width = Math.max(bounds[3] - bounds[0], bounds[5] - bounds[2]);
+            double height = Math.max(bounds[4], bounds[4] - bounds[1]);
+            if (!(width > 0) || !(height > 0)) {
+                return;
+            }
+            mappingLines.add("entity-hitbox." + identifier + " = "
+                    + round(width / BEDROCK_UNITS_PER_BLOCK) + " " + round(height / BEDROCK_UNITS_PER_BLOCK));
+        }
+
+        /** How many of Bedrock own model units make one block, on both editions. */
+        private static final double BEDROCK_UNITS_PER_BLOCK = 16.0;
+
+        /** Two decimal places, which is finer than a player can point. */
+        private static String round(double value) {
+            return String.format(java.util.Locale.ROOT, "%.2f", value);
         }
 
         /**

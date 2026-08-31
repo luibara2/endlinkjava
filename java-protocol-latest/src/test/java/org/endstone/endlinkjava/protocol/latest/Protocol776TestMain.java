@@ -102,6 +102,8 @@ public final class Protocol776TestMain {
         test("game mode and flight are the game's own bytes", this::abilityVectors);
         test("the hearts a player may have are the game's own bytes",
                 this::attributeVectors);
+        test("the box that makes a display clickable is the game's own bytes",
+                this::interactionVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -2276,6 +2278,41 @@ public final class Protocol776TestMain {
      * <p>The id itself is two bytes: 131 is past what one byte of a VarInt holds, so every packet
      * here opens {@code 8301} where the ones above open with a single byte.
      */
+    /**
+     * The interaction entity, against the bytes the game itself writes.
+     *
+     * <p>Java draws a display and nothing else: a display entity has no interaction shape, so a
+     * crosshair passes through one and the client never mentions it. {@code minecraft:interaction}
+     * is the game own answer - an invisible entity that is a box and nothing else - and it is what
+     * gives a backend shopkeeper back the click it had when it was drawn as an armour stand.
+     *
+     * <p>Its three fields were read off {@code Interaction} own accessors rather than counted, and
+     * the bytes below came from {@code ClientboundSetEntityDataPacket.STREAM_CODEC} in the pinned
+     * 26.2 server jar over exactly these values. Two things it confirms: the width and height are
+     * floats and not doubles, and the boolean serializer really is 8 - which this file already
+     * assumed elsewhere, so the vector checks that assumption as well as this packet.
+     */
+    private void interactionVectors() throws Exception {
+        // new ClientboundSetEntityDataPacket(7, [width 1.03, height 2.05, response true]), which is
+        // the box one of this backend own shopkeepers is given.
+        bytes(hex("63" + "07" + "08" + "03" + "3f83d70a"
+                        + "09" + "03" + "40033333"
+                        + "0a" + "08" + "01" + "ff"),
+                encoder.interaction(7, 1.03F, 2.05F, true),
+                "an interaction box a player can point at");
+
+        expectIllegalArgument(() -> encoder.interaction(7, 0F, 2F, true),
+                "a box with no width, which is a box nobody can point at");
+        expectIllegalArgument(() -> encoder.interaction(7, 1F, -1F, true),
+                "a box of negative height");
+        expectIllegalArgument(() -> encoder.interaction(7, 1F, Float.NaN, true),
+                "a height that is not a number");
+        expectIllegalArgument(() -> encoder.interaction(-1, 1F, 2F, true),
+                "a box on a negative entity");
+        expectIllegalArgument(() -> encoder.interaction(7, 1F, 1000F, true),
+                "a box taller than any model a pack can carry");
+    }
+
     private void attributeVectors() throws Exception {
         // new ClientboundUpdateAttributesPacket(1, [max_health base 40, no modifiers]).
         bytes(hex("8301" + "01" + "01" + "17" + "4044000000000000" + "00"),

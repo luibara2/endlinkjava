@@ -636,6 +636,8 @@ final class JavaPlaySession {
     private final Map<Integer, Integer> customBlockStates = new ConcurrentHashMap<>();
     /** The backend item identifiers already named in the log, so each is named once. */
     private final Set<String> reportedPlaceholderItems = ConcurrentHashMap.newKeySet();
+    /** Java own interaction entity: a box and nothing else, which is what a display has not got. */
+    private final OptionalInt interactionEntityType;
     /** Java's text display, which is what a Bedrock hologram becomes, or empty if the catalog lacks it. */
     private final OptionalInt textDisplayEntityType;
     /** The address of the pack last pushed to this client, so a switch does not push it again. */
@@ -989,6 +991,9 @@ final class JavaPlaySession {
                         "generated catalog has no minecraft:generic damage type"));
         this.content = EndlinkJavaContent.active();
         this.textDisplayEntityType = facts.entityTypeId("minecraft:text_display");
+        // The box that gives a display back the click it has not got. Looked up once, because a
+        // build whose catalog lacks it can still draw everything - it just cannot be pointed at.
+        this.interactionEntityType = facts.entityTypeId("minecraft:interaction");
         this.inventory = new BedrockInventory(facts, content, this::safeLog);
         this.clocks = new BedrockWorldClocks(facts.catalog());
     }
@@ -3642,6 +3647,13 @@ final class JavaPlaySession {
             tracked.updateAppearance(appearance);
             tracked.setTextDisplay(textDisplay);
             tracked.setItemDisplay(itemDisplayModel, itemDisplayScale);
+            if (itemDisplayModel != null) {
+                // A display has no interaction shape, so the model needs a box beside it or the
+                // thing it draws is one nobody can click. Text displays are left without: floating
+                // words are not something a player points at, and a box in front of them would
+                // take the click meant for whatever is behind.
+                giveInteractionBoxLocked(tracked, backendIdentifier);
+            }
             if (!javaIdentifier.equals(BedrockEntityTypes.javaIdentifier(backendIdentifier))) {
                 tracked.setBackendIdentifier(backendIdentifier);
             }
@@ -3674,6 +3686,52 @@ final class JavaPlaySession {
         }
         return facts.itemId(EndlinkJavaContent.DEFAULT_ITEM).orElse(1);
     }
+
+    /**
+     * Give a display-drawn entity a box a player can point at.
+     *
+     * <p>The size is the model own footprint and height, written into the mapping by the converter
+     * beside the model itself, because the box is only honest if it is the shape the player can
+     * see. A mapping that says nothing gets the box of the body this used to be drawn as, which is
+     * what a player was clicking before the models arrived - wrong for a crate, right for the
+     * shopkeepers, and better than nothing for both.
+     *
+     * <p>Called with {@link #bedrockLock} held.
+     */
+    private void giveInteractionBoxLocked(
+            BedrockEntityTracker.Tracked tracked, String backendIdentifier) {
+        if (interactionEntityType.isEmpty()) {
+            logOnce("no interaction entity",
+                    "cannot give a model a box to click: this build has no minecraft:interaction"
+                            + " in its catalog");
+            return;
+        }
+        float[] box = content.entityHitbox(backendIdentifier);
+        float width;
+        float height;
+        if (box != null) {
+            width = box[0];
+            height = box[1];
+        } else {
+            width = DEFAULT_INTERACTION_WIDTH;
+            height = DEFAULT_INTERACTION_HEIGHT;
+            logOnce("no hitbox " + backendIdentifier,
+                    "has no entity-hitbox line for " + backendIdentifier
+                            + ", so the box a player clicks is a body rather than the model");
+        }
+        int boxId = entities.allocateEntityId();
+        if (boxId < 0) {
+            return;
+        }
+        tracked.setInteraction(boxId, Math.min(width, MAX_INTERACTION_SIZE),
+                Math.min(height, MAX_INTERACTION_SIZE));
+    }
+
+    /** The box a model gets when the mapping does not say, which is a body worth of one. */
+    private static final float DEFAULT_INTERACTION_WIDTH = 0.6F;
+    private static final float DEFAULT_INTERACTION_HEIGHT = 2.0F;
+    /** A bound on a size that arrives from a mapping file. */
+    private static final float MAX_INTERACTION_SIZE = 16F;
 
     /** What an entity with no Java counterpart is drawn as. */
     private record Placeholder(
@@ -3908,12 +3966,44 @@ final class JavaPlaySession {
                         tracked.itemDisplayModel(),
                         Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE)));
             }
+            // And the box beside it, for the same reason and in the same place: a rejoin draws
+            // everything already tracked, and a model whose box was not drawn again is a model that
+            // stopped answering the crosshair.
+            sendInteractionBox(tracked);
             // For the same reason: a name tag, a hologram's words and a mob's flags are what the
             // thing looks like, and a rejoin has to draw them again along with the body.
             sendAppearance(tracked, tracked.appearance());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }
+    }
+
+    /**
+     * Draws the box beside a display, which is the whole of what makes it clickable.
+     *
+     * <p>An {@code interaction} entity is invisible and has no appearance to send: a spawn, and the
+     * three fields that are all it has. It sits where the display sits, and every movement of the
+     * display moves it too.
+     */
+    private void sendInteractionBox(BedrockEntityTracker.Tracked tracked) throws IOException {
+        int boxId = tracked.interactionEntityId();
+        if (boxId < 0 || interactionEntityType.isEmpty()) {
+            return;
+        }
+        channel.write(encoder.addEntity(
+                boxId,
+                UUID.nameUUIDFromBytes(("endlinkjava:interaction:" + tracked.runtimeEntityId())
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                interactionEntityType.getAsInt(),
+                tracked.x(),
+                tracked.y(),
+                tracked.z(),
+                0F,
+                0F,
+                0F,
+                0));
+        channel.write(encoder.interaction(boxId,
+                tracked.interactionWidth(), tracked.interactionHeight(), true));
     }
 
     /**
@@ -4285,10 +4375,22 @@ final class JavaPlaySession {
             }
             if (moved) {
                 sendNameLinePositions(tracked);
+                sendInteractionBoxPosition(tracked);
             }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not move an entity: " + exception);
         }
+    }
+
+    /** The box follows the model, or a shopkeeper that walks away leaves its click behind. */
+    private void sendInteractionBoxPosition(BedrockEntityTracker.Tracked tracked)
+            throws IOException {
+        int boxId = tracked.interactionEntityId();
+        if (boxId < 0) {
+            return;
+        }
+        channel.write(encoder.entityPositionSync(boxId, tracked.x(), tracked.y(), tracked.z(),
+                0F, 0F, tracked.onGround()));
     }
 
     /** One entity leaving. The removal names the unique id, where movement names the runtime one. */
@@ -4318,13 +4420,19 @@ final class JavaPlaySession {
      */
     private static List<Integer> drawnEntityIds(BedrockEntityTracker.Tracked tracked) {
         int[] lines = tracked.nameLines();
-        if (lines.length == 0) {
+        int box = tracked.interactionEntityId();
+        if (lines.length == 0 && box < 0) {
             return List.of(tracked.entityId());
         }
-        List<Integer> ids = new ArrayList<>(lines.length + 1);
+        List<Integer> ids = new ArrayList<>(lines.length + 2);
         ids.add(tracked.entityId());
         for (int line : lines) {
             ids.add(line);
+        }
+        if (box >= 0) {
+            // The box goes with the body. One left behind is an invisible thing standing in the
+            // world that answers the crosshair and names an entity the backend has forgotten.
+            ids.add(box);
         }
         return List.copyOf(ids);
     }
