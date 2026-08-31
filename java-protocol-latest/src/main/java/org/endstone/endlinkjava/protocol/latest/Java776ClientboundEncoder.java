@@ -1426,6 +1426,71 @@ public final class Java776ClientboundEncoder {
     }
 
     /**
+     * Update Attributes {@code 0x83}: the numbers behind the bars, of which the hearts is one.
+     *
+     * <p>{@link #setHealth} says how much health a player has; this says how much they may have.
+     * Java draws half a heart for every point of {@code minecraft:max_health} and clamps the health
+     * bar to it, so on a backend that raises a player's maximum - which is the whole premise of
+     * some of them - a translation that never sends this draws ten hearts and a bar that stops
+     * filling, whatever the backend says. Bedrock carries the same number, but not in a packet of
+     * its own: the maximum is the {@code maximum} field of the {@code minecraft:health} attribute
+     * beside the value, so nothing new has to be read off the wire to know it.
+     *
+     * <p>The layout is an entity, then a count, then that many of: the attribute's id in
+     * {@code minecraft:attribute}, its base as a <em>double</em>, and its modifiers. <b>The id is
+     * written as it is</b> - it is not the holder form that writes one more than the id and keeps
+     * zero to mean an inline value - which is worth stating because the item id further down this
+     * file is the same shape and is not the same rule.
+     *
+     * <p>No modifiers are ever written. A modifier is Java's way of saying that something a player
+     * is wearing or drinking changed a number; a Bedrock backend sends the number it arrived at and
+     * nothing about how, so the base is the whole of what there is to say and an empty list is the
+     * honest form of it.
+     */
+    public byte[] updateAttributes(int entityId, List<AttributeValue> attributes)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        Objects.requireNonNull(attributes, "attributes");
+        List<AttributeValue> copy = List.copyOf(attributes);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("attributes cannot be empty");
+        }
+        if (copy.size() > MAX_ATTRIBUTES) {
+            throw new IllegalArgumentException(
+                    "attributes cannot exceed " + MAX_ATTRIBUTES + " entries");
+        }
+        return packet(0x83, output -> {
+            output.writeVarInt(entityId).writeVarInt(copy.size());
+            for (AttributeValue attribute : copy) {
+                output.writeVarInt(attribute.attributeId())
+                        .writeDouble(attribute.base())
+                        .writeVarInt(0);
+            }
+        });
+    }
+
+    /** How many attributes one packet may carry, which is more than the registry holds. */
+    private static final int MAX_ATTRIBUTES = 64;
+
+    /**
+     * One attribute of one entity: which attribute, and what it is before any modifier.
+     *
+     * <p>The id is a position in {@code minecraft:attribute}, a registry the game builds for itself
+     * rather than one this side sends, so the number is the same for every client on this protocol.
+     * {@link Java776Packets} names the ones translated.
+     */
+    public record AttributeValue(int attributeId, double base) {
+        public AttributeValue {
+            if (attributeId < 0) {
+                throw new IllegalArgumentException("attributeId cannot be negative");
+            }
+            if (!Double.isFinite(base)) {
+                throw new IllegalArgumentException("base must be finite");
+            }
+        }
+    }
+
+    /**
      * Player Combat Kill {@code 0x44}: what actually opens the death screen.
      *
      * <p>Health reaching zero is not enough on its own - a Java client draws an empty heart bar and

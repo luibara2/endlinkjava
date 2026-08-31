@@ -100,6 +100,8 @@ public final class Protocol776TestMain {
         test("a completion answer is the game's own bytes", this::commandSuggestionVectors);
         test("a malformed command tree is refused", this::malformedCommandTree);
         test("game mode and flight are the game's own bytes", this::abilityVectors);
+        test("the hearts a player may have are the game's own bytes",
+                this::attributeVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -2250,6 +2252,68 @@ public final class Protocol776TestMain {
      *       {@code 0x02}.
      * </ul>
      */
+    /**
+     * Update Attributes, against the bytes the game itself writes.
+     *
+     * <p>Produced the way the abilities above were: protocol 776 out of the pinned 26.2 server jar,
+     * {@code ClientboundUpdateAttributesPacket} constructed and run through its own
+     * {@code STREAM_CODEC}, with the registry ids read off {@code BuiltInRegistries.ATTRIBUTE}
+     * rather than counted.
+     *
+     * <p>Three things it settled that a reading would not have:
+     *
+     * <ul>
+     *   <li>The attribute is written as its plain registry id. The codec's buffer is a registry one
+     *       and the field is a {@code Holder}, which is the shape that elsewhere writes one more
+     *       than the id and keeps zero for an inline value - and here it does not: max_health is 23
+     *       and the byte is {@code 17}.
+     *   <li>The base is a double, not the float every other number on this bar is. Forty hearts is
+     *       eight bytes of {@code 4044000000000000}.
+     *   <li>Every attribute carries its own modifier list, so a packet with no modifiers still
+     *       writes a zero for each attribute rather than one for the packet.
+     * </ul>
+     *
+     * <p>The id itself is two bytes: 131 is past what one byte of a VarInt holds, so every packet
+     * here opens {@code 8301} where the ones above open with a single byte.
+     */
+    private void attributeVectors() throws Exception {
+        // new ClientboundUpdateAttributesPacket(1, [max_health base 40, no modifiers]).
+        bytes(hex("8301" + "01" + "01" + "17" + "4044000000000000" + "00"),
+                encoder.updateAttributes(1, List.of(
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_MAX_HEALTH, 40.0))),
+                "update_attributes max_health 40");
+        // The same for entity 300, which is what pins the entity id as a VarInt.
+        bytes(hex("8301" + "ac02" + "01" + "17" + "4034000000000000" + "00"),
+                encoder.updateAttributes(300, List.of(
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_MAX_HEALTH, 20.0))),
+                "update_attributes max_health 20 on a two-byte entity id");
+        // Two of them at once: max_health 40 then scale 2, which pins the per-attribute modifier
+        // count - there are two zeroes in this packet and not one.
+        bytes(hex("8301" + "01" + "02" + "17" + "4044000000000000" + "00"
+                        + "1e" + "4000000000000000" + "00"),
+                encoder.updateAttributes(1, List.of(
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_MAX_HEALTH, 40.0),
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_SCALE, 2.0))),
+                "update_attributes max_health and scale together");
+
+        expectIllegalArgument(() -> encoder.updateAttributes(1, List.of()),
+                "a packet with no attributes in it");
+        expectIllegalArgument(() -> encoder.updateAttributes(-1, List.of(
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_MAX_HEALTH, 20.0))),
+                "an attribute on a negative entity");
+        expectIllegalArgument(() -> new Java776ClientboundEncoder.AttributeValue(-1, 20.0),
+                "an attribute outside the registry");
+        expectIllegalArgument(
+                () -> new Java776ClientboundEncoder.AttributeValue(
+                        Java776Packets.ATTRIBUTE_MAX_HEALTH, Double.NaN),
+                "a maximum that is not a number");
+    }
+
     private void abilityVectors() throws Exception {
         // new ClientboundGameEventPacket(CHANGE_GAME_MODE, 1.0f), which is creative.
         bytes(hex("26" + "03" + "3f800000"),

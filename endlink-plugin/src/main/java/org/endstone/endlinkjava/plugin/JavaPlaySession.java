@@ -844,6 +844,16 @@ final class JavaPlaySession {
     private int food = FULL_FOOD;
     private float saturation = FULL_FOOD;
     /**
+     * How much health the backend says the player may have, which is not always twenty.
+     *
+     * <p>Bedrock does not send this on its own either - it is the {@code maximum} of the same
+     * {@code minecraft:health} attribute the value above comes from, so it costs nothing to read
+     * and everything to ignore. Java clamps the heart bar to it and draws half a heart per point,
+     * so a backend whose whole premise is a changing maximum was drawn ten unchanging hearts until
+     * this was carried across.
+     */
+    private float maximumHealth = FULL_HEALTH;
+    /**
      * The experience level and how far across the bar the player is, as the backend last said.
      *
      * <p>Two more of the same attributes, and the only two Java draws that this side used to throw
@@ -4466,6 +4476,10 @@ final class JavaPlaySession {
         // restated here rather than waited for: the next backend states its attributes when it
         // feels like it, and until then a player who had thirty levels has none.
         writeExperience();
+        // The same rebuild resets the player's attributes to the game's own defaults, so a maximum
+        // health the backend had raised has to be said again or the hearts silently fall back to
+        // ten over the new world.
+        writeMaximumHealth();
         if (inventoryKnown) {
             sendWholeInventory();
             channel.write(encoder.setHeldSlot(heldHotbarSlot));
@@ -7592,6 +7606,7 @@ final class JavaPlaySession {
             return;
         }
         boolean changed = false;
+        boolean maximumChanged = false;
         boolean experienceChanged = false;
         boolean died = false;
         synchronized (bedrockLock) {
@@ -7624,6 +7639,14 @@ final class JavaPlaySession {
                         health = attribute.getValue();
                         changed |= was != health;
                         died = health <= 0 && was > 0;
+                        // The maximum rides along in the same entry. A backend that raises it says
+                        // so here and nowhere else, and Java needs it before the health it bounds.
+                        float wasMaximum = maximumHealth;
+                        float stated = attribute.getMaximum();
+                        if (stated > 0 && Float.isFinite(stated)) {
+                            maximumHealth = stated;
+                        }
+                        maximumChanged |= wasMaximum != maximumHealth;
                     }
                     case HUNGER_ATTRIBUTE -> {
                         int was = food;
@@ -7657,11 +7680,36 @@ final class JavaPlaySession {
                 diedAt = System.nanoTime();
             }
         }
+        if (maximumChanged) {
+            // Before the health, because Java bounds the one by the other: a client told it has
+            // nine hearts of forty draws nine of ten for a tick if the order is the other way.
+            writeMaximumHealth();
+        }
         if (changed) {
             writeHealth();
         }
         if (experienceChanged) {
             writeExperience();
+        }
+    }
+
+    /**
+     * Tell the client how many hearts there are to fill.
+     *
+     * <p>Sent only when it changes, which on most backends is once at the join and never again;
+     * this exists for the ones where it is the point of the game.
+     */
+    private void writeMaximumHealth() {
+        float maximum;
+        synchronized (bedrockLock) {
+            maximum = maximumHealth;
+        }
+        try {
+            channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, List.of(
+                    new Java776ClientboundEncoder.AttributeValue(
+                            Java776Packets.ATTRIBUTE_MAX_HEALTH, maximum))));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player's maximum health: " + exception);
         }
     }
 

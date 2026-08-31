@@ -750,6 +750,24 @@ public final class Java776Packets {
     public static final float DEFAULT_FLYING_SPEED = 0.05f;
     public static final float DEFAULT_WALKING_SPEED = 0.1f;
 
+    /**
+     * Where an attribute sits in {@code minecraft:attribute}, which is what Update Attributes
+     * writes rather than the attribute's name.
+     *
+     * <p>The registry is one the game builds for itself - it is not sent in the registry data this
+     * side writes at configuration - so a position in it is a fact about the protocol and the same
+     * for every client on 776. Both numbers were read by asking the pinned 26.2 server jar for
+     * {@code BuiltInRegistries.ATTRIBUTE.getId(...)} and confirmed against the bytes its own
+     * {@code ClientboundUpdateAttributesPacket.STREAM_CODEC} wrote for the same attribute, which is
+     * also what says the id is written plainly rather than one more than itself.
+     *
+     * <p>{@code minecraft:max_health} is the hearts. {@code minecraft:scale} is how large the game
+     * draws an entity, and is here because it is the same packet rather than because it is the same
+     * subject.
+     */
+    public static final int ATTRIBUTE_MAX_HEALTH = 23;
+    public static final int ATTRIBUTE_SCALE = 30;
+
     /** Spawn info carried inside Join Game ({@code PLAY-022}). */
     public record SpawnInfo(
             int dimensionTypeId,
