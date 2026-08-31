@@ -5,6 +5,8 @@
 package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantOptionData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment;
 
@@ -155,6 +157,60 @@ final class BedrockEnchantments {
         }
         return List.copyOf(read);
     }
+
+    /**
+     * The one enchantment an enchanting table offer is a clue to, as Java numbers it.
+     *
+     * <p>Java's table draws a single enchantment and level per offer - the clue in the tooltip -
+     * and carries it as two of the menu's ten numbers. Bedrock states the same offer as three lists
+     * of enchantments, split by when each one acts: worn, held, and on the player. Which list an
+     * offer uses is a property of the enchantment rather than of the offer, so an offer for a
+     * helmet fills the first and an offer for a sword the second, and the clue is simply the first
+     * entry there is.
+     *
+     * <p>The ids are the same numbering as the {@code ench} list on an item - one Bedrock
+     * enchantment enum, read here and there - so the measured table above places them.
+     *
+     * @return the clue, or null when the offer names nothing or names an id this side cannot place
+     */
+    static ItemEnchantment clue(EnchantOptionData option,
+            java.util.function.ToIntFunction<String> resolver) {
+        if (option == null) {
+            return null;
+        }
+        for (List<EnchantData> list :
+                List.of(option.getEnchants0(), option.getEnchants1(), option.getEnchants2())) {
+            if (list == null) {
+                continue;
+            }
+            for (EnchantData entry : list) {
+                if (entry == null || entry.getLevel() <= 0) {
+                    continue;
+                }
+                String name = javaName(entry.getType());
+                if (name == null) {
+                    // Named by the caller and then left alone. A wrong clue is worse than none:
+                    // it is a tooltip a player reads and spends thirty levels on.
+                    return null;
+                }
+                int javaId = resolver.applyAsInt(name);
+                if (javaId < 0) {
+                    return null;
+                }
+                return new ItemEnchantment(javaId, Math.min(entry.getLevel(), MAX_CLUE_LEVEL));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The highest level a clue may claim.
+     *
+     * <p>Java's own component refuses a level past this, and the clue is drawn from the same
+     * numbers; a backend that offered a level above it would otherwise be an exception rather than
+     * a tooltip.
+     */
+    private static final int MAX_CLUE_LEVEL = 255;
 
     private static Number number(Object stored) {
         return stored instanceof Number value ? value : null;

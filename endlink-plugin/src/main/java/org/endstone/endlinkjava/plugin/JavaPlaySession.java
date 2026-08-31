@@ -13,6 +13,8 @@ import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantOptionData;
 import org.cloudburstmc.protocol.bedrock.data.PredictionType;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
 import org.cloudburstmc.protocol.bedrock.packet.BlockPickRequestPacket;
@@ -109,6 +111,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Section;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Uniform;
 import org.endstone.endlinkjava.protocol.latest.Java776ChunkEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldClock;
 import org.endstone.endlinkjava.protocol.latest.Java776Connections;
@@ -5846,10 +5849,18 @@ final class JavaPlaySession {
      * <p>Java carries them as the menu's own numbers rather than as slots: three level costs, a
      * seed, three enchantment ids and three levels. The costs are what a player actually chooses on
      * - the button is enabled by the cost and the player's own level - so the three that matter
-     * cross exactly. The enchantment ids are the *clue* shown on hover, and are sent as
-     * {@link #NO_ENCHANTMENT_CLUE} because the Bedrock id of an enchantment is not the Java one and
-     * nothing on this wire states the pair. A vanilla table shows no clue until the player has the
-     * levels either, so this is the same screen with one tooltip missing rather than a wrong one.
+     * cross exactly.
+     *
+     * <p>The clue - the enchantment named in the tooltip, and its level - crosses too, through the
+     * measured table in {@link BedrockEnchantments}. Bedrock states each offer as three lists of
+     * enchantments split by when each acts, and Java wants one; the first there is, is it. An offer
+     * naming an id the table has never been shown is sent as {@link #NO_ENCHANTMENT_CLUE} and named
+     * in the log, because a wrong clue is worse than none: it is a tooltip a player reads and then
+     * spends thirty levels on, and nothing about it looks wrong.
+     *
+     * <p>The ten numbers are three costs, the seed, three clue ids and three clue levels, in that
+     * order - read off the game's own {@code EnchantmentMenu}, which registers its data slots in
+     * exactly that sequence.
      */
     private void onBackendEnchantOptions(PlayerEnchantOptionsPacket packet) {
         int windowId;
@@ -5868,7 +5879,16 @@ final class JavaPlaySession {
             }
             for (int offer = 0; offer < JAVA_ENCHANT_OFFERS
                     && offer < enchantOptions.size(); offer++) {
-                data[offer] = enchantOptions.get(offer).getCost();
+                EnchantOptionData option = enchantOptions.get(offer);
+                data[offer] = option.getCost();
+                ItemEnchantment clue = BedrockEnchantments.clue(
+                        option, name -> facts.enchantmentId(name).orElse(-1));
+                if (clue != null) {
+                    data[JAVA_ENCHANT_CLUE + offer] = clue.enchantmentId();
+                    data[JAVA_ENCHANT_CLUE_LEVEL + offer] = clue.level();
+                } else {
+                    noteUnplaceableClue(option);
+                }
             }
         }
         for (int property = 0; property < data.length; property++) {
@@ -5929,10 +5949,43 @@ final class JavaPlaySession {
     private static final int JAVA_ENCHANT_OFFERS = 3;
     /** Where the three clue enchantment ids begin in that run of ten. */
     private static final int JAVA_ENCHANT_CLUE = 4;
+    /** And where the three levels those clues are offered at begin. */
+    private static final int JAVA_ENCHANT_CLUE_LEVEL = 7;
     /** What Java draws for a clue it has not been given, which is nothing at all. */
     private static final int NO_ENCHANTMENT_CLUE = -1;
     /** The item being enchanted, which Java draws first and Bedrock calls ENCHANTING_INPUT. */
     private static final int JAVA_ENCHANT_ITEM_SLOT = 0;
+
+    /**
+     * Name an offer whose enchantment this side cannot place, once for each id.
+     *
+     * <p>This is how the table in {@link BedrockEnchantments} was grown and how it would be grown
+     * again. An offer with no clue is a tooltip missing from a screen that is otherwise right, so
+     * the log line is the whole of what happens.
+     */
+    private void noteUnplaceableClue(EnchantOptionData option) {
+        for (List<EnchantData> list :
+                List.of(option.getEnchants0(), option.getEnchants1(), option.getEnchants2())) {
+            if (list == null) {
+                continue;
+            }
+            for (EnchantData entry : list) {
+                if (entry == null || entry.getLevel() <= 0) {
+                    continue;
+                }
+                if (unplaceableClues.size() < MAX_REPORTED_ATTRIBUTES
+                        && unplaceableClues.add(entry.getType())) {
+                    safeLog("EndlinkJava has no name for the enchantment an offer clued at: id "
+                            + entry.getType() + " level " + entry.getLevel()
+                            + " (" + option.getEnchantName() + ")");
+                }
+                return;
+            }
+        }
+    }
+
+    /** The clue ids named in the log so far, so each is named once rather than per table. */
+    private final java.util.Set<Integer> unplaceableClues = new java.util.LinkedHashSet<>();
 
     /** The window a Java container id names, or null when the client named one this side has not opened. */
     private JavaWindow windowById(int javaWindowId) {

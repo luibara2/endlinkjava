@@ -66,6 +66,9 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
 import org.cloudburstmc.protocol.bedrock.packet.ContainerOpenPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantOptionData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
@@ -1632,6 +1635,38 @@ public final class PluginTestMain {
         equal(0, inventory.translate(ItemData.builder().definition(sword).count(1).build())
                         .orElseThrow().enchantments().size(),
                 "an item with no list carries none");
+
+        /*
+         * The clue an enchanting table offer is, which is the same numbering read out of a
+         * different packet. Bedrock splits an offer into three lists by when each enchantment acts
+         * - worn, held, on the player - and Java draws one enchantment and one level per offer, so
+         * the clue is the first entry there is, wherever it is.
+         */
+        java.util.function.ToIntFunction<String> resolve =
+                name -> facts.enchantmentId(name).orElse(-1);
+        ItemEnchantment held = BedrockEnchantments.clue(new EnchantOptionData(30, 0,
+                List.of(), List.of(new EnchantData(9, 4)), List.of(), "hocus", 1), resolve);
+        equal(facts.enchantmentId("minecraft:sharpness").getAsInt(), held.enchantmentId(),
+                "an offer whose enchantment acts when the item is held is still clued");
+        equal(4, held.level(), "at the level the offer names");
+
+        ItemEnchantment worn0 = BedrockEnchantments.clue(new EnchantOptionData(5, 0,
+                List.of(new EnchantData(0, 1)), List.of(), List.of(), "hocus", 2), resolve);
+        equal(facts.enchantmentId("minecraft:protection").getAsInt(), worn0.enchantmentId(),
+                "and so is one that acts when it is worn");
+
+        check(BedrockEnchantments.clue(new EnchantOptionData(5, 0,
+                        List.of(), List.of(), List.of(), "hocus", 3), resolve) == null,
+                "an offer naming no enchantment at all is no clue rather than a wrong one");
+        check(BedrockEnchantments.clue(new EnchantOptionData(5, 0,
+                        List.of(new EnchantData(900, 1)), List.of(), List.of(), "hocus", 4),
+                        resolve) == null,
+                "and neither is one naming an id this side has never measured");
+        check(BedrockEnchantments.clue(new EnchantOptionData(5, 0,
+                        List.of(new EnchantData(9, 0)), List.of(), List.of(), "hocus", 5),
+                        resolve) == null,
+                "a level of zero is not an enchantment either");
+        check(BedrockEnchantments.clue(null, resolve) == null, "and no offer is no clue");
 
         /*
          * Wear rides the same path, and it is *not* the damage field beside the count.
