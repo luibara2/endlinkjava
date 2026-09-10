@@ -382,6 +382,8 @@ public final class PluginTestMain {
                 this::packAddressNamesTheWayIn);
         test("a block's display faces the way the backend turned the block",
                 this::blockDisplaysFaceTheWayTheBackendTurnedThem);
+        test("a hidden entity with a hitbox is a box to tap and nothing else",
+                this::aHiddenEntityWithAHitboxIsABoxAndNothingElse);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -394,6 +396,61 @@ public final class PluginTestMain {
      * the item half way round before drawing it. The first live join found the half turn: only the
      * blocks facing east or west came out right, because two errors cancelled for them alone.
      */
+    /**
+     * An entity mapped hidden with a hitbox reaches the client as an interaction box and nothing else.
+     *
+     * <p>That is what the converter writes for an entity whose own pack gives it no body but answers
+     * a tap - a hub's invisible click target. What is asserted is the whole of what the client is
+     * sent: the spawn, then the box's own two sizes and nothing between them. A stand-in body would
+     * have been followed by the way its head points, and an armour stand's fields written onto an
+     * interaction entity land on its width.
+     */
+    private void aHiddenEntityWithAHitboxIsABoxAndNothingElse() throws Exception {
+        Path root = Files.createTempDirectory("endlinkjava-box");
+        try {
+            Files.createDirectories(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY));
+            Files.writeString(
+                    root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY).resolve("a.properties"),
+                    String.join("\n",
+                            "entity.example:pad = hidden",
+                            "entity-hitbox.example:pad = 1.2 2.0"));
+            EndlinkJavaContent.install(root);
+            RecordingAcceptor acceptor = new RecordingAcceptor();
+            try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                    Client client = Client.connect(listener.localAddress())) {
+                completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+                client.send(new byte[] {0x03}, FRAME_BYTES);
+                sendBackendStartGame(acceptor, 42L);
+                readJoinSequence(client);
+
+                AddEntityPacket pad = new AddEntityPacket();
+                pad.setRuntimeEntityId(905L);
+                pad.setUniqueEntityId(905L);
+                pad.setIdentifier("example:pad");
+                pad.setPosition(Vector3f.from(3.5F, 65F, 3.5F));
+                pad.setRotation(Vector2f.ZERO);
+                pad.setMotion(Vector3f.ZERO);
+                acceptor.transport.get().sendToFrontend(pad);
+
+                JavaPacketReader drawn = new JavaPacketReader(readUntil(client, 0x01));
+                int entityId = drawn.readVarInt();
+
+                JavaPacketReader box = new JavaPacketReader(client.read(FRAME_BYTES));
+                equal(0x63, box.readVarInt(),
+                        "the spawn is followed by the box's own data, not by where a head points");
+                equal(entityId, box.readVarInt(), "for the same entity");
+                equal(8, box.readUnsignedByte(), "whose first field is the interaction's width");
+                box.readVarInt();
+                equal(1.2F, box.readFloat(), "the width the mapping gave it");
+                equal(9, box.readUnsignedByte(), "then its height");
+                box.readVarInt();
+                equal(2.0F, box.readFloat(), "the height the mapping gave it");
+            }
+        } finally {
+            EndlinkJavaContent.uninstall();
+        }
+    }
+
     private void blockDisplaysFaceTheWayTheBackendTurnedThem() {
         equal(180, JavaPlaySession.blockDisplayTurn(0),
                 "an unturned block is turned half way to undo the renderer's own half turn");

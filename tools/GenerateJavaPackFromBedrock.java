@@ -833,7 +833,9 @@ public final class GenerateJavaPackFromBedrock {
                             .filter(path -> path.toString().endsWith(".json")).sorted().toList());
                 }
             }
+            Map<String, Map<String, Object>> behaviourEntities = readBehaviourEntities();
             int drawn = 0;
+            int bodiless = 0;
             int refused = 0;
             for (Path file : files) {
                 Object description =
@@ -858,15 +860,91 @@ public final class GenerateJavaPackFromBedrock {
                     continue;
                 }
                 if (!hasCubes(shape)) {
-                    note(name + " has a geometry with no cubes in it, so there is nothing to draw");
-                    refused++;
+                    // A geometry with no cubes is the pack saying this draws nothing but the name
+                    // tag over it, so nothing but the name is the faithful answer - not the body an
+                    // entity with no mapping line is stood in for. One its pack lets a player tap
+                    // keeps a box to tap.
+                    bodilessEntity(name, behaviourEntities.get(name));
+                    bodiless++;
                     continue;
                 }
                 entityModelFor(name, shape, firstValue(Json.get(description, "textures")));
                 drawn++;
             }
             System.out.println("Read " + files.size() + " entities: " + drawn
-                    + " drawn as a model of their own, " + refused + " refused.");
+                    + " drawn as a model of their own, " + bodiless + " with no body at all, "
+                    + refused + " refused.");
+        }
+
+        /**
+         * The mapping for an entity whose own pack gives it no body.
+         *
+         * <p>Bedrock draws such an entity as its name tag alone, so it becomes Java's text display,
+         * which draws the words with nothing under them - and nothing at all when there is no name.
+         * One whose behaviour pack answers a player's tap ({@code minecraft:interact}) is a click
+         * target instead: an invisible box of the size the pack declares, from its custom hit test
+         * where it has one and its collision box where it does not.
+         */
+        private void bodilessEntity(String identifier, Map<String, Object> components) {
+            double[] box = components == null ? null : tapTarget(components);
+            if (box != null) {
+                mappingLines.add("entity." + identifier + " = hidden");
+                mappingLines.add("entity-hitbox." + identifier + " = "
+                        + String.format(Locale.ROOT, "%.2f %.2f", box[0], box[1]));
+                note(identifier + " has no body but answers a tap, so it is a box to click and"
+                        + " nothing else");
+            } else {
+                mappingLines.add("entity." + identifier + " = text");
+                note(identifier + " has no body, so it is drawn as its name alone");
+            }
+        }
+
+        /** The width and height a player taps, for an entity its pack makes interactive, or null. */
+        private static double[] tapTarget(Map<String, Object> components) {
+            if (!components.containsKey("minecraft:interact")) {
+                return null;
+            }
+            Object hitboxes = Json.get(components.get("minecraft:custom_hit_test"), "hitboxes");
+            if (hitboxes instanceof List<?> boxes && !boxes.isEmpty()) {
+                double width = scalar(Json.get(boxes.get(0), "width"));
+                double height = scalar(Json.get(boxes.get(0), "height"));
+                if (width > 0 && height > 0) {
+                    return new double[] {width, height};
+                }
+            }
+            Object collision = components.get("minecraft:collision_box");
+            double width = scalar(Json.get(collision, "width"));
+            double height = scalar(Json.get(collision, "height"));
+            return width > 0 && height > 0 ? new double[] {width, height} : null;
+        }
+
+        private static double scalar(Object value) {
+            return value instanceof Number number ? number.doubleValue() : 0;
+        }
+
+        /** Every behaviour-pack entity's components, by identifier; the first pack to declare wins. */
+        private Map<String, Map<String, Object>> readBehaviourEntities() throws IOException {
+            Map<String, Map<String, Object>> entities = new LinkedHashMap<>();
+            for (Path pack : options.behaviourPacks()) {
+                Path directory = pack.resolve("entities");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> listing = Files.list(directory)) {
+                    for (Path file : listing.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                        Object entity = Json.get(Json.parse(read(file)), "minecraft:entity");
+                        Object identifier = Json.get(Json.get(entity, "description"), "identifier");
+                        if (identifier instanceof String name
+                                && Json.get(entity, "components") instanceof Map<?, ?> components) {
+                            Map<String, Object> copy = new LinkedHashMap<>();
+                            components.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                            entities.putIfAbsent(name, copy);
+                        }
+                    }
+                }
+            }
+            return entities;
         }
 
         /** Every render controller the packs declare, by name. */

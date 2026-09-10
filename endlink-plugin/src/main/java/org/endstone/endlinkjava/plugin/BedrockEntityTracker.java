@@ -68,6 +68,15 @@ final class BedrockEntityTracker {
         private int interactionEntityId = -1;
         private float interactionWidth;
         private float interactionHeight;
+        /**
+         * Whether this entity is drawn as a box and nothing else.
+         *
+         * <p>That is the translation of something whose own pack gives it no body but which a player
+         * can still tap - an invisible click target on Bedrock is one on Java. The box is the entity
+         * itself rather than one beside it, so its size lives in the two fields above and
+         * {@link #interactionEntityId} stays unset.
+         */
+        private boolean boxOnly;
         private int itemCount;
         private double x;
         private double y;
@@ -101,6 +110,18 @@ final class BedrockEntityTracker {
 
         float interactionHeight() {
             return interactionHeight;
+        }
+
+        /** Whether this is drawn as a box and nothing else, which has no appearance to send. */
+        boolean isBoxOnly() {
+            return boxOnly;
+        }
+
+        /** Draw this entity as a box of this size and nothing else. */
+        void setBoxOnly(float width, float height) {
+            this.boxOnly = true;
+            this.interactionWidth = width;
+            this.interactionHeight = height;
         }
 
         /** Give this entity a box a player can point at, of the size its model occupies. */

@@ -76,8 +76,21 @@ show from a property the entity is given at run time - and converting one wholes
 holding a hoe, a pitchfork, a hammer, a sword and an axe at once. The refusal is named in the notes
 along with the identifier, so you can see exactly which ones need doing by hand.
 
+**An entity whose geometry has no cubes is not refused: it has no body, and says so.** Bedrock draws
+one as its name tag and nothing else, so it is mapped `text` - Java's text display, which draws the
+name with nothing under it, and nothing at all when there is none. One whose behaviour pack answers
+a tap (`minecraft:interact`) is a click target instead, and is mapped `hidden` with an
+`entity-hitbox` line of the size its `minecraft:custom_hit_test` declares, or its collision box
+where it has none; the proxy draws that as an invisible box a player can click and nothing else.
+Both come straight out of the packs - the geometry and the behaviour components - rather than out of
+what an entity is called.
+
 `--geometry` adds a `.geo.json` that no pack carries. A client entity often names one of the game's
-own rigs, `geometry.humanoid.custom` above all, and the file naming it is not in the pack.
+own rigs, `geometry.humanoid.custom` above all, and the file naming it is not in the pack. Give it
+more than once for more than one rig. Mojang's `bedrock-samples` carries `geometry.humanoid.custom`
+as a file of its own, but `geometry.humanoid.customSlim` - the slim-armed rig - only inside the
+legacy `models/mobs.json`, which is the pre-1.12 shape this does not read; rewrapping that one entry
+as a `minecraft:geometry` list is enough. Without it, every client entity on the slim rig is refused.
 
 ## The three things this had to work out rather than carry across
 

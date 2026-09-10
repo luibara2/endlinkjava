@@ -123,13 +123,14 @@
       "Prove a click that fills an anvil is not refused for the result the client invents beside it: a Java client works out the result itself and reports it in the same click that filled the input, so a diamond dropped into an anvil arrives as an item appearing in a slot nothing left - the exact shape the plan refuses - and refusing the whole click made every repair spring back.",
       "Answer a click that fills an anvil and read the window that comes back, requiring the result slot to still hold what the client worked out: a Java client runs the anvil menu locally, container_set_content sets slots without asking it to recompute, and asserting an empty result destroys it for good - which is why a repair only ever worked when the name was changed too.",
       "Take an anvil repair and prove it spends as many of the material as the client says: how much a repair costs depends on every item's maximum durability, which this side does not have, and the client has already done the arithmetic in the changed slots of the click - spending one of each is why a diamond pickaxe and four diamonds were refused where a wooden pickaxe and a plank were not.",
-      "Turn a block's display the way the backend turned the block, on all four sides: a Bedrock turn is counter-clockwise seen from above, the mapping writes it as a clockwise blockstate turn, a display's quaternion turns counter-clockwise, and the pinned 26.2 client's ItemDisplayRenderer.submitInner turns every item display half way round about y before drawing it - read off the client's own bytecode. Prove that after that half turn every one of the four facings comes out as the backend's own, and that an unturned block is given the half turn that cancels the renderer's."
+      "Turn a block's display the way the backend turned the block, on all four sides: a Bedrock turn is counter-clockwise seen from above, the mapping writes it as a clockwise blockstate turn, a display's quaternion turns counter-clockwise, and the pinned 26.2 client's ItemDisplayRenderer.submitInner turns every item display half way round about y before drawing it - read off the client's own bytecode. Prove that after that half turn every one of the four facings comes out as the backend's own, and that an unturned block is given the half turn that cancels the renderer's.",
+      "Map an entity hidden with an entity-hitbox line - what the converter writes for one whose own pack gives it no body but answers a tap - spawn it from the fake backend, and read the Java socket: the spawn is followed directly by the interaction entity's own width and height at indices 8 and 9, read off Interaction's accessors, and by nothing a stand-in body is furnished with."
     ],
     "reproducible": false
   },
   "output": {
-    "sha256": "cf712401014ade6a002e20b15d89be15f487a4e41dadd93a857a3b9087488022",
-    "size_bytes": 538614
+    "sha256": "d1be1d5d2ada6a12d5932e3b7cbe122d8855028793d86e3c8ef87c57aad742d9",
+    "size_bytes": 541822
   },
   "review": {
     "status": "approved",

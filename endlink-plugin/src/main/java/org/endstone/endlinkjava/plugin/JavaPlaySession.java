@@ -3715,6 +3715,14 @@ final class JavaPlaySession {
             tracked.updateAppearance(appearance);
             tracked.setTextDisplay(textDisplay);
             tracked.setItemDisplay(itemDisplayModel, itemDisplayScale);
+            if (BOX_ONLY_ENTITY.equals(javaIdentifier)) {
+                // Whether the mapping hid it and gave it a box or named the interaction entity
+                // outright, the box is the whole of it, and its size is the mapping's.
+                float[] box = content.entityHitbox(backendIdentifier);
+                tracked.setBoxOnly(
+                        box == null ? DEFAULT_INTERACTION_WIDTH : Math.min(box[0], MAX_INTERACTION_SIZE),
+                        box == null ? DEFAULT_INTERACTION_HEIGHT : Math.min(box[1], MAX_INTERACTION_SIZE));
+            }
             if (itemDisplayModel != null) {
                 // A display has no interaction shape, so the model needs a box beside it or the
                 // thing it draws is one nobody can click. Text displays are left without: floating
@@ -3795,6 +3803,9 @@ final class JavaPlaySession {
                 Math.min(height, MAX_INTERACTION_SIZE));
     }
 
+    /** The stand-in that is a box a player can tap and nothing else. */
+    private static final String BOX_ONLY_ENTITY = "minecraft:interaction";
+
     /** The box a model gets when the mapping does not say, which is a body worth of one. */
     private static final float DEFAULT_INTERACTION_WIDTH = 0.6F;
     private static final float DEFAULT_INTERACTION_HEIGHT = 2.0F;
@@ -3834,6 +3845,13 @@ final class JavaPlaySession {
         if (configured != null) {
             switch (configured.kind()) {
                 case HIDDEN -> {
+                    // Nothing to see - but a thing a player can still tap, when the mapping gives it
+                    // a box, is drawn as that box: an invisible click target on Bedrock is one here.
+                    if (content.entityHitbox(backendIdentifier) != null
+                            && !interactionEntityType.isEmpty()) {
+                        return new Placeholder(BOX_ONLY_ENTITY, interactionEntityType.getAsInt(),
+                                false);
+                    }
                     return null;
                 }
                 case TEXT -> {
@@ -4012,6 +4030,14 @@ final class JavaPlaySession {
                     tracked.pitch(),
                     tracked.headYaw(),
                     0));
+            if (tracked.isBoxOnly()) {
+                // A box and nothing else. An interaction entity has no appearance, and the fields
+                // an armour stand is furnished with are other fields on one - its width is index 8,
+                // which is a stand's flags - so its size is all it is ever sent.
+                channel.write(encoder.interaction(tracked.entityId(),
+                        tracked.interactionWidth(), tracked.interactionHeight(), true));
+                return;
+            }
             // A body spawns facing where its own head already points, and Java is told the two apart.
             channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
             ItemStack carried;
@@ -4084,7 +4110,7 @@ final class JavaPlaySession {
      */
     private void sendAppearance(BedrockEntityTracker.Tracked tracked,
             BedrockEntityAppearance appearance) {
-        if (appearance == null || appearance.isNothing()) {
+        if (appearance == null || appearance.isNothing() || tracked.isBoxOnly()) {
             return;
         }
         try {
