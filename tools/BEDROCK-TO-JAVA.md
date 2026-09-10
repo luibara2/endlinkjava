@@ -85,6 +85,30 @@ where it has none; the proxy draws that as an invisible box a player can click a
 Both come straight out of the packs - the geometry and the behaviour components - rather than out of
 what an entity is called.
 
+**A rig whose render controller shows bones by a property value is split, not refused.** A
+kitbash rig names each variant's bones in `part_visibility` as `q.property('P') == N` (or an enum
+compared by name, which becomes the index the behaviour pack declares for it). It becomes a body -
+every bone no condition hides - and one model per (property, value), each written as
+`entity-part.<id>[P=N] = <model>`; the proxy stands the parts whose values an entity carries on
+the body's own spot. A geometry chosen by an expression, arithmetic in a condition, or two
+controllers each hiding bones is still refused.
+
+**A line of glyph text becomes Java text.** When every render controller of an entity picks its
+geometry as `Array.g[math.mod(q.property('slot'), M)]`, the entity is a row of characters: the
+slots, `M`, and the colour index `floor(value / M)` come out of the controllers, the palette is
+sampled from each colour's texture, and what each glyph index means is printable ASCII from one
+plus any `SYMBOLS` table in the behaviour pack's scripts. The mapping gets `entity-text*` lines,
+and a flip bit and a tilt read off the entity's own animation.
+
+**A rig's root-bone animation is carried as Molang.** For a rig with a single root bone, that
+bone's rotation, position and scale expressions across the entity's `animate` list become
+`entity-pivot`, `entity-rotation`, `entity-position` and `entity-size` lines, which the proxy
+evaluates against the entity's real property values.
+
+**Entity models are written mirrored in x** - where each cube stands, and the sense of its
+rotation, but not its face textures - because Java draws a display through a half turn that
+lands a point at (-x, y, -z) where both editions draw an entity at (x, y, -z).
+
 `--geometry` adds a `.geo.json` that no pack carries. A client entity often names one of the game's
 own rigs, `geometry.humanoid.custom` above all, and the file naming it is not in the pack. Give it
 more than once for more than one rig. Mojang's `bedrock-samples` carries `geometry.humanoid.custom`
