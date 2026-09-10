@@ -90,6 +90,40 @@ final class EndlinkJavaContent {
     record EntityAppearance(EntityKind kind, String javaEntityId) {
     }
 
+    /**
+     * One piece of a rig: the model drawn beside the body while {@code property} holds {@code value}.
+     *
+     * <p>What the converter writes for a kitbash geometry - one rig carrying every tool, hat or
+     * animal a server has, with each variant's bones shown by one property value.
+     */
+    record EntityPart(String property, int value, String model) {
+    }
+
+    /**
+     * How a line of text a backend draws in glyphs is read out of its properties.
+     *
+     * @param multiplier   a slot value is {@code glyph + colour * multiplier}
+     * @param slots        the property naming each character slot, left to right
+     * @param glyphs       the code point each glyph index stands for
+     * @param colours      each colour index as six hex digits
+     * @param scaleProperty the float property the row's size is read from, or null
+     * @param scaleFactor  what that value is multiplied by to be Java's text display scale
+     * @param flipProperty the int property one bit of which turns the line half way round, or null
+     * @param flipBit      that bit's value
+     * @param pitchProperty the float property the line is tilted by, in degrees, or null
+     */
+    record TextSpec(int multiplier, List<String> slots, int[] glyphs, String[] colours,
+            String scaleProperty, float scaleFactor, String flipProperty, int flipBit,
+            String pitchProperty) {
+    }
+
+    /**
+     * How a rig's own animation turns, moves and sizes it as a whole, as Molang to evaluate against
+     * the entity's property values: three expressions per channel, and the root bone's pivot.
+     */
+    record EntityTransform(float[] pivot, String[] rotation, String[] position, String[] size) {
+    }
+
     /** The resource pack an operator hosts, or empty when none is configured. */
     record ResourcePack(String url, String sha1, boolean required, String prompt) {
     }
@@ -103,6 +137,9 @@ final class EndlinkJavaContent {
     private final Map<String, float[]> entityHitboxes;
     private final Map<String, String> blockModels;
     private final Map<String, Integer> blockYaws;
+    private final Map<String, List<EntityPart>> entityParts;
+    private final Map<String, TextSpec> entityTexts;
+    private final Map<String, EntityTransform> entityTransforms;
     private final String defaultBlock;
     private final String defaultItem;
     private final String defaultEntity;
@@ -119,6 +156,9 @@ final class EndlinkJavaContent {
             Map<String, float[]> entityHitboxes,
             Map<String, String> blockModels,
             Map<String, Integer> blockYaws,
+            Map<String, List<EntityPart>> entityParts,
+            Map<String, TextSpec> entityTexts,
+            Map<String, EntityTransform> entityTransforms,
             String defaultBlock,
             String defaultItem,
             String defaultEntity,
@@ -133,6 +173,9 @@ final class EndlinkJavaContent {
         this.entityHitboxes = entityHitboxes;
         this.blockModels = blockModels;
         this.blockYaws = blockYaws;
+        this.entityParts = entityParts;
+        this.entityTexts = entityTexts;
+        this.entityTransforms = entityTransforms;
         this.defaultBlock = defaultBlock;
         this.defaultItem = defaultItem;
         this.defaultEntity = defaultEntity;
@@ -157,7 +200,7 @@ final class EndlinkJavaContent {
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
         return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
 
@@ -334,6 +377,17 @@ final class EndlinkJavaContent {
         Map<String, float[]> entityHitboxes = new HashMap<>();
         Map<String, String> blockModels = new HashMap<>();
         Map<String, Integer> blockYaws = new HashMap<>();
+        Map<String, List<EntityPart>> entityParts = new HashMap<>();
+        Map<String, String> textSlots = new HashMap<>();
+        Map<String, String> textGlyphs = new HashMap<>();
+        Map<String, String> textColours = new HashMap<>();
+        Map<String, String> textScales = new HashMap<>();
+        Map<String, String> textFlips = new HashMap<>();
+        Map<String, String> textPitches = new HashMap<>();
+        Map<String, String> transformPivots = new HashMap<>();
+        Map<String, String> transformRotations = new HashMap<>();
+        Map<String, String> transformPositions = new HashMap<>();
+        Map<String, String> transformSizes = new HashMap<>();
         String defaultBlock = DEFAULT_BLOCK;
         String defaultItem = DEFAULT_ITEM;
         String defaultEntity = DEFAULT_ENTITY;
@@ -381,6 +435,38 @@ final class EndlinkJavaContent {
                     } else {
                         entityHitboxes.put(name.substring("entity-hitbox.".length()), box);
                     }
+                } else if (name.startsWith("entity-part.")) {
+                    String key = name.substring("entity-part.".length());
+                    EntityPart part = entityPart(key, value);
+                    if (part == null) {
+                        note(notes, file.getFileName() + " gives the unreadable part " + name);
+                    } else {
+                        List<EntityPart> parts = entityParts.computeIfAbsent(
+                                key.substring(0, key.indexOf('[')), identifier -> new ArrayList<>());
+                        if (parts.size() < MAX_PARTS_PER_ENTITY) {
+                            parts.add(part);
+                        }
+                    }
+                } else if (name.startsWith("entity-text-glyphs.")) {
+                    textGlyphs.put(name.substring("entity-text-glyphs.".length()), value);
+                } else if (name.startsWith("entity-text-colours.")) {
+                    textColours.put(name.substring("entity-text-colours.".length()), value);
+                } else if (name.startsWith("entity-text-scale.")) {
+                    textScales.put(name.substring("entity-text-scale.".length()), value);
+                } else if (name.startsWith("entity-text-flip.")) {
+                    textFlips.put(name.substring("entity-text-flip.".length()), value);
+                } else if (name.startsWith("entity-text-pitch.")) {
+                    textPitches.put(name.substring("entity-text-pitch.".length()), value);
+                } else if (name.startsWith("entity-pivot.")) {
+                    transformPivots.put(name.substring("entity-pivot.".length()), value);
+                } else if (name.startsWith("entity-rotation.")) {
+                    transformRotations.put(name.substring("entity-rotation.".length()), value);
+                } else if (name.startsWith("entity-position.")) {
+                    transformPositions.put(name.substring("entity-position.".length()), value);
+                } else if (name.startsWith("entity-size.")) {
+                    transformSizes.put(name.substring("entity-size.".length()), value);
+                } else if (name.startsWith("entity-text.")) {
+                    textSlots.put(name.substring("entity-text.".length()), value);
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
                 } else if (name.startsWith("entity.")) {
@@ -402,10 +488,35 @@ final class EndlinkJavaContent {
                 }
             }
         }
+        Map<String, TextSpec> entityTexts = new HashMap<>();
+        for (Map.Entry<String, String> slots : textSlots.entrySet()) {
+            TextSpec spec = textSpec(slots.getValue(), textGlyphs.get(slots.getKey()),
+                    textColours.get(slots.getKey()), textScales.get(slots.getKey()),
+                    textFlips.get(slots.getKey()), textPitches.get(slots.getKey()));
+            if (spec == null) {
+                note(notes, "entity-text." + slots.getKey() + " is unreadable and was ignored");
+            } else {
+                entityTexts.put(slots.getKey(), spec);
+            }
+        }
+        Map<String, EntityTransform> entityTransforms = new HashMap<>();
+        java.util.Set<String> transformed = new java.util.HashSet<>(transformRotations.keySet());
+        transformed.addAll(transformPositions.keySet());
+        transformed.addAll(transformSizes.keySet());
+        for (String identifier : transformed) {
+            entityTransforms.put(identifier, new EntityTransform(
+                    pivot(transformPivots.get(identifier)),
+                    axes(transformRotations.get(identifier), "0"),
+                    axes(transformPositions.get(identifier), "0"),
+                    axes(transformSizes.get(identifier), "1")));
+        }
+        Map<String, List<EntityPart>> frozenParts = new HashMap<>();
+        entityParts.forEach((identifier, parts) -> frozenParts.put(identifier, List.copyOf(parts)));
         return new EndlinkJavaContent(
                 Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
                 Map.copyOf(entityModels), Map.copyOf(entityScales), Map.copyOf(entityHitboxes),
                 Map.copyOf(blockModels), Map.copyOf(blockYaws),
+                Map.copyOf(frozenParts), Map.copyOf(entityTexts), Map.copyOf(entityTransforms),
                 defaultBlock, defaultItem, defaultEntity,
                 readResourcePack(packs.resolve(PACK_FILE), notes),
                 List.copyOf(notes));
@@ -607,6 +718,154 @@ final class EndlinkJavaContent {
         }
         Integer named = blockYaws.get(identifier);
         return named == null ? 0 : named;
+    }
+
+    /** How many parts one entity's mapping may name. */
+    private static final int MAX_PARTS_PER_ENTITY = 512;
+
+    /** The parts a rig's properties choose between, or none for an entity that is not one. */
+    List<EntityPart> entityParts(String identifier) {
+        return identifier == null ? List.of() : entityParts.getOrDefault(identifier, List.of());
+    }
+
+    /** How an entity's glyph-drawn text is read, or null for an entity that draws none. */
+    TextSpec entityText(String identifier) {
+        return identifier == null ? null : entityTexts.get(identifier);
+    }
+
+    /** How a rig's own animation places it, or null for an entity whose animation says nothing. */
+    EntityTransform entityTransform(String identifier) {
+        return identifier == null ? null : entityTransforms.get(identifier);
+    }
+
+    /** Three Molang expressions separated by {@code ,,}, or the identity for each when unreadable. */
+    private static String[] axes(String value, String identity) {
+        String[] axes = {identity, identity, identity};
+        if (value == null) {
+            return axes;
+        }
+        String[] parts = value.split(",,", -1);
+        if (parts.length != 3) {
+            return axes;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            String expression = parts[axis].trim();
+            axes[axis] = expression.isEmpty() ? identity : expression;
+        }
+        return axes;
+    }
+
+    /** A root bone's pivot in Bedrock model units, or the origin when unreadable. */
+    private static float[] pivot(String value) {
+        float[] pivot = new float[3];
+        if (value == null) {
+            return pivot;
+        }
+        String[] parts = value.trim().split("\\s+");
+        for (int axis = 0; axis < 3 && axis < parts.length; axis++) {
+            try {
+                float parsed = Float.parseFloat(parts[axis]);
+                pivot[axis] = Float.isFinite(parsed) && Math.abs(parsed) < 4096 ? parsed : 0F;
+            } catch (NumberFormatException exception) {
+                pivot[axis] = 0F;
+            }
+        }
+        return pivot;
+    }
+
+    /** {@code identifier[property=value]} and a model, or null when the key is not that shape. */
+    private static EntityPart entityPart(String key, String model) {
+        int open = key.indexOf('[');
+        int close = key.lastIndexOf(']');
+        if (open <= 0 || close != key.length() - 1) {
+            return null;
+        }
+        String inside = key.substring(open + 1, close);
+        int equals = inside.lastIndexOf('=');
+        if (equals <= 0) {
+            return null;
+        }
+        try {
+            return new EntityPart(inside.substring(0, equals).trim(),
+                    Integer.parseInt(inside.substring(equals + 1).trim()), model);
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    /** The longest a glyph table or a palette may be, which a bad line cannot exceed. */
+    private static final int MAX_TEXT_TABLE = 4096;
+
+    /** A text spec out of its four lines, or null when the one that is required is unreadable. */
+    private static TextSpec textSpec(String slots, String glyphs, String colours, String scale,
+            String flip, String pitch) {
+        String[] slotParts = slots.trim().split("\\s+");
+        if (slotParts.length < 2 || slotParts.length > 65) {
+            return null;
+        }
+        int multiplier;
+        try {
+            multiplier = Integer.parseInt(slotParts[0]);
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+        if (multiplier <= 0 || multiplier > 65_536) {
+            return null;
+        }
+        int[] table;
+        if (glyphs == null || glyphs.isBlank()) {
+            // Printable ASCII from one, a space at zero: what the table says when it says nothing.
+            table = new int[95];
+            for (int index = 0; index < table.length; index++) {
+                table[index] = index == 0 ? ' ' : 32 + index;
+            }
+        } else {
+            String[] codes = glyphs.trim().split("\\s+");
+            table = new int[Math.min(codes.length, MAX_TEXT_TABLE)];
+            for (int index = 0; index < table.length; index++) {
+                try {
+                    int code = Integer.parseInt(codes[index], 16);
+                    table[index] = Character.isValidCodePoint(code) ? code : ' ';
+                } catch (NumberFormatException exception) {
+                    table[index] = ' ';
+                }
+            }
+        }
+        List<String> palette = new ArrayList<>();
+        if (colours != null) {
+            for (String colour : colours.trim().split("\\s+")) {
+                if (palette.size() < MAX_TEXT_TABLE && colour.matches("[0-9a-fA-F]{6}")) {
+                    palette.add(colour.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        String scaleProperty = null;
+        float factor = 1.0F;
+        if (scale != null) {
+            String[] scaleParts = scale.trim().split("\\s+");
+            scaleProperty = scaleParts[0];
+            if (scaleParts.length > 1) {
+                Float parsed = positiveFloat(scaleParts[1]);
+                factor = parsed == null ? 1.0F : parsed;
+            }
+        }
+        String flipProperty = null;
+        int flipBit = 0;
+        if (flip != null) {
+            String[] flipParts = flip.trim().split("\\s+");
+            if (flipParts.length == 2) {
+                try {
+                    flipBit = Integer.parseInt(flipParts[1]);
+                    flipProperty = flipBit > 0 ? flipParts[0] : null;
+                } catch (NumberFormatException exception) {
+                    flipProperty = null;
+                }
+            }
+        }
+        String pitchProperty = pitch == null || pitch.isBlank() ? null : pitch.trim();
+        return new TextSpec(multiplier, List.of(Arrays.copyOfRange(slotParts, 1, slotParts.length)),
+                table, palette.toArray(new String[0]), scaleProperty, factor, flipProperty, flipBit,
+                pitchProperty);
     }
 
     /** A turn an operator wrote, or null when it is not one a display can be given. */

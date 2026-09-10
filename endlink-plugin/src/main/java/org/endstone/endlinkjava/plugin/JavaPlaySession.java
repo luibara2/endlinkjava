@@ -69,6 +69,8 @@ import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SyncEntityPropertyPacket;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityProperties;
 import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
@@ -643,6 +645,8 @@ final class JavaPlaySession {
     private final BedrockBlockEntities blockEntities;
     /** What the operator says the backend's own content should look like. Never null. */
     private final EndlinkJavaContent content;
+    /** What the backend's own entity types declare as properties, learnt at join. */
+    private final BedrockEntityProperties entityProperties = new BedrockEntityProperties();
     /**
      * The blocks this backend declares for itself, out of its own Start Game.
      *
@@ -2880,6 +2884,15 @@ final class JavaPlaySession {
             onAddPlayer(add);
             return;
         }
+        if (packet instanceof SyncEntityPropertyPacket sync) {
+            // One per entity type, at join: what every later (index, value) pair is an index into.
+            String type = entityProperties.define(sync.getData());
+            if (type != null) {
+                logOnce("entity properties " + type, "learnt the properties of " + type + ": "
+                        + entityProperties.names(type));
+            }
+            return;
+        }
         if (packet instanceof AddEntityPacket add) {
             onAddEntity(add);
             return;
@@ -3701,7 +3714,9 @@ final class JavaPlaySession {
                     position.getX(),
                     // Java draws a text display where it stands; Bedrock draws a name tag above
                     // whatever is carrying it. The same lift every later movement of it gets.
-                    position.getY() + (textDisplay ? textDisplayLift() : 0),
+                    // A glyph line is not a name tag: it is drawn where the backend put it.
+                    position.getY() + (textDisplay && content.entityText(backendIdentifier) == null
+                            ? textDisplayLift() : 0),
                     position.getZ(),
                     yaw,
                     pitch,
@@ -3715,6 +3730,20 @@ final class JavaPlaySession {
             tracked.updateAppearance(appearance);
             tracked.setTextDisplay(textDisplay);
             tracked.setItemDisplay(itemDisplayModel, itemDisplayScale);
+            tracked.properties().putAll(
+                    entityProperties.read(backendIdentifier, packet.getProperties()));
+            if (!javaIdentifier.equals(BedrockEntityTypes.javaIdentifier(backendIdentifier))) {
+                // Once per kind: which way the backend faced it three ways over, and what its
+                // properties chose. A model facing wrongly is one of these numbers disagreeing.
+                logOnce("entity pose " + backendIdentifier, "spawned " + backendIdentifier
+                        + " at " + Math.round(position.getX()) + " " + Math.round(position.getY())
+                        + " " + Math.round(position.getZ())
+                        + " with yaw " + yaw + ", head " + headYaw + ", body "
+                        + packet.getBodyRotation() + " and properties " + tracked.properties());
+            }
+            if (textDisplay) {
+                tracked.setTextSpec(content.entityText(backendIdentifier));
+            }
             if (BOX_ONLY_ENTITY.equals(javaIdentifier)) {
                 // Whether the mapping hid it and gave it a box or named the interaction entity
                 // outright, the box is the whole of it, and its size is the mapping's.
@@ -4054,16 +4083,16 @@ final class JavaPlaySession {
             // ever going to arrive carrying one. So it is written here, beside the spawn, and again
             // on a rejoin for the same reason everything else here is.
             if (tracked.itemDisplayModel() != null) {
-                channel.write(encoder.itemDisplay(
-                        tracked.entityId(),
-                        displayCarrierItemId(),
-                        tracked.itemDisplayModel(),
-                        Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE)));
+                channel.write(entityItemDisplay(tracked, tracked.entityId(),
+                        tracked.itemDisplayModel()));
             }
             // And the box beside it, for the same reason and in the same place: a rejoin draws
             // everything already tracked, and a model whose box was not drawn again is a model that
             // stopped answering the crosshair.
             sendInteractionBox(tracked);
+            // The parts a rig's properties choose, and a glyph line's words, for the same reason.
+            sendParts(tracked, true);
+            sendGlyphText(tracked);
             // For the same reason: a name tag, a hologram's words and a mob's flags are what the
             // thing looks like, and a rejoin has to draw them again along with the body.
             sendAppearance(tracked, tracked.appearance());
@@ -4115,6 +4144,10 @@ final class JavaPlaySession {
         }
         try {
             if (tracked.isTextDisplay()) {
+                if (tracked.textSpec() != null) {
+                    // Its words are its properties, not its name; sendGlyphText draws them.
+                    return;
+                }
                 if (!appearance.hasName()) {
                     // Its words have not arrived yet. A display with no text draws nothing, which is
                     // what the backend is drawing too; the next entity-data packet gives it its line.
@@ -4313,7 +4346,10 @@ final class JavaPlaySession {
      */
     private void onBackendEntityData(SetEntityDataPacket packet) {
         BedrockEntityAppearance update = BedrockEntityAppearance.read(packet.getMetadata());
-        if (update.isNothing()) {
+        EntityProperties changed = packet.getProperties();
+        boolean hasProperties = changed != null
+                && (!changed.getIntProperties().isEmpty() || !changed.getFloatProperties().isEmpty());
+        if (update.isNothing() && !hasProperties) {
             return;
         }
         BedrockEntityTracker.Tracked tracked;
@@ -4329,11 +4365,192 @@ final class JavaPlaySession {
                 return;
             }
             appearance = tracked.updateAppearance(update);
+            if (hasProperties) {
+                tracked.properties().putAll(
+                        entityProperties.read(tracked.backendIdentifier(), changed));
+            }
             if (!joined) {
                 return;
             }
         }
-        sendAppearance(tracked, appearance);
+        if (hasProperties) {
+            sendParts(tracked, false);
+            sendDisplayTransforms(tracked);
+            sendGlyphText(tracked);
+        }
+        if (!update.isNothing()) {
+            sendAppearance(tracked, appearance);
+        }
+    }
+
+    /** How many parts one rig may stand beside its body. */
+    private static final int MAX_PARTS = 16;
+
+    /**
+     * Stands the parts a rig's properties choose beside its body, and takes away the ones they no
+     * longer choose.
+     *
+     * <p>A kitbash rig is one geometry holding every tool, hat or animal a server has, and each
+     * variant shows by one property value. The converter split it into a body and a model per
+     * value; this draws the ones whose values the entity actually carries, on the body's own spot
+     * and facing, so the rig reassembles. On a rejoin everything is drawn again.
+     */
+    private void sendParts(BedrockEntityTracker.Tracked tracked, boolean respawn) {
+        List<EndlinkJavaContent.EntityPart> declared = content.entityParts(tracked.backendIdentifier());
+        if (declared.isEmpty() || tracked.itemDisplayModel() == null
+                || itemDisplayEntityType.isEmpty()) {
+            return;
+        }
+        int[] ids;
+        String[] models;
+        boolean[] fresh;
+        List<Integer> gone = new ArrayList<>();
+        synchronized (bedrockLock) {
+            List<String> wanted = new ArrayList<>();
+            for (EndlinkJavaContent.EntityPart part : declared) {
+                Number value = tracked.properties().get(part.property());
+                if (value != null && value.intValue() == part.value() && wanted.size() < MAX_PARTS
+                        && !wanted.contains(part.model())) {
+                    wanted.add(part.model());
+                }
+            }
+            int[] oldIds = tracked.partIds();
+            String[] oldModels = tracked.partModels();
+            ids = new int[wanted.size()];
+            models = wanted.toArray(new String[0]);
+            fresh = new boolean[wanted.size()];
+            for (int index = 0; index < models.length; index++) {
+                int kept = -1;
+                for (int old = 0; old < oldModels.length; old++) {
+                    if (oldModels[old].equals(models[index])) {
+                        kept = oldIds[old];
+                    }
+                }
+                if (kept < 0) {
+                    kept = entities.allocateEntityId();
+                    fresh[index] = true;
+                }
+                ids[index] = kept;
+            }
+            for (int old = 0; old < oldModels.length; old++) {
+                if (!wanted.contains(oldModels[old])) {
+                    gone.add(oldIds[old]);
+                }
+            }
+            tracked.setParts(ids, models);
+            if (!joined) {
+                return;
+            }
+        }
+        try {
+            if (!gone.isEmpty() && !respawn) {
+                channel.write(encoder.removeEntities(gone));
+            }
+            for (int index = 0; index < ids.length; index++) {
+                if (ids[index] >= 0 && (respawn || fresh[index])) {
+                    channel.write(encoder.addEntity(
+                            ids[index],
+                            UUID.nameUUIDFromBytes(("endlinkjava:part:" + tracked.runtimeEntityId() + ":"
+                                    + models[index]).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                            itemDisplayEntityType.getAsInt(),
+                            tracked.x(),
+                            tracked.y(),
+                            tracked.z(),
+                            tracked.yaw(),
+                            tracked.pitch(),
+                            tracked.headYaw(),
+                            0));
+                    channel.write(entityItemDisplay(tracked, ids[index], models[index]));
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw an entity's parts: " + exception);
+        }
+    }
+
+    /**
+     * One display of a backend's rig - its body or one of its parts - placed as the rig's own
+     * animation places it, or plainly when the mapping says nothing about that.
+     */
+    private byte[] entityItemDisplay(BedrockEntityTracker.Tracked tracked, int entityId, String model)
+            throws IOException {
+        float factor = Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE);
+        EndlinkJavaContent.EntityTransform transform =
+                content.entityTransform(tracked.backendIdentifier());
+        if (transform == null) {
+            return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
+        }
+        Map<String, Number> values;
+        synchronized (bedrockLock) {
+            values = new java.util.HashMap<>(tracked.properties());
+        }
+        float[][] placed = BedrockMolang.transform(transform, values, tracked.yaw(), factor);
+        return encoder.itemDisplay(entityId, displayCarrierItemId(), model,
+                placed[0], placed[1], placed[2]);
+    }
+
+    /** Places the body and every part again, after a property their placement reads has changed. */
+    private void sendDisplayTransforms(BedrockEntityTracker.Tracked tracked) {
+        if (tracked.itemDisplayModel() == null
+                || content.entityTransform(tracked.backendIdentifier()) == null) {
+            return;
+        }
+        try {
+            channel.write(entityItemDisplay(tracked, tracked.entityId(), tracked.itemDisplayModel()));
+            int[] parts = tracked.partIds();
+            String[] models = tracked.partModels();
+            for (int index = 0; index < parts.length && index < models.length; index++) {
+                if (parts[index] >= 0) {
+                    channel.write(entityItemDisplay(tracked, parts[index], models[index]));
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not place an entity's model: " + exception);
+        }
+    }
+
+    /** Every part follows the body, or a walking villager leaves its tools behind. */
+    private void sendPartPositions(BedrockEntityTracker.Tracked tracked) throws IOException {
+        for (int part : tracked.partIds()) {
+            if (part >= 0) {
+                channel.write(encoder.entityPositionSync(part, tracked.x(), tracked.y(), tracked.z(),
+                        tracked.yaw(), tracked.pitch(), false));
+            }
+        }
+    }
+
+    /**
+     * Draws a glyph line's words, read out of its properties, as fixed text.
+     *
+     * <p>Fixed rather than turned to the reader: this is a sign the backend placed and turned, and
+     * the Bedrock client draws it that way too - and the way a Java server's own holograms draw
+     * their signage.
+     */
+    private void sendGlyphText(BedrockEntityTracker.Tracked tracked) {
+        EndlinkJavaContent.TextSpec spec = tracked.textSpec();
+        if (spec == null) {
+            return;
+        }
+        Map<String, Number> values;
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+            values = new java.util.HashMap<>(tracked.properties());
+        }
+        try {
+            channel.write(encoder.fixedTextDisplay(
+                    tracked.entityId(),
+                    BedrockGlyphText.render(spec, values),
+                    Math.min(BedrockGlyphText.scale(spec, values), MAX_TEXT_DISPLAY_SCALE),
+                    TEXT_DISPLAY_LINE_WIDTH,
+                    BedrockGlyphText.flipped(spec, values) ? 180F : 0F,
+                    // A backend's positive tilt leans the top away from the reader; a positive turn
+                    // about Java's x brings the top of a display toward whoever reads its front.
+                    -BedrockGlyphText.pitch(spec, values)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw a line of glyph text: " + exception);
+        }
     }
 
     /** Everything already tracked when the client finally joined, drawn at once. */
@@ -4381,7 +4598,7 @@ final class JavaPlaySession {
             if (tracked == null || tracked.entityType() == playerEntityType) {
                 return BEDROCK_EYE_HEIGHT;
             }
-            return tracked.isTextDisplay() ? -textDisplayLift() : 0;
+            return tracked.isTextDisplay() && tracked.textSpec() == null ? -textDisplayLift() : 0;
         }
     }
 
@@ -4470,6 +4687,7 @@ final class JavaPlaySession {
             if (moved) {
                 sendNameLinePositions(tracked);
                 sendInteractionBoxPosition(tracked);
+                sendPartPositions(tracked);
             }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not move an entity: " + exception);
@@ -4515,13 +4733,19 @@ final class JavaPlaySession {
     private static List<Integer> drawnEntityIds(BedrockEntityTracker.Tracked tracked) {
         int[] lines = tracked.nameLines();
         int box = tracked.interactionEntityId();
-        if (lines.length == 0 && box < 0) {
+        int[] parts = tracked.partIds();
+        if (lines.length == 0 && box < 0 && parts.length == 0) {
             return List.of(tracked.entityId());
         }
-        List<Integer> ids = new ArrayList<>(lines.length + 2);
+        List<Integer> ids = new ArrayList<>(lines.length + parts.length + 2);
         ids.add(tracked.entityId());
         for (int line : lines) {
             ids.add(line);
+        }
+        for (int part : parts) {
+            if (part >= 0) {
+                ids.add(part);
+            }
         }
         if (box >= 0) {
             // The box goes with the body. One left behind is an invisible thing standing in the

@@ -22,7 +22,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -835,6 +839,8 @@ public final class GenerateJavaPackFromBedrock {
             }
             Map<String, Map<String, Object>> behaviourEntities = readBehaviourEntities();
             int drawn = 0;
+            int withParts = 0;
+            int texts = 0;
             int bodiless = 0;
             int refused = 0;
             for (Path file : files) {
@@ -845,9 +851,16 @@ public final class GenerateJavaPackFromBedrock {
                 if (!(identifier instanceof String name)) {
                     continue;
                 }
-                if (hidesParts(description, controllers)) {
-                    note(name + " has a render controller that hides parts, so which of its bones"
-                            + " are meant to show is a run-time property rather than a shape");
+                TextPlan text = textPlanOf(description, controllers, behaviourProperties.get(name));
+                if (text != null) {
+                    writeTextEntity(name, text);
+                    texts++;
+                    continue;
+                }
+                PartPlan parts = partPlanOf(description, controllers, behaviourProperties.get(name));
+                if (parts == null) {
+                    note(name + " has a render controller that chooses its shape by an expression"
+                            + " this cannot follow, so it is left to the stand-in");
                     refused++;
                     continue;
                 }
@@ -868,13 +881,684 @@ public final class GenerateJavaPackFromBedrock {
                     bodiless++;
                     continue;
                 }
-                entityModelFor(name, shape, firstValue(Json.get(description, "textures")));
+                String texture = firstValue(Json.get(description, "textures"));
+                if (parts.isEmpty()) {
+                    entityModelFor(name, shape, texture);
+                } else {
+                    entityPartsFor(name, shape, texture, parts);
+                    withParts++;
+                }
+                writeTransforms(name, description, shape, behaviourProperties.get(name));
                 drawn++;
             }
             System.out.println("Read " + files.size() + " entities: " + drawn
-                    + " drawn as a model of their own, " + bodiless + " with no body at all, "
-                    + refused + " refused.");
+                    + " drawn as a model of their own (" + withParts + " of them as parts a"
+                    + " property chooses between), " + texts + " as text, " + bodiless
+                    + " with no body at all, " + refused + " refused.");
         }
+
+        // -- rigs whose parts a property chooses ------------------------------------------------
+
+        /** What decides whether one bone of a rig is drawn: always, never, or one property value. */
+        record Rule(String property, int value, boolean shown) {
+            static final Rule SHOWN = new Rule(null, 0, true);
+            static final Rule HIDDEN = new Rule(null, 0, false);
+
+            boolean conditional() {
+                return property != null;
+            }
+        }
+
+        /**
+         * Which of a rig's bones are drawn for which property values.
+         *
+         * <p>Empty for a rig that draws every bone, which is every entity this converted before.
+         */
+        record PartPlan(Map<String, Rule> rules, Rule otherwise) {
+            static final PartPlan NONE = new PartPlan(Map.of(), Rule.SHOWN);
+
+            boolean isEmpty() {
+                return rules.values().stream().noneMatch(Rule::conditional) && otherwise.shown();
+            }
+
+            Rule ruleFor(String bone) {
+                return rules.getOrDefault(bone.toLowerCase(Locale.ROOT), otherwise);
+            }
+        }
+
+        private static final Pattern PROPERTY_EQUALS = Pattern.compile(
+                "\\s*q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*==\\s*(-?\\d+)\\s*");
+
+        private static final Pattern PROPERTY_EQUALS_NAME = Pattern.compile(
+                "\\s*q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*==\\s*'([^']*)'\\s*");
+
+        /**
+         * One part_visibility value, or null for an expression this cannot follow.
+         *
+         * <p>An enum property is compared by name - {@code == 'stacked'} - and travels on the wire
+         * as its position in the declaration's {@code values}, so the name is turned into that
+         * position here, out of the behaviour pack's own declaration.
+         */
+        private static Rule ruleOf(Object value, Map<String, Object> properties) {
+            if (value instanceof String expression) {
+                Matcher named = PROPERTY_EQUALS_NAME.matcher(expression);
+                if (named.matches()) {
+                    Object declared = properties == null ? null : properties.get(named.group(1));
+                    if (!(Json.get(declared, "values") instanceof List<?> values)) {
+                        return null;
+                    }
+                    int index = values.indexOf(named.group(2));
+                    return index < 0 ? null : new Rule(named.group(1), index, true);
+                }
+            }
+            return ruleOf(value);
+        }
+
+        /** One part_visibility value, or null for an expression this cannot follow. */
+        private static Rule ruleOf(Object value) {
+            if (value instanceof Boolean shown) {
+                return shown ? Rule.SHOWN : Rule.HIDDEN;
+            }
+            if (!(value instanceof String expression)) {
+                return null;
+            }
+            String trimmed = expression.trim();
+            if (trimmed.equals("true") || trimmed.equals("1") || trimmed.equals("1.0")) {
+                return Rule.SHOWN;
+            }
+            if (trimmed.equals("false") || trimmed.equals("0") || trimmed.equals("0.0")) {
+                return Rule.HIDDEN;
+            }
+            Matcher matcher = PROPERTY_EQUALS.matcher(trimmed);
+            return matcher.matches()
+                    ? new Rule(matcher.group(1), Integer.parseInt(matcher.group(2)), true)
+                    : null;
+        }
+
+        private static String controllerName(Object entry) {
+            return entry instanceof String plain
+                    ? plain
+                    : entry instanceof Map<?, ?> map && !map.isEmpty()
+                            ? String.valueOf(map.keySet().iterator().next())
+                            : null;
+        }
+
+        /**
+         * How an entity's render controllers decide which bones to draw, or null for a way this
+         * cannot follow.
+         *
+         * <p>A kitbash rig - one geometry carrying every tool, hat and animal a server has - names
+         * each variant's bones in {@code part_visibility} against a property it sets at run time:
+         * {@code q.property('luibara2:held') == 3}. That is followable: it becomes a body of every
+         * bone no condition hides, and one part per property value holding the bones that value
+         * adds, and the proxy draws the parts whose values the entity actually carries. Anything
+         * else - a geometry picked by an expression, arithmetic, two controllers each hiding bones -
+         * is refused rather than guessed at.
+         */
+        private static PartPlan partPlanOf(Object description, Map<String, Object> controllers,
+                Map<String, Object> properties) {
+            if (!(Json.get(description, "render_controllers") instanceof List<?> named)) {
+                return PartPlan.NONE;
+            }
+            PartPlan plan = null;
+            for (Object entry : named) {
+                String name = controllerName(entry);
+                Object controller = name == null ? null : controllers.get(name);
+                if (controller == null) {
+                    continue;
+                }
+                if (Json.get(controller, "geometry") instanceof String chosen
+                        && !chosen.equals("Geometry.default")) {
+                    return null;
+                }
+                if (!(Json.get(controller, "part_visibility") instanceof List<?> visibility)
+                        || visibility.isEmpty()) {
+                    continue;
+                }
+                if (plan != null) {
+                    return null;
+                }
+                Map<String, Rule> rules = new LinkedHashMap<>();
+                Rule otherwise = Rule.SHOWN;
+                for (Object rule : visibility) {
+                    if (!(rule instanceof Map<?, ?> one) || one.size() != 1) {
+                        return null;
+                    }
+                    Map.Entry<?, ?> only = one.entrySet().iterator().next();
+                    Rule parsed = ruleOf(only.getValue(), properties);
+                    if (parsed == null) {
+                        return null;
+                    }
+                    String bone = String.valueOf(only.getKey()).toLowerCase(Locale.ROOT);
+                    if (bone.equals("*")) {
+                        // A wildcard sets every bone, including any named before it.
+                        otherwise = parsed;
+                        rules.clear();
+                    } else {
+                        rules.put(bone, parsed);
+                    }
+                }
+                plan = new PartPlan(Map.copyOf(rules), otherwise);
+            }
+            return plan == null ? PartPlan.NONE : plan;
+        }
+
+        /**
+         * The rig's bones, sorted into the body ({@code ""}) and what each property value adds.
+         *
+         * <p>A hidden bone hides its children, so a bone belongs to the nearest condition above it
+         * or on it, and one under a bone that is never drawn is not drawn either.
+         */
+        private static Map<String, List<Object>> partsOf(Object geometry, PartPlan plan) {
+            Map<String, List<Object>> groups = new LinkedHashMap<>();
+            if (!(Json.get(geometry, "bones") instanceof List<?> bones)) {
+                return groups;
+            }
+            Map<String, Object> byName = new LinkedHashMap<>();
+            for (Object bone : bones) {
+                byName.putIfAbsent(String.valueOf(Json.get(bone, "name")).toLowerCase(Locale.ROOT), bone);
+            }
+            for (Object bone : bones) {
+                boolean drawn = true;
+                String chosen = null;
+                Object at = bone;
+                for (int depth = 0; at != null && depth < 64; depth++) {
+                    Rule rule = plan.ruleFor(String.valueOf(Json.get(at, "name")));
+                    if (!rule.conditional() && !rule.shown()) {
+                        drawn = false;
+                        break;
+                    }
+                    if (rule.conditional() && chosen == null) {
+                        chosen = rule.property() + "=" + rule.value();
+                    }
+                    Object parent = Json.get(at, "parent");
+                    at = parent == null ? null
+                            : byName.get(String.valueOf(parent).toLowerCase(Locale.ROOT));
+                }
+                if (drawn) {
+                    groups.computeIfAbsent(chosen == null ? "" : chosen, key -> new ArrayList<>())
+                            .add(bone);
+                }
+            }
+            return groups;
+        }
+
+        /** The same geometry holding only these bones. */
+        private static Object withBones(Object geometry, List<Object> bones) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            if (geometry instanceof Map<?, ?> map) {
+                map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+            }
+            copy.put("bones", bones);
+            return copy;
+        }
+
+        /**
+         * A rig as a body and the parts its properties choose between.
+         *
+         * <p>Every part is drawn at the body's own scale about the body's own origin, so the proxy
+         * can stand one display per part on the same spot and the rig reassembles.
+         */
+        private void entityPartsFor(String identifier, Object geometry, String texture, PartPlan plan) {
+            double[] bounds = Geometry.bounds(geometry);
+            int factor = factorFor(bounds);
+            String name = sanitise(identifier.replace(':', '_'));
+            Map<String, List<Object>> groups = partsOf(geometry, plan);
+            writeEntityModel(name, withBones(geometry, groups.getOrDefault("", List.of())),
+                    texture, factor);
+            mappingLines.add("entity." + identifier + " = display");
+            mappingLines.add("entity-model." + identifier + " = " + options.namespace() + ":" + name);
+            if (factor != 1) {
+                mappingLines.add("entity-scale." + identifier + " = " + factor);
+            }
+            int parts = 0;
+            for (Map.Entry<String, List<Object>> group : groups.entrySet()) {
+                Object shape = withBones(geometry, group.getValue());
+                if (group.getKey().isEmpty() || !hasCubes(shape)) {
+                    continue;
+                }
+                int split = group.getKey().lastIndexOf('=');
+                String property = group.getKey().substring(0, split);
+                String value = group.getKey().substring(split + 1);
+                String part = name + "__" + sanitise(property.replace(':', '_')) + "_"
+                        + value.replace('-', 'm');
+                writeEntityModel(part, shape, texture, factor);
+                mappingLines.add("entity-part." + identifier + "[" + property + "=" + value + "] = "
+                        + options.namespace() + ":" + part);
+                parts++;
+            }
+            writeHitbox(identifier, bounds);
+            note(identifier + " is drawn as a body and " + parts
+                    + " parts its properties choose between");
+        }
+
+        // -- how a rig's own animation places it -------------------------------------------------
+
+        /** The one bone every other hangs from, or null for a rig with several at the top. */
+        private static Object rootBone(Object geometry) {
+            if (!(Json.get(geometry, "bones") instanceof List<?> bones)) {
+                return null;
+            }
+            Object root = null;
+            for (Object bone : bones) {
+                if (Json.get(bone, "parent") == null) {
+                    if (root != null) {
+                        return null;
+                    }
+                    root = bone;
+                }
+            }
+            return root;
+        }
+
+        private static final Pattern ENUM_COMPARISON = Pattern.compile(
+                "(q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*(?:==|!=)\\s*)'([^']*)'");
+
+        /**
+         * How the rig's own animations turn, move and size it as a whole, as mapping lines the proxy
+         * evaluates against the entity's real property values.
+         *
+         * <p>Only the root bone's channels are carried, and only for a rig that has one root: those
+         * move everything, which a display can do; anything below it is a pose, which a display
+         * cannot. Several animations on the root add their turns and moves and multiply their
+         * sizes, and one run under a condition contributes only while it holds. An enum is compared
+         * by name in Molang and travels as its position, so each name is replaced by that position
+         * here, out of the behaviour pack's declaration.
+         */
+        private void writeTransforms(String identifier, Object description, Object geometry,
+                Map<String, Object> properties) {
+            Object root = rootBone(geometry);
+            if (root == null
+                    || !(Json.get(Json.get(description, "scripts"), "animate") instanceof List<?> animate)
+                    || !(Json.get(description, "animations") instanceof Map<?, ?> named)) {
+                return;
+            }
+            String rootName = String.valueOf(Json.get(root, "name"));
+            List<String> rotation = new ArrayList<>(List.of("0", "0", "0"));
+            List<String> position = new ArrayList<>(List.of("0", "0", "0"));
+            List<String> size = new ArrayList<>(List.of("1", "1", "1"));
+            Map<String, Object> animations = readAnimations();
+            boolean any = false;
+            for (Object entry : animate) {
+                String shortName;
+                String condition = null;
+                if (entry instanceof String plain) {
+                    shortName = plain;
+                } else if (entry instanceof Map<?, ?> one && one.size() == 1) {
+                    Map.Entry<?, ?> only = one.entrySet().iterator().next();
+                    shortName = String.valueOf(only.getKey());
+                    condition = String.valueOf(only.getValue());
+                } else {
+                    continue;
+                }
+                Object id = named.get(shortName);
+                Object bones = id == null ? null : Json.get(animations.get(String.valueOf(id)), "bones");
+                Object bone = null;
+                if (bones instanceof Map<?, ?> byBone) {
+                    for (Map.Entry<?, ?> candidate : byBone.entrySet()) {
+                        if (String.valueOf(candidate.getKey()).equalsIgnoreCase(rootName)) {
+                            bone = candidate.getValue();
+                        }
+                    }
+                }
+                if (bone == null) {
+                    continue;
+                }
+                any |= accumulate(rotation, Json.get(bone, "rotation"), condition, false);
+                any |= accumulate(position, Json.get(bone, "position"), condition, false);
+                any |= accumulate(size, Json.get(bone, "scale"), condition, true);
+            }
+            if (!any) {
+                return;
+            }
+            double[] pivot = doubles(Json.get(root, "pivot"), 3);
+            mappingLines.add("entity-pivot." + identifier + " = " + String.format(Locale.ROOT,
+                    "%s %s %s", pivot[0], pivot[1], pivot[2]));
+            mappingLines.add("entity-rotation." + identifier + " = " + channel(rotation, properties));
+            mappingLines.add("entity-position." + identifier + " = " + channel(position, properties));
+            mappingLines.add("entity-size." + identifier + " = " + channel(size, properties));
+        }
+
+        /** Folds one animation's value for a channel into the running expression for each axis. */
+        private static boolean accumulate(List<String> axes, Object value, String condition,
+                boolean multiply) {
+            if (value == null) {
+                return false;
+            }
+            List<Object> terms = new ArrayList<>();
+            if (value instanceof List<?> list && list.size() == 3) {
+                terms.addAll(list);
+            } else if (value instanceof List<?>) {
+                return false;
+            } else {
+                terms.add(value);
+                terms.add(value);
+                terms.add(value);
+            }
+            String identity = multiply ? "1" : "0";
+            boolean changed = false;
+            for (int axis = 0; axis < 3; axis++) {
+                String term = String.valueOf(terms.get(axis)).trim();
+                if (term.isEmpty() || term.equals(identity) || term.equals(identity + ".0")) {
+                    continue;
+                }
+                if (condition != null) {
+                    term = "((" + condition + ") ? (" + term + ") : " + identity + ")";
+                }
+                String running = axes.get(axis);
+                axes.set(axis, running.equals(identity) ? "(" + term + ")"
+                        : running + (multiply ? " * " : " + ") + "(" + term + ")");
+                changed = true;
+            }
+            return changed;
+        }
+
+        /** Three axes as one mapping value, with every enum name replaced by its position. */
+        private static String channel(List<String> axes, Map<String, Object> properties) {
+            List<String> resolved = new ArrayList<>();
+            for (String axis : axes) {
+                Matcher matcher = ENUM_COMPARISON.matcher(axis);
+                StringBuilder text = new StringBuilder();
+                while (matcher.find()) {
+                    Object declared = properties == null ? null : properties.get(matcher.group(2));
+                    int index = Json.get(declared, "values") instanceof List<?> values
+                            ? values.indexOf(matcher.group(3)) : -1;
+                    matcher.appendReplacement(text, Matcher.quoteReplacement(
+                            matcher.group(1) + (index < 0 ? "-1" : String.valueOf(index))));
+                }
+                matcher.appendTail(text);
+                resolved.add(text.toString().replace(",,", ", ,"));
+            }
+            return String.join(" ,, ", resolved);
+        }
+
+        // -- text drawn in glyphs -----------------------------------------------------------------
+
+        /** A text line a backend draws glyph by glyph, one property per character slot. */
+        record TextPlan(int multiplier, List<String> slots, List<String> palette, List<Integer> glyphs,
+                String scaleProperty, double scaleFactor, String flip, String pitchProperty) {
+        }
+
+        private static final Pattern FLIP_TURN = Pattern.compile(
+                "\\s*math\\.mod\\(\\s*math\\.floor\\(\\s*q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)"
+                        + "\\s*/\\s*(\\d+)\\s*\\)\\s*,\\s*2\\s*\\)\\s*>\\s*0\\s*\\?\\s*180\\s*:\\s*0\\s*");
+
+        private static final Pattern BARE_PROPERTY = Pattern.compile(
+                "\\s*q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*");
+
+        /**
+         * How the entity's own animations turn the whole line, as {@code {flip, pitch}}: the property
+         * and bit whose setting turns it half way round, and the property it is tilted by.
+         *
+         * <p>Read off the animation's bone rotations, where a flipped board is
+         * {@code math.mod(math.floor(q.property('flags') / 16384), 2) > 0 ? 180 : 0} about y and a
+         * tilted one is {@code q.property('pitch')} about x.
+         */
+        private String[] turnOf(Object description) {
+            String flip = null;
+            String pitch = null;
+            if (!(Json.get(description, "animations") instanceof Map<?, ?> named)) {
+                return new String[2];
+            }
+            Map<String, Object> animations = readAnimations();
+            for (Object id : named.values()) {
+                Object bones = Json.get(animations.get(String.valueOf(id)), "bones");
+                if (!(bones instanceof Map<?, ?> byBone)) {
+                    continue;
+                }
+                for (Object bone : byBone.values()) {
+                    if (!(Json.get(bone, "rotation") instanceof List<?> rotation) || rotation.size() != 3) {
+                        continue;
+                    }
+                    Matcher turn = FLIP_TURN.matcher(String.valueOf(rotation.get(1)));
+                    if (turn.matches()) {
+                        flip = turn.group(1) + " " + turn.group(2);
+                    }
+                    Matcher tilt = BARE_PROPERTY.matcher(String.valueOf(rotation.get(0)));
+                    if (tilt.matches()) {
+                        pitch = tilt.group(1);
+                    }
+                }
+            }
+            return new String[] {flip, pitch};
+        }
+
+        /** Every animation the resource packs declare, by name. */
+        private Map<String, Object> readAnimations() {
+            if (animations != null) {
+                return animations;
+            }
+            animations = new LinkedHashMap<>();
+            for (Path pack : options.resourcePacks()) {
+                Path directory = pack.resolve("animations");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(directory)) {
+                    for (Path file : files.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                        if (Json.get(Json.parse(read(file)), "animations") instanceof Map<?, ?> declared) {
+                            declared.forEach((key, value) ->
+                                    animations.putIfAbsent(String.valueOf(key), value));
+                        }
+                    }
+                } catch (IOException | RuntimeException exception) {
+                    note("could not read the animations in " + directory + ": " + exception);
+                }
+            }
+            return animations;
+        }
+
+        private Map<String, Object> animations;
+
+        private static final Pattern GLYPH_GEOMETRY = Pattern.compile(
+                "\\s*(Array\\.\\w+)\\[\\s*math\\.mod\\(\\s*q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)"
+                        + "\\s*,\\s*(\\d+)\\s*\\)\\s*\\]\\s*");
+
+        private static final Pattern COLOUR_TEXTURE = Pattern.compile(
+                "\\s*(Array\\.\\w+)\\[\\s*math\\.floor\\(\\s*q(?:uery)?\\.property\\(\\s*'[^']+'\\s*\\)"
+                        + "\\s*/\\s*\\d+\\s*\\).*", Pattern.DOTALL);
+
+        /** Java draws a text display ten pixels to a line at a fortieth of a block each. */
+        private static final double JAVA_TEXT_LINE_BLOCKS = 10 / 40.0;
+
+        /**
+         * A text line, or null for an entity that is not one.
+         *
+         * <p>Its render controllers say so themselves: each one draws one character slot, picking
+         * the glyph's geometry as {@code Array.g[math.mod(q.property('slot'), M)]} and its colour's
+         * texture from {@code math.floor(q.property('slot') / M)}. So the slots, the multiplier, the
+         * palette - one pixel sampled from each colour's own texture - and how many colours there
+         * are all come out of the pack. What a glyph index <em>means</em> is the one thing the
+         * geometry cannot say; that is read from the pack's own script, which numbers printable
+         * ASCII from one and lists its other symbols in a {@code SYMBOLS} table.
+         */
+        private TextPlan textPlanOf(Object description, Map<String, Object> controllers,
+                Map<String, Object> properties) {
+            if (!(Json.get(description, "render_controllers") instanceof List<?> named)) {
+                return null;
+            }
+            List<String> slots = new ArrayList<>();
+            int multiplier = 0;
+            int glyphCount = 0;
+            List<String> palette = List.of();
+            for (Object entry : named) {
+                String name = controllerName(entry);
+                Object controller = name == null ? null : controllers.get(name);
+                if (!(Json.get(controller, "geometry") instanceof String chosen)) {
+                    continue;
+                }
+                Matcher glyph = GLYPH_GEOMETRY.matcher(chosen);
+                if (!glyph.matches()) {
+                    continue;
+                }
+                int modulus = Integer.parseInt(glyph.group(3));
+                if (multiplier != 0 && modulus != multiplier) {
+                    return null;
+                }
+                multiplier = modulus;
+                slots.add(glyph.group(2));
+                if (glyphCount == 0 && Json.get(Json.get(Json.get(controller, "arrays"), "geometries"),
+                        glyph.group(1)) instanceof List<?> shapes) {
+                    glyphCount = shapes.size();
+                }
+                if (palette.isEmpty()) {
+                    palette = paletteOf(description, controller, multiplier,
+                            properties == null ? null : properties.get(glyph.group(2)));
+                }
+            }
+            if (slots.isEmpty()) {
+                return null;
+            }
+            // Left to right is the order the behaviour pack declares the slots in, not the order a
+            // client entity happens to list its controllers - which may be alphabetical, and put
+            // the eleventh slot third.
+            if (properties != null) {
+                List<String> declared = new ArrayList<>(properties.keySet());
+                slots.sort(Comparator.comparingInt(slot -> declared.indexOf(slot) < 0
+                        ? Integer.MAX_VALUE : declared.indexOf(slot)));
+            }
+            String scaleProperty = null;
+            if (properties != null) {
+                for (Map.Entry<String, Object> property : properties.entrySet()) {
+                    if ("float".equals(Json.get(property.getValue(), "type"))
+                            && property.getKey().toLowerCase(Locale.ROOT).endsWith("scale")) {
+                        scaleProperty = property.getKey();
+                    }
+                }
+            }
+            String scripts = behaviourScripts();
+            Matcher units = Pattern.compile("LINE_UNITS\\s*=\\s*(\\d+(?:\\.\\d+)?)").matcher(scripts);
+            double lineUnits = units.find() ? Double.parseDouble(units.group(1)) : 12;
+            List<Integer> glyphs = new ArrayList<>();
+            for (int index = 0; index < Math.max(glyphCount, 95); index++) {
+                glyphs.add(index >= 1 && index <= 94 ? 32 + index : 32);
+            }
+            Matcher symbols = Pattern.compile("SYMBOLS\\s*=\\s*(\\{[^}]*\\})").matcher(scripts);
+            if (symbols.find() && Json.parse(symbols.group(1)) instanceof Map<?, ?> table) {
+                for (Map.Entry<?, ?> symbol : table.entrySet()) {
+                    String character = String.valueOf(symbol.getKey());
+                    if (symbol.getValue() instanceof Number index && !character.isEmpty()
+                            && index.intValue() >= 0 && index.intValue() < 4096) {
+                        while (glyphs.size() <= index.intValue()) {
+                            glyphs.add(32);
+                        }
+                        glyphs.set(index.intValue(), character.codePointAt(0));
+                    }
+                }
+            }
+            String[] turn = turnOf(description);
+            return new TextPlan(multiplier, List.copyOf(slots), palette, List.copyOf(glyphs),
+                    scaleProperty, lineUnits / 16.0 / JAVA_TEXT_LINE_BLOCKS, turn[0], turn[1]);
+        }
+
+        /** Each colour's own ink, sampled from the texture the controller picks for it. */
+        private List<String> paletteOf(Object description, Object controller, int multiplier,
+                Object slotProperty) {
+            if (!(Json.get(controller, "textures") instanceof List<?> chosen) || chosen.isEmpty()) {
+                return List.of();
+            }
+            Matcher colour = COLOUR_TEXTURE.matcher(String.valueOf(chosen.get(0)));
+            if (!colour.matches()
+                    || !(Json.get(Json.get(Json.get(controller, "arrays"), "textures"),
+                            colour.group(1)) instanceof List<?> textures)) {
+                return List.of();
+            }
+            int colours = textures.size();
+            if (Json.get(slotProperty, "range") instanceof List<?> range && range.size() == 2
+                    && range.get(1) instanceof Number top) {
+                colours = Math.min(colours, (top.intValue() + 1) / multiplier);
+            }
+            List<String> palette = new ArrayList<>();
+            for (int index = 0; index < colours; index++) {
+                String reference = String.valueOf(textures.get(index));
+                String key = reference.startsWith("Texture.") ? reference.substring(8) : reference;
+                Object path = Json.get(Json.get(description, "textures"), key);
+                Path file = path == null ? null : packFiles.get(path + ".png");
+                palette.add(file == null ? "ffffff" : inkOf(file));
+            }
+            return List.copyOf(palette);
+        }
+
+        /** The commonest opaque colour in an image, which on a glyph texture is its ink. */
+        private static String inkOf(Path file) {
+            try {
+                BufferedImage image = ImageIO.read(file.toFile());
+                if (image == null) {
+                    return "ffffff";
+                }
+                Map<Integer, Integer> counts = new LinkedHashMap<>();
+                for (int y = 0; y < image.getHeight(); y++) {
+                    for (int x = 0; x < image.getWidth(); x++) {
+                        int argb = image.getRGB(x, y);
+                        if ((argb >>> 24) >= 128) {
+                            counts.merge(argb & 0xFFFFFF, 1, Integer::sum);
+                        }
+                    }
+                }
+                return counts.entrySet().stream().max(Map.Entry.comparingByValue())
+                        .map(entry -> String.format(Locale.ROOT, "%06x", entry.getKey()))
+                        .orElse("ffffff");
+            } catch (IOException exception) {
+                return "ffffff";
+            }
+        }
+
+        private void writeTextEntity(String identifier, TextPlan plan) {
+            mappingLines.add("entity." + identifier + " = text");
+            mappingLines.add("entity-text." + identifier + " = " + plan.multiplier() + " "
+                    + String.join(" ", plan.slots()));
+            List<String> codes = new ArrayList<>();
+            for (int code : plan.glyphs()) {
+                codes.add(Integer.toHexString(code));
+            }
+            mappingLines.add("entity-text-glyphs." + identifier + " = " + String.join(" ", codes));
+            if (!plan.palette().isEmpty()) {
+                mappingLines.add("entity-text-colours." + identifier + " = "
+                        + String.join(" ", plan.palette()));
+            }
+            if (plan.scaleProperty() != null) {
+                mappingLines.add("entity-text-scale." + identifier + " = " + plan.scaleProperty()
+                        + " " + String.format(Locale.ROOT, "%.4f", plan.scaleFactor()));
+            }
+            if (plan.flip() != null) {
+                mappingLines.add("entity-text-flip." + identifier + " = " + plan.flip());
+            }
+            if (plan.pitchProperty() != null) {
+                mappingLines.add("entity-text-pitch." + identifier + " = " + plan.pitchProperty());
+            }
+            note(identifier + " is text in " + plan.slots().size() + " glyph slots and "
+                    + plan.palette().size() + " colours, so it is drawn as a Java text display");
+        }
+
+        /** Every script in the behaviour packs, read once: where a pack keeps its glyph table. */
+        private String behaviourScripts() {
+            if (scriptText != null) {
+                return scriptText;
+            }
+            StringBuilder text = new StringBuilder();
+            for (Path pack : options.behaviourPacks()) {
+                Path directory = pack.resolve("scripts");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(directory)) {
+                    for (Path file : files.filter(Files::isRegularFile)
+                            .filter(path -> path.toString().endsWith(".js")).sorted().toList()) {
+                        text.append(read(file)).append('\n');
+                    }
+                } catch (IOException exception) {
+                    note("could not read the scripts in " + directory + ": " + exception);
+                }
+            }
+            scriptText = text.toString();
+            return scriptText;
+        }
+
+        private String scriptText;
+
+        /** Every behaviour-pack entity's declared properties, by identifier. */
+        private final Map<String, Map<String, Object>> behaviourProperties = new LinkedHashMap<>();
 
         /**
          * The mapping for an entity whose own pack gives it no body.
@@ -935,6 +1619,12 @@ public final class GenerateJavaPackFromBedrock {
                             .filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
                         Object entity = Json.get(Json.parse(read(file)), "minecraft:entity");
                         Object identifier = Json.get(Json.get(entity, "description"), "identifier");
+                        if (identifier instanceof String named && Json.get(
+                                Json.get(entity, "description"), "properties") instanceof Map<?, ?> declared) {
+                            Map<String, Object> properties = new LinkedHashMap<>();
+                            declared.forEach((key, value) -> properties.put(String.valueOf(key), value));
+                            behaviourProperties.putIfAbsent(named, properties);
+                        }
                         if (identifier instanceof String name
                                 && Json.get(entity, "components") instanceof Map<?, ?> components) {
                             Map<String, Object> copy = new LinkedHashMap<>();
@@ -1037,24 +1727,32 @@ public final class GenerateJavaPackFromBedrock {
          * point between its feet. So the origin crosses to the middle and the feet land on the
          * ground, which is where the backend put them.
          */
-        private void entityModelFor(String identifier, Object geometry, String texture) {
-            double[] bounds = Geometry.bounds(geometry);
+        /** What a geometry is divided by so that every element fits Java's bounds. */
+        private static int factorFor(double[] bounds) {
             double extent = 0;
             for (int index = 0; index < 3; index++) {
                 extent = Math.max(extent,
                         Math.max(Math.abs(bounds[index]), Math.abs(bounds[index + 3])));
             }
-            int factor = Math.max(1, (int) Math.ceil(extent / MAX_ENTITY_HALF_EXTENT));
-            String name = sanitise(identifier.replace(':', '_'));
+            return Math.max(1, (int) Math.ceil(extent / MAX_ENTITY_HALF_EXTENT));
+        }
+
+        /** One entity model, and the item that names it. */
+        private void writeEntityModel(String name, Object geometry, String texture, int factor) {
             String reference = options.namespace() + ":entity/" + name;
             Map<String, String> faces = texture == null ? Map.of() : Map.of("*", texture);
-            byte[] model = Geometry.toJavaModel(
-                    geometry, faces, new double[3],
-                    this::javaTexture, factor, ENTITY_ORIGIN);
-            entityModels.put(name, model);
+            entityModels.put(name, Geometry.toJavaModel(
+                    geometry, faces, new double[3], this::javaTexture, factor, ENTITY_ORIGIN, true));
             output.put("assets/" + options.namespace() + "/items/" + name + ".json",
                     ("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n    \"model\": \""
                             + reference + "\"\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
+        }
+
+        private void entityModelFor(String identifier, Object geometry, String texture) {
+            double[] bounds = Geometry.bounds(geometry);
+            int factor = factorFor(bounds);
+            String name = sanitise(identifier.replace(':', '_'));
+            writeEntityModel(name, geometry, texture, factor);
             mappingLines.add("entity." + identifier + " = display");
             mappingLines.add("entity-model." + identifier + " = " + options.namespace() + ":" + name);
             if (factor != 1) {
@@ -1532,6 +2230,25 @@ public final class GenerateJavaPackFromBedrock {
                 Textures textures,
                 int factor,
                 double[] origin) {
+            return toJavaModel(geometry, faceTextures, translation, textures, factor, origin, false);
+        }
+
+        /**
+         * @param mirrorX whether to write the model mirrored across its own x, which an entity's
+         *                model has to be: Java draws a display through a half turn, which lands a
+         *                point at (-x, y, -z), where both editions draw an entity's own geometry at
+         *                (x, y, -z). Mirroring the model - its shape, which face is east and which
+         *                west, and each face's texture - is what makes the two agree. A humanoid
+         *                hid it, being the same both ways; a logo of words read backwards.
+         */
+        static byte[] toJavaModel(
+                Object geometry,
+                Map<String, String> faceTextures,
+                double[] translation,
+                Textures textures,
+                int factor,
+                double[] origin,
+                boolean mirrorX) {
             Object description = Json.get(geometry, "description");
             double textureWidth = number(Json.get(description, "texture_width"), 16);
             double textureHeight = number(Json.get(description, "texture_height"), 16);
@@ -1567,7 +2284,7 @@ public final class GenerateJavaPackFromBedrock {
                     if (Json.get(bone, "cubes") instanceof List<?> cubes) {
                         for (Object cube : cubes) {
                             elements.add(element(cube, boneRotation, pivot, translation,
-                                    textureWidth, textureHeight, slots, factor, origin));
+                                    textureWidth, textureHeight, slots, factor, origin, mirrorX));
                         }
                     }
                 }
@@ -1585,7 +2302,8 @@ public final class GenerateJavaPackFromBedrock {
                 double textureHeight,
                 Map<String, String> slots,
                 int factor,
-                double[] modelOrigin) {
+                double[] modelOrigin,
+                boolean mirrorX) {
             double[] origin = array(Json.get(cube, "origin"), 3);
             double[] size = array(Json.get(cube, "size"), 3);
             double inflate = number(Json.get(cube, "inflate"), 0);
@@ -1598,10 +2316,15 @@ public final class GenerateJavaPackFromBedrock {
                     (origin[0] + size[0] + inflate) / factor + modelOrigin[0],
                     (origin[1] + size[1] + offsetY + inflate) / factor + modelOrigin[1],
                     (origin[2] + size[2] + inflate) / factor + modelOrigin[2]};
+            if (mirrorX) {
+                double mirroredFrom = 2 * modelOrigin[0] - to[0];
+                to[0] = 2 * modelOrigin[0] - from[0];
+                from[0] = mirroredFrom;
+            }
 
             StringBuilder text = new StringBuilder("    {\n      \"from\": ")
                     .append(point(from)).append(",\n      \"to\": ").append(point(to));
-            String rotation = rotation(boneRotation, pivot, offsetY, factor, modelOrigin);
+            String rotation = rotation(boneRotation, pivot, offsetY, factor, modelOrigin, mirrorX);
             if (rotation != null) {
                 text.append(",\n      \"rotation\": ").append(rotation);
             }
@@ -1610,6 +2333,10 @@ public final class GenerateJavaPackFromBedrock {
             Object uv = Json.get(cube, "uv");
             boolean mirror = Boolean.TRUE.equals(Json.get(cube, "mirror"));
             for (String face : FACES) {
+                // Only where each cube stands is mirrored, never what is painted on it: a face
+                // keeps its own texture the way round the box UV already reads it. Mirroring the
+                // paint as well was tried, and turned a banner's words round while it fixed the
+                // logo's - the logo's words are cubes, the banner's are texture.
                 double[] rect = uv instanceof Map<?, ?> perFace
                         ? perFaceUv(perFace, face)
                         : boxUv(array(uv, 2), size, face, mirror);
@@ -1636,7 +2363,14 @@ public final class GenerateJavaPackFromBedrock {
          */
         private static String rotation(
                 double[] boneRotation, double[] pivot, double offsetY, int factor,
-                double[] modelOrigin) {
+                double[] modelOrigin, boolean mirrorX) {
+            if (mirrorX) {
+                // Mirrored across x, a turn about x is the same turn and one about y or z is the
+                // opposite one, about a pivot mirrored with everything else.
+                double[] mirroredTurn = {boneRotation[0], -boneRotation[1], -boneRotation[2]};
+                double[] mirroredPivot = {-pivot[0], pivot[1], pivot[2]};
+                return rotation(mirroredTurn, mirroredPivot, offsetY, factor, modelOrigin, false);
+            }
             int axes = 0;
             int axis = -1;
             for (int index = 0; index < 3; index++) {

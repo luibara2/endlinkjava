@@ -112,6 +112,46 @@ final class BedrockEntityTracker {
             return interactionHeight;
         }
 
+        /**
+         * The property values the backend has given this entity, by name, as of its last word.
+         *
+         * <p>What a rig's parts and a glyph line's characters are chosen by. Kept here because
+         * values arrive as deltas, a few at a time, and the choice needs all of them.
+         */
+        private final Map<String, Number> properties = new HashMap<>();
+
+        /** The extra displays standing on this one's spot, one per part a property chose. */
+        private int[] partIds = new int[0];
+        private String[] partModels = new String[0];
+
+        /** How this entity's text is read out of its properties, or null for one that has none. */
+        private EndlinkJavaContent.TextSpec textSpec;
+
+        Map<String, Number> properties() {
+            return properties;
+        }
+
+        int[] partIds() {
+            return partIds;
+        }
+
+        String[] partModels() {
+            return partModels;
+        }
+
+        void setParts(int[] ids, String[] models) {
+            this.partIds = ids;
+            this.partModels = models;
+        }
+
+        EndlinkJavaContent.TextSpec textSpec() {
+            return textSpec;
+        }
+
+        void setTextSpec(EndlinkJavaContent.TextSpec spec) {
+            this.textSpec = spec;
+        }
+
         /** Whether this is drawn as a box and nothing else, which has no appearance to send. */
         boolean isBoxOnly() {
             return boxOnly;

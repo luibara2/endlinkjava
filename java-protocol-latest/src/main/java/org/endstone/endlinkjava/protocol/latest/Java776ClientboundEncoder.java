@@ -1710,7 +1710,62 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] textDisplay(int entityId, Java776Text text, float scale, int lineWidth)
             throws JavaProtocolException {
+        return textDisplay(entityId, text, scale, lineWidth, BILLBOARD_CENTER,
+                TEXT_DISPLAY_BACKGROUND, (byte) 0);
+    }
+
+    /** {@code Display.BillboardConstraints.FIXED}: the text faces the way the entity does. */
+    public static final int BILLBOARD_FIXED = 0;
+
+    /** {@code Display$TextDisplay.FLAG_SHADOW}, the first bit of the style byte. */
+    private static final byte TEXT_DISPLAY_SHADOW = 0x01;
+
+    /**
+     * The same, for signage that stands still: fixed in the entity's own facing, on no background,
+     * with the text's shadow - what a Java server's own holograms draw.
+     *
+     * <p>For a line of text a backend draws as part of the world, where turning to face every
+     * reader would be wrong: a sign on a wall does not follow you round the room.
+     */
+    public byte[] fixedTextDisplay(int entityId, Java776Text text, float scale, int lineWidth)
+            throws JavaProtocolException {
+        return fixedTextDisplay(entityId, text, scale, lineWidth, 0F, 0F);
+    }
+
+    /**
+     * The same, turned within its own frame: {@code turn} degrees about the vertical, then tilted
+     * {@code tilt} degrees about its width.
+     *
+     * <p>Written as the display's left rotation rather than the entity's facing, so the entity keeps
+     * the yaw the backend gives it and every later movement of it can go on saying so. A line of
+     * signage that is to be read from the far side is the same line turned half way round.
+     */
+    public byte[] fixedTextDisplay(int entityId, Java776Text text, float scale, int lineWidth,
+            float turn, float tilt) throws JavaProtocolException {
+        return textDisplay(entityId, text, scale, lineWidth, BILLBOARD_FIXED, 0, TEXT_DISPLAY_SHADOW,
+                turn, tilt);
+    }
+
+    private byte[] textDisplay(int entityId, Java776Text text, float scale, int lineWidth,
+            int billboard, int background, byte style) throws JavaProtocolException {
+        return textDisplay(entityId, text, scale, lineWidth, billboard, background, style, 0F, 0F);
+    }
+
+    private byte[] textDisplay(int entityId, Java776Text text, float scale, int lineWidth,
+            int billboard, int background, byte style, float turn, float tilt)
+            throws JavaProtocolException {
         requireEntityId(entityId);
+        if (!Float.isFinite(turn) || !Float.isFinite(tilt)) {
+            throw new IllegalArgumentException("turn and tilt must be finite");
+        }
+        boolean turned = Math.floorMod(Math.round(turn), 360) != 0 || tilt != 0F;
+        // The turn about y, then the tilt about x: the product of the two, written x, y, z, w.
+        double halfTurn = Math.toRadians(turn) / 2;
+        double halfTilt = Math.toRadians(tilt) / 2;
+        float rotationX = (float) (Math.cos(halfTurn) * Math.sin(halfTilt));
+        float rotationY = (float) (Math.sin(halfTurn) * Math.cos(halfTilt));
+        float rotationZ = (float) (-Math.sin(halfTurn) * Math.sin(halfTilt));
+        float rotationW = (float) (Math.cos(halfTurn) * Math.cos(halfTilt));
         Objects.requireNonNull(text, "text");
         if (!Float.isFinite(scale) || scale <= 0) {
             throw new IllegalArgumentException("scale must be a positive, finite number");
@@ -1733,13 +1788,13 @@ public final class Java776ClientboundEncoder {
                     // that can be wrong with a display that draws nothing.
                     .writeByte(TEXT_DISPLAY_BACKGROUND_COLOUR_INDEX)
                     .writeVarInt(INT_SERIALIZER)
-                    .writeVarInt(TEXT_DISPLAY_BACKGROUND)
+                    .writeVarInt(background)
                     .writeByte(TEXT_DISPLAY_OPACITY_INDEX)
                     .writeVarInt(BYTE_SERIALIZER)
                     .writeByte(TEXT_DISPLAY_OPAQUE)
                     .writeByte(TEXT_DISPLAY_STYLE_FLAGS_INDEX)
                     .writeVarInt(BYTE_SERIALIZER)
-                    .writeByte(0)
+                    .writeByte(style)
                     .writeByte(DISPLAY_SCALE_INDEX)
                     .writeVarInt(VECTOR3_SERIALIZER)
                     .writeFloat(scale)
@@ -1747,11 +1802,19 @@ public final class Java776ClientboundEncoder {
                     .writeFloat(scale)
                     .writeByte(DISPLAY_BILLBOARD_INDEX)
                     .writeVarInt(BYTE_SERIALIZER)
-                    .writeByte(BILLBOARD_CENTER)
+                    .writeByte(billboard)
                     .writeByte(DISPLAY_VIEW_RANGE_INDEX)
                     .writeVarInt(FLOAT_SERIALIZER)
-                    .writeFloat(TEXT_DISPLAY_VIEW_RANGE)
-                    .writeByte(END_OF_ENTITY_DATA);
+                    .writeFloat(TEXT_DISPLAY_VIEW_RANGE);
+            if (turned) {
+                output.writeByte(DISPLAY_LEFT_ROTATION_INDEX)
+                        .writeVarInt(QUATERNION_SERIALIZER)
+                        .writeFloat(rotationX)
+                        .writeFloat(rotationY)
+                        .writeFloat(rotationZ)
+                        .writeFloat(rotationW);
+            }
+            output.writeByte(END_OF_ENTITY_DATA);
         });
     }
 
@@ -1837,6 +1900,74 @@ public final class Java776ClientboundEncoder {
                     .writeByte(END_OF_ENTITY_DATA);
         });
     }
+
+    /**
+     * An item display placed by a whole transformation: moved, turned and sized within its own frame.
+     *
+     * <p>For a backend's rig whose own animation turns, lifts or grows it as a whole - which the
+     * entity's facing and position cannot say. The entity keeps the yaw and position the backend
+     * gives it; this is everything the rig's animation adds on top.
+     *
+     * @param translation x, y, z in blocks, applied last
+     * @param rotation    a quaternion x, y, z, w, applied before the translation
+     * @param scale       x, y, z, applied first
+     */
+    public byte[] itemDisplay(int entityId, int itemId, String itemModel, float[] translation,
+            float[] rotation, float[] scale) throws JavaProtocolException {
+        requireEntityId(entityId);
+        Objects.requireNonNull(itemModel, "itemModel");
+        if (translation.length != 3 || rotation.length != 4 || scale.length != 3) {
+            throw new IllegalArgumentException("a translation, a quaternion and a scale are needed");
+        }
+        for (float value : translation) {
+            requireFinite(value, "translation");
+        }
+        for (float value : rotation) {
+            requireFinite(value, "rotation");
+        }
+        for (float value : scale) {
+            requireFinite(value, "scale");
+        }
+        ItemStack carrier = new ItemStack(itemId, 1, null, List.of(), itemModel);
+        boolean moved = translation[0] != 0F || translation[1] != 0F || translation[2] != 0F;
+        boolean turned = rotation[0] != 0F || rotation[1] != 0F || rotation[2] != 0F;
+        return packet(0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(ITEM_DISPLAY_ITEM_INDEX)
+                    .writeVarInt(ITEM_STACK_SERIALIZER);
+            writeItem(output, carrier);
+            output.writeByte(ITEM_DISPLAY_CONTEXT_INDEX)
+                    .writeVarInt(BYTE_SERIALIZER)
+                    .writeByte(ITEM_DISPLAY_CONTEXT_FIXED);
+            if (moved) {
+                output.writeByte(ITEM_DISPLAY_TRANSLATION_INDEX)
+                        .writeVarInt(VECTOR3_SERIALIZER)
+                        .writeFloat(translation[0])
+                        .writeFloat(translation[1])
+                        .writeFloat(translation[2]);
+            }
+            output.writeByte(DISPLAY_SCALE_INDEX)
+                    .writeVarInt(VECTOR3_SERIALIZER)
+                    .writeFloat(scale[0])
+                    .writeFloat(scale[1])
+                    .writeFloat(scale[2]);
+            if (turned) {
+                output.writeByte(DISPLAY_LEFT_ROTATION_INDEX)
+                        .writeVarInt(QUATERNION_SERIALIZER)
+                        .writeFloat(rotation[0])
+                        .writeFloat(rotation[1])
+                        .writeFloat(rotation[2])
+                        .writeFloat(rotation[3]);
+            }
+            output.writeByte(DISPLAY_VIEW_RANGE_INDEX)
+                    .writeVarInt(FLOAT_SERIALIZER)
+                    .writeFloat(ITEM_DISPLAY_VIEW_RANGE)
+                    .writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    /** {@code Display.DATA_TRANSLATION_ID}, which moves the model after it is turned and scaled. */
+    private static final int ITEM_DISPLAY_TRANSLATION_INDEX = 11;
 
     /** {@code Display.DATA_LEFT_ROTATION_ID}, which turns the model before it is scaled. */
     private static final int DISPLAY_LEFT_ROTATION_INDEX = 13;

@@ -384,6 +384,12 @@ public final class PluginTestMain {
                 this::blockDisplaysFaceTheWayTheBackendTurnedThem);
         test("a hidden entity with a hitbox is a box to tap and nothing else",
                 this::aHiddenEntityWithAHitboxIsABoxAndNothingElse);
+        test("a glyph line reads back into its words, colours, facing and size",
+                this::glyphLinesReadBackIntoWords);
+        test("entity properties are read by name whichever index space the backend numbers them in",
+                this::entityPropertiesAreReadByName);
+        test("a rig's own animation is evaluated against the properties it carries",
+                this::aRigsAnimationIsEvaluated);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -449,6 +455,117 @@ public final class PluginTestMain {
         } finally {
             EndlinkJavaContent.uninstall();
         }
+    }
+
+    /**
+     * One row of glyph text read back out of its slot properties: a value is glyph plus colour
+     * times the multiplier, blank slots at either end are the backend's centring and are dropped,
+     * one colour is one run, and the flag bit, the tilt and the size come from their own
+     * properties.
+     */
+    private void glyphLinesReadBackIntoWords() {
+        int[] glyphs = new int[95];
+        for (int index = 0; index < glyphs.length; index++) {
+            glyphs[index] = index == 0 ? ' ' : 32 + index;
+        }
+        EndlinkJavaContent.TextSpec spec = new EndlinkJavaContent.TextSpec(128,
+                List.of("t:s0", "t:s1", "t:s2", "t:s3"), glyphs, new String[] {"ffffff", "ff5555"},
+                "t:scale", 3.0F, "t:flags", 16384, "t:pitch");
+        Map<String, Number> red = Map.of("t:s1", ('H' - 32) + 128, "t:s2", ('i' - 32) + 128);
+        check(!BedrockGlyphText.render(spec, red).hasExtra(),
+                "a word in one colour is one run, with the blank slots round it dropped");
+        Map<String, Number> mixed = Map.of("t:s1", ('H' - 32) + 128, "t:s2", 'i' - 32);
+        check(BedrockGlyphText.render(spec, mixed).hasExtra(),
+                "a change of colour starts a new run");
+        check(!BedrockGlyphText.render(spec, Map.of()).hasExtra(),
+                "a row with every slot blank is nothing at all");
+        check(BedrockGlyphText.flipped(spec, Map.of("t:flags", 16384 + 5)),
+                "the flip bit turns the row round whatever else the flags hold");
+        check(!BedrockGlyphText.flipped(spec, Map.of("t:flags", 5)), "and without it nothing does");
+        equal(20F, BedrockGlyphText.pitch(spec, Map.of("t:pitch", 20F)), "the tilt is carried");
+        equal(90F, BedrockGlyphText.pitch(spec, Map.of("t:pitch", 400F)), "and bounded");
+        check(Math.abs(BedrockGlyphText.scale(spec, Map.of("t:scale", 0.3F)) - 0.9F) < 1e-5F,
+                "the size is the property times the factor the converter measured");
+        equal(1.0F, BedrockGlyphText.scale(spec, Map.of()), "and one when nothing says");
+    }
+
+    /**
+     * A property value means nothing without the declaration it indexes, and whether ints and
+     * floats share one index space is decided from the values themselves: both numberings are
+     * given and both must land every value on the property it belongs to.
+     */
+    private void entityPropertiesAreReadByName() {
+        BedrockEntityProperties properties = new BedrockEntityProperties();
+        org.cloudburstmc.nbt.NbtMap declaration = org.cloudburstmc.nbt.NbtMap.builder()
+                .putString("type", "example:rig")
+                .putList("properties", org.cloudburstmc.nbt.NbtType.COMPOUND, List.of(
+                        org.cloudburstmc.nbt.NbtMap.builder().putString("name", "example:held")
+                                .putInt("type", 0).build(),
+                        org.cloudburstmc.nbt.NbtMap.builder().putString("name", "example:scale")
+                                .putInt("type", 1).build(),
+                        org.cloudburstmc.nbt.NbtMap.builder().putString("name", "example:hat")
+                                .putInt("type", 0).build()))
+                .build();
+        equal("example:rig", properties.define(declaration), "a declaration names its type");
+
+        org.cloudburstmc.protocol.bedrock.data.entity.EntityProperties shared =
+                new org.cloudburstmc.protocol.bedrock.data.entity.EntityProperties();
+        shared.getIntProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.IntEntityProperty(0, 5));
+        shared.getIntProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.IntEntityProperty(2, 7));
+        shared.getFloatProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.FloatEntityProperty(1, 1.5F));
+        Map<String, Number> one = properties.read("example:rig", shared);
+        equal(5, one.get("example:held"), "numbered in one list, the first int is the first property");
+        equal(7, one.get("example:hat"), "the third is the third");
+        equal(1.5F, one.get("example:scale"), "and the float between them is the second");
+
+        org.cloudburstmc.protocol.bedrock.data.entity.EntityProperties apart =
+                new org.cloudburstmc.protocol.bedrock.data.entity.EntityProperties();
+        apart.getIntProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.IntEntityProperty(0, 5));
+        apart.getIntProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.IntEntityProperty(1, 7));
+        apart.getFloatProperties().add(
+                new org.cloudburstmc.protocol.bedrock.data.entity.FloatEntityProperty(0, 1.5F));
+        Map<String, Number> two = properties.read("example:rig", apart);
+        equal(7, two.get("example:hat"), "numbered apart, the second int is the second int property");
+        equal(1.5F, two.get("example:scale"), "and the first float the first float property");
+        check(properties.read("example:unknown", shared).isEmpty(),
+                "a type never declared reads as nothing rather than as a guess");
+    }
+
+    /**
+     * The Molang a rig's root animation is written in, evaluated against its properties: a style
+     * that cancels the body's yaw, a size, a condition, time at rest, and the quaternion the turn
+     * becomes - negated about y, because Bedrock's positive turn there is clockwise.
+     */
+    private void aRigsAnimationIsEvaluated() {
+        Map<String, Number> values = Map.of("example:style", 7, "example:size", 2);
+        equal(-90.0, BedrockMolang.evaluate(
+                "q.property('example:style') == 7 ? -query.body_y_rotation : 0", values, 90, 0),
+                "a style can cancel the body's own yaw");
+        equal(1.7, BedrockMolang.evaluate(
+                "q.property('example:size') == 2 ? 1.7 : (q.property('example:size') == 0 ? 0.55 : 1.0)",
+                values, 0, 1), "a nested choice picks its branch");
+        equal(0.0, BedrockMolang.evaluate("math.sin(query.life_time * 34) * 1.6", values, 0, 0),
+                "time is at rest, so a bob is still");
+        check(Math.abs(BedrockMolang.evaluate("math.sin(90)", values, 0, 0) - 1.0) < 1e-9,
+                "Molang's trigonometry is in degrees");
+        equal(0.0, BedrockMolang.evaluate("v.unknown + q.something_else", values, 0, 1),
+                "what is not understood is zero, so a sum of two unknowns is nothing at all");
+        equal(4.0, BedrockMolang.evaluate("((1 + 1) * 2", values, 0, 4),
+                "and an expression that does not parse is the default rather than an error");
+
+        EndlinkJavaContent.EntityTransform transform = new EndlinkJavaContent.EntityTransform(
+                new float[] {0, 0, 0}, new String[] {"0", "q.property('example:turn')", "0"},
+                new String[] {"0", "0", "0"}, new String[] {"2", "2", "2"});
+        float[][] placed = BedrockMolang.transform(transform, Map.of("example:turn", 90), 0, 1.5F);
+        check(Math.abs(placed[1][1] + Math.sqrt(0.5)) < 1e-5 && Math.abs(placed[1][3] - Math.sqrt(0.5)) < 1e-5,
+                "a Bedrock quarter turn about y is Java's quarter turn the other way");
+        equal(3.0F, placed[2][0], "the animation's size multiplies the size the model is fitted at");
+        equal(0F, placed[0][1], "a turn about a pivot at the origin moves nothing");
     }
 
     private void blockDisplaysFaceTheWayTheBackendTurnedThem() {
