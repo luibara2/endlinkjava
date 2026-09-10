@@ -8879,7 +8879,7 @@ final class JavaPlaySession {
                             itemDisplayEntityType.getAsInt(),
                             blockX, blockY, blockZ, 0F, 0F, 0F, 0));
                     channel.write(encoder.itemDisplay(entityId, carrier, display.model(), 1.0F,
-                            display.yaw()));
+                            blockDisplayTurn(display.yaw())));
                 } catch (IOException | RuntimeException exception) {
                     safeLog("Could not draw one of the backend's blocks: " + exception);
                     break;
@@ -8896,6 +8896,25 @@ final class JavaPlaySession {
                 blockDisplays.put(key, ids);
             }
         }
+    }
+
+    /**
+     * The turn a block's display is given, from the turn its mapping names.
+     *
+     * <p>The mapping's turn is a blockstate's: {@code y} in a variant, clockwise seen from above,
+     * which is the convention the converter settled against vanilla's own furnace and ladder. A
+     * display's rotation is a quaternion about +y, which turns the other way. And the game's
+     * {@code ItemDisplayRenderer.submitInner} turns every item display half way round about y
+     * before it draws the item - read off the pinned 26.2 client, not assumed - so a display given
+     * nothing is drawn facing backwards.
+     *
+     * <p>Both are answered here: the half turn cancels the renderer's and the sign flips the sense.
+     * The first live join of the display design is what showed it - an east- or west-facing block
+     * came out right because the two errors cancelled, and every block facing north or south,
+     * which includes every block that is not turned at all, faced away.
+     */
+    static int blockDisplayTurn(int mappingYaw) {
+        return Math.floorMod(180 - mappingYaw, 360);
     }
 
     /** Takes one column's displays away, which is owed whenever the column itself goes. */

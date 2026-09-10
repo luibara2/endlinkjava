@@ -380,7 +380,31 @@ public final class PluginTestMain {
                 this::lettingGoWhileFlyingStopsTheGlide);
         test("an operator's pack address names the way in and the route is added to it",
                 this::packAddressNamesTheWayIn);
+        test("a block's display faces the way the backend turned the block",
+                this::blockDisplaysFaceTheWayTheBackendTurnedThem);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
+    }
+
+    /**
+     * A block drawn as a display faces the way the backend turned it, on all four sides.
+     *
+     * <p>What is asserted is the whole chain rather than one number: a Bedrock turn of r degrees is
+     * counter-clockwise seen from above, the converter writes it as a blockstate turn of -r, this
+     * side gives the display a quaternion turn, and the game's own ItemDisplayRenderer then turns
+     * the item half way round before drawing it. The first live join found the half turn: only the
+     * blocks facing east or west came out right, because two errors cancelled for them alone.
+     */
+    private void blockDisplaysFaceTheWayTheBackendTurnedThem() {
+        equal(180, JavaPlaySession.blockDisplayTurn(0),
+                "an unturned block is turned half way to undo the renderer's own half turn");
+        for (int bedrockTurn = 0; bedrockTurn < 360; bedrockTurn += 90) {
+            int mappingYaw = Math.floorMod(-bedrockTurn, 360);
+            int drawn = Math.floorMod(JavaPlaySession.blockDisplayTurn(mappingYaw) + 180, 360);
+            equal(bedrockTurn, drawn, "a block the backend turned " + bedrockTurn
+                    + " degrees is drawn turned that far, after the renderer's half turn");
+        }
+        equal(JavaPlaySession.blockDisplayTurn(90), JavaPlaySession.blockDisplayTurn(450),
+                "a turn past a whole one is the same turn");
     }
 
     private void defaultConfig() throws Exception {
