@@ -1969,9 +1969,20 @@ final class JavaPlaySession {
         BedrockCustomBlocks.CustomBlock block = declarations.byRuntimeId(runtimeId);
         int state = BedrockBlockMapping.UNMAPPED;
         if (block != null) {
-            state = javaStateOf(content.block(block.identifier(), block.describe()).value());
+            String named = content.block(block.identifier(), block.describe()).value();
+            state = javaStateOf(named);
             if (state == BedrockBlockMapping.UNMAPPED) {
                 state = javaStateOf(EndlinkJavaContent.DEFAULT_BLOCK);
+                // A mapping that names something this build cannot place is a mistake in the
+                // mapping, not a choice, and the placeholder it falls back to is a solid cube that
+                // swallows whatever display was meant to stand there. Said once per block, by name.
+                if (named != null && !named.isBlank()) {
+                    logOnce("unresolvable custom block " + block.identifier(),
+                            "cannot place the Java block " + named + " the mapping gives "
+                                    + block.describe() + " - this build knows a Java block by"
+                                    + " state id or by one of a handful of names - so it is drawn"
+                                    + " as the placeholder " + EndlinkJavaContent.DEFAULT_BLOCK);
+                }
             }
             logOnce("custom block " + block.identifier(),
                     "is drawing the backend's own block " + block.describe()

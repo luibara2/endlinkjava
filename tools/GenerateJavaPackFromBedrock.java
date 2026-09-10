@@ -398,6 +398,7 @@ public final class GenerateJavaPackFromBedrock {
                     options.hosts(), options.wholeHosts(), javaBlocks, reserved, multipart);
             List<BedrockBlock> blocks = readBehaviourBlocks();
             blocks.sort(Comparator.comparing(BedrockBlock::identifier));
+            collisionState = defaultStateOf(javaBlocks, COLLISION_BLOCK);
 
             int stateCount = 0;
             for (BedrockBlock block : blocks) {
@@ -604,7 +605,7 @@ public final class GenerateJavaPackFromBedrock {
                 int yaw = Math.floorMod(-(int) Math.round(rotation[1]), 360);
                 String described = block.describe(state);
                 mappingLines.add("block." + described + " = "
-                        + (hasCollision(components) ? COLLISION_BLOCK : NO_COLLISION_BLOCK));
+                        + (hasCollision(components) ? collisionState : NO_COLLISION_BLOCK));
                 mappingLines.add("block-model." + described + " = "
                         + options.namespace() + ":" + modelName);
                 if (yaw != 0) {
@@ -637,6 +638,28 @@ public final class GenerateJavaPackFromBedrock {
         private static final String COLLISION_BLOCK = "minecraft:barrier";
         /** A decoration a player walks through is no block at all. */
         private static final String NO_COLLISION_BLOCK = "minecraft:air";
+
+        /**
+         * The barrier as the mapping writes it: its default state id out of the block report.
+         *
+         * <p><b>Not its name.</b> The proxy's own catalog carries the default states of a handful
+         * of blocks by name and the barrier is not among them, so a line reading
+         * {@code minecraft:barrier} resolves to nothing there and falls back to the solid-stone
+         * placeholder - which is what the first join of the display design found: every
+         * decoration with a collision box stood inside a stone cube that hid it. A state id is what
+         * the proxy accepts for any Java state, checked against how many states there are.
+         */
+        private String collisionState = COLLISION_BLOCK;
+
+        private static String defaultStateOf(Map<String, JavaBlockStates.Block> javaBlocks,
+                String name) {
+            JavaBlockStates.Block block = javaBlocks.get(name);
+            if (block == null || block.defaultId() < 0) {
+                throw new IllegalArgumentException("The block report has no default state for "
+                        + name);
+            }
+            return String.valueOf(block.defaultId());
+        }
 
         /**
          * An item for every block model, because an item display carries an item and nothing else.
@@ -1701,7 +1724,8 @@ public final class GenerateJavaPackFromBedrock {
         record State(int id, String key) {
         }
 
-        record Block(String name, List<State> states) {
+        /** A block, its states, and the one the report marks default, or -1 if it marks none. */
+        record Block(String name, List<State> states, int defaultId) {
         }
 
         private JavaBlockStates() {
@@ -1716,13 +1740,17 @@ public final class GenerateJavaPackFromBedrock {
             for (Map.Entry<?, ?> entry : entries.entrySet()) {
                 String name = String.valueOf(entry.getKey());
                 List<State> states = new ArrayList<>();
+                int defaultId = -1;
                 if (Json.get(entry.getValue(), "states") instanceof List<?> declared) {
                     for (Object state : declared) {
                         int id = (int) ((Number) Json.get(state, "id")).doubleValue();
                         states.add(new State(id, key(Json.get(state, "properties"))));
+                        if (Boolean.TRUE.equals(Json.get(state, "default"))) {
+                            defaultId = id;
+                        }
                     }
                 }
-                blocks.put(name, new Block(name, states));
+                blocks.put(name, new Block(name, states, defaultId));
             }
             return blocks;
         }
