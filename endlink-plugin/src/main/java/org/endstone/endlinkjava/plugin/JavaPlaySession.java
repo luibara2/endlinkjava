@@ -4384,7 +4384,7 @@ final class JavaPlaySession {
     }
 
     /** How many parts one rig may stand beside its body. */
-    private static final int MAX_PARTS = 16;
+    private static final int MAX_PARTS = 32;
 
     /**
      * Stands the parts a rig's properties choose beside its body, and takes away the ones they no
@@ -4408,8 +4408,9 @@ final class JavaPlaySession {
         synchronized (bedrockLock) {
             List<String> wanted = new ArrayList<>();
             for (EndlinkJavaContent.EntityPart part : declared) {
-                Number value = tracked.properties().get(part.property());
-                if (value != null && value.intValue() == part.value() && wanted.size() < MAX_PARTS
+                Number value = part.always() ? null : tracked.properties().get(part.property());
+                boolean chosen = part.always() || (value != null && value.intValue() == part.value());
+                if (chosen && wanted.size() < MAX_PARTS
                         && !wanted.contains(part.model())) {
                     wanted.add(part.model());
                 }
@@ -4475,16 +4476,32 @@ final class JavaPlaySession {
     private byte[] entityItemDisplay(BedrockEntityTracker.Tracked tracked, int entityId, String model)
             throws IOException {
         float factor = Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE);
-        EndlinkJavaContent.EntityTransform transform =
-                content.entityTransform(tracked.backendIdentifier());
-        if (transform == null) {
+        String identifier = tracked.backendIdentifier();
+        EndlinkJavaContent.Rig rig = content.rigOf(identifier);
+        EndlinkJavaContent.EntityTransform transform = content.entityTransform(identifier);
+        if (rig == null && transform == null) {
             return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
         }
         Map<String, Number> values;
         synchronized (bedrockLock) {
             values = new java.util.HashMap<>(tracked.properties());
         }
-        float[][] placed = BedrockMolang.transform(transform, values, tracked.yaw(), factor);
+        float[][] placed = null;
+        if (rig != null) {
+            String limb = model.equals(tracked.itemDisplayModel()) ? content.bodyBone(identifier) : null;
+            for (EndlinkJavaContent.EntityPart part : content.entityParts(identifier)) {
+                if (limb == null && part.model().equals(model)) {
+                    limb = part.bone();
+                }
+            }
+            placed = limb == null ? null
+                    : BedrockMolang.rigTransform(rig, limb, values, tracked.yaw(), factor);
+        } else {
+            placed = BedrockMolang.transform(transform, values, tracked.yaw(), factor);
+        }
+        if (placed == null) {
+            return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
+        }
         return encoder.itemDisplay(entityId, displayCarrierItemId(), model,
                 placed[0], placed[1], placed[2]);
     }
@@ -4492,7 +4509,8 @@ final class JavaPlaySession {
     /** Places the body and every part again, after a property their placement reads has changed. */
     private void sendDisplayTransforms(BedrockEntityTracker.Tracked tracked) {
         if (tracked.itemDisplayModel() == null
-                || content.entityTransform(tracked.backendIdentifier()) == null) {
+                || (content.entityTransform(tracked.backendIdentifier()) == null
+                        && content.rigOf(tracked.backendIdentifier()) == null)) {
             return;
         }
         try {
@@ -4545,9 +4563,10 @@ final class JavaPlaySession {
                     Math.min(BedrockGlyphText.scale(spec, values), MAX_TEXT_DISPLAY_SCALE),
                     TEXT_DISPLAY_LINE_WIDTH,
                     BedrockGlyphText.flipped(spec, values) ? 180F : 0F,
-                    // A backend's positive tilt leans the top away from the reader; a positive turn
-                    // about Java's x brings the top of a display toward whoever reads its front.
-                    -BedrockGlyphText.pitch(spec, values)));
+                    // A backend's positive tilt brings the top toward the reader, so a caption hung
+                    // over the players' heads faces down at them - seen side by side on both
+                    // clients - and a positive turn about Java's x does the same for a display.
+                    BedrockGlyphText.pitch(spec, values)));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw a line of glyph text: " + exception);
         }

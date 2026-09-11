@@ -390,6 +390,8 @@ public final class PluginTestMain {
                 this::entityPropertiesAreReadByName);
         test("a rig's own animation is evaluated against the properties it carries",
                 this::aRigsAnimationIsEvaluated);
+        test("a limb is posed about its own pivot and carried by what it hangs from",
+                this::aLimbIsCarriedDownItsRig);
         System.out.println("EndlinkJava plugin tests passed: " + passed);
     }
 
@@ -539,7 +541,8 @@ public final class PluginTestMain {
     /**
      * The Molang a rig's root animation is written in, evaluated against its properties: a style
      * that cancels the body's yaw, a size, a condition, time at rest, and the quaternion the turn
-     * becomes - negated about y, because Bedrock's positive turn there is clockwise.
+     * becomes - the same sense about y, because the display's frame mirrors z and so undoes
+     * Bedrock's clockwise turn there.
      */
     private void aRigsAnimationIsEvaluated() {
         Map<String, Number> values = Map.of("example:style", 7, "example:size", 2);
@@ -562,10 +565,38 @@ public final class PluginTestMain {
                 new float[] {0, 0, 0}, new String[] {"0", "q.property('example:turn')", "0"},
                 new String[] {"0", "0", "0"}, new String[] {"2", "2", "2"});
         float[][] placed = BedrockMolang.transform(transform, Map.of("example:turn", 90), 0, 1.5F);
-        check(Math.abs(placed[1][1] + Math.sqrt(0.5)) < 1e-5 && Math.abs(placed[1][3] - Math.sqrt(0.5)) < 1e-5,
-                "a Bedrock quarter turn about y is Java's quarter turn the other way");
+        check(Math.abs(placed[1][1] - Math.sqrt(0.5)) < 1e-5 && Math.abs(placed[1][3] - Math.sqrt(0.5)) < 1e-5,
+                "a Bedrock quarter turn about y is a right-handed one in the display's mirrored frame");
         equal(3.0F, placed[2][0], "the animation's size multiplies the size the model is fitted at");
         equal(0F, placed[0][1], "a turn about a pivot at the origin moves nothing");
+    }
+
+    /**
+     * A child's body at half size with an arm raised straight ahead: the arm turns about its
+     * shoulder, the shoulder is carried down by the body's size, and the arm is as small.
+     */
+    private void aLimbIsCarriedDownItsRig() {
+        String[] rest = {"0", "0", "0"};
+        String[] unit = {"1", "1", "1"};
+        EndlinkJavaContent.Rig rig = new EndlinkJavaContent.Rig(Map.of(
+                "body", new EndlinkJavaContent.RigBone(null, new float[] {0, 12, 0}, new float[3],
+                        rest, rest, new String[] {"0.5", "0.5", "0.5"}),
+                "arm", new EndlinkJavaContent.RigBone("body", new float[] {-5, 22, 0}, new float[3],
+                        new String[] {"q.property('example:raise')", "0", "0"}, rest, unit)));
+        float[][] arm = BedrockMolang.rigTransform(rig, "arm", Map.of("example:raise", -90), 0, 2F);
+        check(Math.abs(arm[1][0] + Math.sqrt(0.5)) < 1e-5 && Math.abs(arm[1][3] - Math.sqrt(0.5)) < 1e-5,
+                "a quarter turn about x stays a quarter turn about x");
+        equal(1F, arm[2][1], "the body's size carries down to the arm");
+        // Where the shoulder lands: the arm's own turn keeps it, the body's size pulls it down.
+        double[] shoulder = {-5 / 16.0, 22 / 16.0, 0};
+        double[] turned = {shoulder[0], shoulder[2], -shoulder[1]};
+        double landedY = arm[0][1] + 0.5 * turned[1];
+        double landedZ = arm[0][2] + 0.5 * turned[2];
+        check(Math.abs(arm[0][0] + 0.5 * turned[0] - (-2.5 / 16)) < 1e-5
+                && Math.abs(landedY - 17 / 16.0) < 1e-5 && Math.abs(landedZ) < 1e-5,
+                "the shoulder is where the half-sized body carried it");
+        check(BedrockMolang.rigTransform(rig, "tail", Map.of(), 0, 1F) == null,
+                "a limb the rig does not have is not placed");
     }
 
     private void blockDisplaysFaceTheWayTheBackendTurnedThem() {

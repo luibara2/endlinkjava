@@ -882,13 +882,13 @@ public final class GenerateJavaPackFromBedrock {
                     continue;
                 }
                 String texture = firstValue(Json.get(description, "textures"));
-                if (parts.isEmpty()) {
+                if (parts.isEmpty() && !animates(description)) {
                     entityModelFor(name, shape, texture);
                 } else {
-                    entityPartsFor(name, shape, texture, parts);
+                    writeRig(name, description, geometry, shape, texture, parts,
+                            behaviourProperties.get(name));
                     withParts++;
                 }
-                writeTransforms(name, description, shape, behaviourProperties.get(name));
                 drawn++;
             }
             System.out.println("Read " + files.size() + " entities: " + drawn
@@ -1134,51 +1134,190 @@ public final class GenerateJavaPackFromBedrock {
 
         // -- how a rig's own animation places it -------------------------------------------------
 
-        /** The one bone every other hangs from, or null for a rig with several at the top. */
-        private static Object rootBone(Object geometry) {
-            if (!(Json.get(geometry, "bones") instanceof List<?> bones)) {
-                return null;
-            }
-            Object root = null;
-            for (Object bone : bones) {
-                if (Json.get(bone, "parent") == null) {
-                    if (root != null) {
-                        return null;
-                    }
-                    root = bone;
-                }
-            }
-            return root;
+        /** Whether a client entity runs any animation at all. */
+        private static boolean animates(Object description) {
+            return Json.get(Json.get(description, "scripts"), "animate") instanceof List<?> animate
+                    && !animate.isEmpty();
         }
 
-        private static final Pattern ENUM_COMPARISON = Pattern.compile(
-                "(q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*(?:==|!=)\\s*)'([^']*)'");
+        private static String boneName(Object bone) {
+            return String.valueOf(Json.get(bone, "name")).toLowerCase(Locale.ROOT);
+        }
+
+        /** Rigs already written: several entities share one geometry and one set of animations. */
+        private final Set<String> rigsWritten = new LinkedHashSet<>();
 
         /**
-         * How the rig's own animations turn, move and size it as a whole, as mapping lines the proxy
-         * evaluates against the entity's real property values.
+         * A rig drawn limb by limb, so that its pose can be.
          *
-         * <p>Only the root bone's channels are carried, and only for a rig that has one root: those
-         * move everything, which a display can do; anything below it is a pose, which a display
-         * cannot. Several animations on the root add their turns and moves and multiply their
-         * sizes, and one run under a condition contributes only while it holds. An enum is compared
-         * by name in Molang and travels as its position, so each name is replaced by that position
-         * here, out of the behaviour pack's declaration.
+         * <p>A display is one rigid model, and a posed NPC is not rigid: its arms are turned about
+         * their shoulders, its head about its neck, a child's body scaled about its hips. So the rig
+         * is cut into <em>limbs</em> - every bone at the top, every bone an animation moves, and every
+         * bone the geometry itself turns - and each limb is a model of its own, per part condition,
+         * with its turn taken out of the elements. The limb tree is written once per rig
+         * ({@code rig-bone}, {@code rig-rotation}, {@code rig-position}, {@code rig-size}); the proxy
+         * composes each limb's transform down that tree with the entity's own property values and
+         * stands each model's display where its limb has been carried. A turn about two axes, which a
+         * Java element cannot take and was dropped before, is exact this way.
          */
-        private void writeTransforms(String identifier, Object description, Object geometry,
-                Map<String, Object> properties) {
-            Object root = rootBone(geometry);
-            if (root == null
-                    || !(Json.get(Json.get(description, "scripts"), "animate") instanceof List<?> animate)
-                    || !(Json.get(description, "animations") instanceof Map<?, ?> named)) {
-                return;
+        private void writeRig(String identifier, Object description, String geometryName,
+                Object geometry, String texture, PartPlan plan, Map<String, Object> properties) {
+            List<?> bones = Json.get(geometry, "bones") instanceof List<?> list ? list : List.of();
+            Map<String, Object> byName = new LinkedHashMap<>();
+            for (Object bone : bones) {
+                byName.putIfAbsent(boneName(bone), bone);
             }
-            String rootName = String.valueOf(Json.get(root, "name"));
-            List<String> rotation = new ArrayList<>(List.of("0", "0", "0"));
-            List<String> position = new ArrayList<>(List.of("0", "0", "0"));
-            List<String> size = new ArrayList<>(List.of("1", "1", "1"));
+            Map<String, List<List<String>>> channels = animationChannels(description);
+            Set<String> limbs = new LinkedHashSet<>();
+            for (Object bone : bones) {
+                String name = boneName(bone);
+                Object parent = Json.get(bone, "parent");
+                double[] rest = doubles(Json.get(bone, "rotation"), 3);
+                if (parent == null
+                        || !byName.containsKey(String.valueOf(parent).toLowerCase(Locale.ROOT))
+                        || rest[0] != 0 || rest[1] != 0 || rest[2] != 0
+                        || channels.containsKey(name)) {
+                    limbs.add(name);
+                }
+            }
+            Map<String, List<Object>> groups = new LinkedHashMap<>();
+            for (Object bone : bones) {
+                boolean drawn = true;
+                String chosen = null;
+                String limb = null;
+                Object at = bone;
+                for (int depth = 0; at != null && depth < 64; depth++) {
+                    String name = boneName(at);
+                    Rule rule = plan.ruleFor(name);
+                    if (!rule.conditional() && !rule.shown()) {
+                        drawn = false;
+                        break;
+                    }
+                    if (rule.conditional() && chosen == null) {
+                        chosen = rule.property() + "=" + rule.value();
+                    }
+                    if (limb == null && limbs.contains(name)) {
+                        limb = name;
+                    }
+                    Object parent = Json.get(at, "parent");
+                    at = parent == null ? null
+                            : byName.get(String.valueOf(parent).toLowerCase(Locale.ROOT));
+                }
+                if (!drawn || limb == null) {
+                    continue;
+                }
+                Map<String, Object> copy = new LinkedHashMap<>();
+                if (bone instanceof Map<?, ?> map) {
+                    map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                }
+                // Its turn rides on the limb's transform, composed down the rig by the proxy.
+                copy.remove("rotation");
+                groups.computeIfAbsent((chosen == null ? "" : chosen) + "@" + limb,
+                        key -> new ArrayList<>()).add(copy);
+            }
+
+            double[] bounds = Geometry.bounds(geometry);
+            int factor = factorFor(bounds);
+            String name = sanitise(identifier.replace(':', '_'));
+            String rig = sanitise(String.valueOf(geometryName) + "_" + Integer.toHexString(
+                    String.valueOf(Json.get(description, "animations")).hashCode() * 31
+                            + String.valueOf(Json.get(Json.get(description, "scripts"), "animate"))
+                                    .hashCode())).replace('.', '_');
+            mappingLines.add("entity." + identifier + " = display");
+            mappingLines.add("entity-rig." + identifier + " = " + rig);
+            if (factor != 1) {
+                mappingLines.add("entity-scale." + identifier + " = " + factor);
+            }
+            boolean body = false;
+            int parts = 0;
+            for (Map.Entry<String, List<Object>> group : groups.entrySet()) {
+                Object shape = withBones(geometry, group.getValue());
+                if (!hasCubes(shape)) {
+                    continue;
+                }
+                int split = group.getKey().lastIndexOf('@');
+                String condition = group.getKey().substring(0, split);
+                String limb = group.getKey().substring(split + 1);
+                String model = name + "__" + sanitise(limb) + (condition.isEmpty() ? ""
+                        : "__" + sanitise(condition.replace(':', '_').replace('=', '_')
+                                .replace('-', 'm')));
+                writeEntityModel(model, shape, texture, factor);
+                if (!body && condition.isEmpty()) {
+                    mappingLines.add("entity-model." + identifier + " = " + options.namespace()
+                            + ":" + model);
+                    mappingLines.add("entity-model-bone." + identifier + " = " + limb);
+                    body = true;
+                } else {
+                    mappingLines.add("entity-part." + identifier + "[" + condition + "@" + limb
+                            + "] = " + options.namespace() + ":" + model + " " + limb);
+                    parts++;
+                }
+            }
+            if (!body) {
+                // Something has to stand where the entity stands; a model of nothing does.
+                String none = name + "__none";
+                writeEntityModel(none, withBones(geometry, List.of()), texture, factor);
+                mappingLines.add("entity-model." + identifier + " = " + options.namespace() + ":"
+                        + none);
+            }
+            writeHitbox(identifier, bounds);
+            if (rigsWritten.add(rig)) {
+                writeRigBones(rig, byName, limbs, channels, properties);
+            }
+            note(identifier + " is drawn as " + limbs.size() + " limbs of rig " + rig + " and "
+                    + parts + " parts beside its body");
+        }
+
+        /** The limb tree of one rig: each limb's parent limb, pivot, rest turn and animation. */
+        private void writeRigBones(String rig, Map<String, Object> byName, Set<String> limbs,
+                Map<String, List<List<String>>> channels, Map<String, Object> properties) {
+            for (String limb : limbs) {
+                Object bone = byName.get(limb);
+                String parent = "-";
+                Object up = Json.get(bone, "parent");
+                for (int depth = 0; up != null && depth < 64; depth++) {
+                    String above = String.valueOf(up).toLowerCase(Locale.ROOT);
+                    if (limbs.contains(above)) {
+                        parent = above;
+                        break;
+                    }
+                    up = Json.get(byName.get(above), "parent");
+                }
+                double[] pivot = doubles(Json.get(bone, "pivot"), 3);
+                double[] rest = doubles(Json.get(bone, "rotation"), 3);
+                mappingLines.add("rig-bone." + rig + "." + limb + " = " + parent + " " + pivot[0] + " "
+                        + pivot[1] + " " + pivot[2] + " " + rest[0] + " " + rest[1] + " " + rest[2]);
+                List<List<String>> own = channels.get(limb);
+                if (own == null) {
+                    continue;
+                }
+                if (!own.get(0).equals(List.of("0", "0", "0"))) {
+                    mappingLines.add("rig-rotation." + rig + "." + limb + " = "
+                            + channel(own.get(0), properties));
+                }
+                if (!own.get(1).equals(List.of("0", "0", "0"))) {
+                    mappingLines.add("rig-position." + rig + "." + limb + " = "
+                            + channel(own.get(1), properties));
+                }
+                if (!own.get(2).equals(List.of("1", "1", "1"))) {
+                    mappingLines.add("rig-size." + rig + "." + limb + " = "
+                            + channel(own.get(2), properties));
+                }
+            }
+        }
+
+        /**
+         * Every bone the entity's animations move, with its turn, move and size as expressions:
+         * turns and moves summed and sizes multiplied across the animate list, an animation that
+         * runs under a condition contributing only while it holds.
+         */
+        private Map<String, List<List<String>>> animationChannels(Object description) {
+            Map<String, List<List<String>>> channels = new LinkedHashMap<>();
+            if (!(Json.get(Json.get(description, "scripts"), "animate") instanceof List<?> animate)
+                    || !(Json.get(description, "animations") instanceof Map<?, ?> named)) {
+                return channels;
+            }
             Map<String, Object> animations = readAnimations();
-            boolean any = false;
             for (Object entry : animate) {
                 String shortName;
                 String condition = null;
@@ -1193,36 +1332,34 @@ public final class GenerateJavaPackFromBedrock {
                 }
                 Object id = named.get(shortName);
                 Object bones = id == null ? null : Json.get(animations.get(String.valueOf(id)), "bones");
-                Object bone = null;
-                if (bones instanceof Map<?, ?> byBone) {
-                    for (Map.Entry<?, ?> candidate : byBone.entrySet()) {
-                        if (String.valueOf(candidate.getKey()).equalsIgnoreCase(rootName)) {
-                            bone = candidate.getValue();
-                        }
-                    }
-                }
-                if (bone == null) {
+                if (!(bones instanceof Map<?, ?> byBone)) {
                     continue;
                 }
-                any |= accumulate(rotation, Json.get(bone, "rotation"), condition, false);
-                any |= accumulate(position, Json.get(bone, "position"), condition, false);
-                any |= accumulate(size, Json.get(bone, "scale"), condition, true);
+                for (Map.Entry<?, ?> bone : byBone.entrySet()) {
+                    String name = String.valueOf(bone.getKey()).toLowerCase(Locale.ROOT);
+                    List<List<String>> own = channels.computeIfAbsent(name, key -> List.of(
+                            new ArrayList<>(List.of("0", "0", "0")),
+                            new ArrayList<>(List.of("0", "0", "0")),
+                            new ArrayList<>(List.of("1", "1", "1"))));
+                    accumulate(own.get(0), Json.get(bone.getValue(), "rotation"), condition, false);
+                    accumulate(own.get(1), Json.get(bone.getValue(), "position"), condition, false);
+                    accumulate(own.get(2), Json.get(bone.getValue(), "scale"), condition, true);
+                }
             }
-            if (!any) {
-                return;
-            }
-            double[] pivot = doubles(Json.get(root, "pivot"), 3);
-            mappingLines.add("entity-pivot." + identifier + " = " + String.format(Locale.ROOT,
-                    "%s %s %s", pivot[0], pivot[1], pivot[2]));
-            mappingLines.add("entity-rotation." + identifier + " = " + channel(rotation, properties));
-            mappingLines.add("entity-position." + identifier + " = " + channel(position, properties));
-            mappingLines.add("entity-size." + identifier + " = " + channel(size, properties));
+            channels.values().removeIf(own -> own.get(0).equals(List.of("0", "0", "0"))
+                    && own.get(1).equals(List.of("0", "0", "0"))
+                    && own.get(2).equals(List.of("1", "1", "1")));
+            return channels;
         }
+
+        private static final Pattern ENUM_COMPARISON = Pattern.compile(
+                "(q(?:uery)?\\.property\\(\\s*'([^']+)'\\s*\\)\\s*(?:==|!=)\\s*)'([^']*)'");
 
         /** Folds one animation's value for a channel into the running expression for each axis. */
         private static boolean accumulate(List<String> axes, Object value, String condition,
                 boolean multiply) {
-            if (value == null) {
+            if (value == null || value instanceof Map<?, ?>) {
+                // A keyframed channel is a timeline, not an expression; at rest it is not carried.
                 return false;
             }
             List<Object> terms = new ArrayList<>();

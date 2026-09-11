@@ -87,11 +87,32 @@ what an entity is called.
 
 **A rig whose render controller shows bones by a property value is split, not refused.** A
 kitbash rig names each variant's bones in `part_visibility` as `q.property('P') == N` (or an enum
-compared by name, which becomes the index the behaviour pack declares for it). It becomes a body -
-every bone no condition hides - and one model per (property, value), each written as
-`entity-part.<id>[P=N] = <model>`; the proxy stands the parts whose values an entity carries on
-the body's own spot. A geometry chosen by an expression, arithmetic in a condition, or two
-controllers each hiding bones is still refused.
+compared by name, which becomes the index the behaviour pack declares for it). A geometry chosen
+by an expression, arithmetic in a condition, or two controllers each hiding bones is still
+refused.
+
+**A rig that animates, or shows bones by property, is cut into limbs.** A display is one rigid
+model and a posed NPC is not rigid, so every bone at the top, every bone an animation moves and
+every bone the geometry itself turns starts a limb, and each limb is a model of its own per part
+condition, with its turn taken out of the cubes. The mapping names the rig and its limb tree:
+
+```
+entity-rig.<id> = <rig>
+entity-model.<id> = <model of the body's limb>      entity-model-bone.<id> = <limb>
+entity-part.<id>[P=N@<limb>] = <model> <limb>       drawn while P is N
+entity-part.<id>[@<limb>] = <model> <limb>          always drawn
+rig-bone.<rig>.<limb> = <parent limb, or -> px py pz rx ry rz
+rig-rotation.<rig>.<limb> = e1 ,, e2 ,, e3          likewise rig-position and rig-size
+```
+
+Each limb's expressions are every animation in the `animate` list that moves it, turns and moves
+summed and sizes multiplied, each kept under its own condition, enum names turned into indices.
+The proxy composes each limb's transform down the tree with `BedrockMolang` against the entity's
+real values and stands every model where its limb has been carried. Time is zero, so an idle or a
+swing is at rest, while a pose, a held tool's grip and a child's sizes are drawn. Bedrock turns
+clockwise about x and y and anticlockwise about z in its own frame; the display's frame mirrors z,
+so all three are plain right-handed turns there, applied x, then y, then z - checked against a
+Bedrock client on the hub's tilted captions, which turn by the same rule.
 
 **A line of glyph text becomes Java text.** When every render controller of an entity picks its
 geometry as `Array.g[math.mod(q.property('slot'), M)]`, the entity is a row of characters: the
@@ -100,10 +121,9 @@ sampled from each colour's texture, and what each glyph index means is printable
 plus any `SYMBOLS` table in the behaviour pack's scripts. The mapping gets `entity-text*` lines,
 and a flip bit and a tilt read off the entity's own animation.
 
-**A rig's root-bone animation is carried as Molang.** For a rig with a single root bone, that
-bone's rotation, position and scale expressions across the entity's `animate` list become
-`entity-pivot`, `entity-rotation`, `entity-position` and `entity-size` lines, which the proxy
-evaluates against the entity's real property values.
+An older mapping's `entity-pivot`, `entity-rotation`, `entity-position` and `entity-size` lines,
+which carried a single root bone's animation, are still read, by the same rule; the converter no
+longer writes them, since a rig's root is a limb like any other.
 
 **Entity models are written mirrored in x** - where each cube stands, and the sense of its
 rotation, but not its face textures - because Java draws a display through a half turn that

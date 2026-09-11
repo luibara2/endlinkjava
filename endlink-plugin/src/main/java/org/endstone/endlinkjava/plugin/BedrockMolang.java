@@ -66,18 +66,18 @@ final class BedrockMolang {
     /**
      * A display's translation, rotation and scale, from a rig's root animation.
      *
-     * <p>Bedrock turns a bone about its pivot, clockwise-positive about x and y, so both are negated
-     * into the right-handed turns a display's quaternion takes; the bone is turned about y, then x,
-     * then z. The pivot is carried by the translation, since a display turns about its own origin,
-     * which is the rig's.
+     * <p>Bedrock turns a bone about its pivot clockwise about x and y and anticlockwise about z in its
+     * own frame; the display's frame mirrors z, which makes all three plain right-handed turns there,
+     * applied about x, then y, then z - exactly as {@link #rigTransform} turns a limb. The pivot is
+     * carried by the translation, since a display turns about its own origin, which is the rig's.
      *
      * @param factor the scale the model is drawn at before any animation, which fits Java's bounds
      * @return {@code {translation xyz, rotation xyzw, scale xyz}}
      */
     static float[][] transform(EndlinkJavaContent.EntityTransform spec, Map<String, Number> values,
             double bodyYaw, float factor) {
-        double rx = -evaluate(spec.rotation()[0], values, bodyYaw, 0);
-        double ry = -evaluate(spec.rotation()[1], values, bodyYaw, 0);
+        double rx = evaluate(spec.rotation()[0], values, bodyYaw, 0);
+        double ry = evaluate(spec.rotation()[1], values, bodyYaw, 0);
         double rz = evaluate(spec.rotation()[2], values, bodyYaw, 0);
         double[] size = new double[3];
         for (int axis = 0; axis < 3; axis++) {
@@ -91,7 +91,7 @@ final class BedrockMolang {
                     / 16.0;
         }
         move[2] = -move[2];
-        double[] turn = multiply(multiply(axis(0, 1, 0, ry), axis(1, 0, 0, rx)), axis(0, 0, 1, rz));
+        double[] turn = multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, ry)), axis(1, 0, 0, rx));
         double[] pivot = {spec.pivot()[0] / 16.0, spec.pivot()[1] / 16.0, -spec.pivot()[2] / 16.0};
         double[] turnedPivot = rotate(turn,
                 new double[] {pivot[0] * size[0], pivot[1] * size[1], pivot[2] * size[2]});
@@ -103,6 +103,167 @@ final class BedrockMolang {
                 translation,
                 {(float) turn[0], (float) turn[1], (float) turn[2], (float) turn[3]},
                 {(float) (factor * size[0]), (float) (factor * size[1]), (float) (factor * size[2])}};
+    }
+
+    /**
+     * One limb of a rig, carried down its limb tree: a display's translation, rotation and scale.
+     *
+     * <p>Each limb turns, moves and sizes about its own pivot, and whatever it hangs from carries it
+     * along, as Bedrock draws a bone. A point of the rig lands in the display's own frame at
+     * {@code (x, y, -z)}; Bedrock turns clockwise about x and y and anticlockwise about z in its own
+     * frame, and that mirror makes all three plain right-handed turns in the display's, applied
+     * about x, then y, then z. The rest turn the geometry gives a bone adds to its animation's.
+     *
+     * <p>Sizes that differ by axis under a turned child are not a turn and a size any more; the
+     * nearest turn and the size along each axis are what a display can take, and are what is sent.
+     *
+     * @return {@code {translation xyz, rotation xyzw, scale xyz}}, or null for a limb the rig lacks
+     */
+    static float[][] rigTransform(EndlinkJavaContent.Rig rig, String limb, Map<String, Number> values,
+            double bodyYaw, float factor) {
+        List<EndlinkJavaContent.RigBone> chain = new ArrayList<>();
+        String at = limb;
+        while (at != null && chain.size() < MAX_DEPTH) {
+            EndlinkJavaContent.RigBone bone = rig.bones().get(at);
+            if (bone == null) {
+                break;
+            }
+            chain.add(bone);
+            at = bone.parent();
+        }
+        if (chain.isEmpty()) {
+            return null;
+        }
+        double[] matrix = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+        for (int index = chain.size() - 1; index >= 0; index--) {
+            matrix = compose(matrix, local(chain.get(index), values, bodyYaw));
+        }
+        double[] scale = new double[3];
+        double[][] columns = new double[3][];
+        for (int axis = 0; axis < 3; axis++) {
+            double[] column = {matrix[axis], matrix[3 + axis], matrix[6 + axis]};
+            scale[axis] = Math.sqrt(column[0] * column[0] + column[1] * column[1] + column[2] * column[2]);
+            columns[axis] = column;
+        }
+        double[] turn = scale[0] < 1e-6 || scale[1] < 1e-6 || scale[2] < 1e-6
+                ? new double[] {0, 0, 0, 1}
+                : quaternion(orthonormal(columns));
+        return new float[][] {
+                {(float) matrix[9], (float) matrix[10], (float) matrix[11]},
+                {(float) turn[0], (float) turn[1], (float) turn[2], (float) turn[3]},
+                {(float) (factor * scale[0]), (float) (factor * scale[1]), (float) (factor * scale[2])}};
+    }
+
+    /** One limb's own turn, move and size about its pivot, in the display's frame. */
+    private static double[] local(EndlinkJavaContent.RigBone bone, Map<String, Number> values,
+            double bodyYaw) {
+        double rx = bone.rest()[0] + evaluate(bone.rotation()[0], values, bodyYaw, 0);
+        double ry = bone.rest()[1] + evaluate(bone.rotation()[1], values, bodyYaw, 0);
+        double rz = bone.rest()[2] + evaluate(bone.rotation()[2], values, bodyYaw, 0);
+        double[] turn = rotation(multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, ry)),
+                axis(1, 0, 0, rx)));
+        double[] size = new double[3];
+        double[] move = new double[3];
+        for (int index = 0; index < 3; index++) {
+            size[index] = Math.max(0, Math.min(16, evaluate(bone.size()[index], values, bodyYaw, 1)));
+            move[index] = Math.max(-256, Math.min(256,
+                    evaluate(bone.position()[index], values, bodyYaw, 0))) / 16.0;
+        }
+        move[2] = -move[2];
+        double[] pivot = {bone.pivot()[0] / 16.0, bone.pivot()[1] / 16.0, -bone.pivot()[2] / 16.0};
+        double[] matrix = new double[12];
+        for (int row = 0; row < 3; row++) {
+            for (int column = 0; column < 3; column++) {
+                matrix[row * 3 + column] = turn[row * 3 + column] * size[column];
+            }
+        }
+        for (int row = 0; row < 3; row++) {
+            matrix[9 + row] = pivot[row] + move[row] - (matrix[row * 3] * pivot[0]
+                    + matrix[row * 3 + 1] * pivot[1] + matrix[row * 3 + 2] * pivot[2]);
+        }
+        return matrix;
+    }
+
+    /** {@code a} after {@code b}: a 3x3 matrix, row by row, then a translation. */
+    private static double[] compose(double[] a, double[] b) {
+        double[] out = new double[12];
+        for (int row = 0; row < 3; row++) {
+            for (int column = 0; column < 3; column++) {
+                out[row * 3 + column] = a[row * 3] * b[column] + a[row * 3 + 1] * b[3 + column]
+                        + a[row * 3 + 2] * b[6 + column];
+            }
+            out[9 + row] = a[row * 3] * b[9] + a[row * 3 + 1] * b[10] + a[row * 3 + 2] * b[11]
+                    + a[9 + row];
+        }
+        return out;
+    }
+
+    /** A unit quaternion as a 3x3 matrix, row by row. */
+    private static double[] rotation(double[] q) {
+        double x = q[0];
+        double y = q[1];
+        double z = q[2];
+        double w = q[3];
+        return new double[] {
+                1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)};
+    }
+
+    /** Three columns made unit and square to one another, as a 3x3 matrix row by row. */
+    private static double[] orthonormal(double[][] columns) {
+        double[] x = normal(columns[0]);
+        double[] y = columns[1].clone();
+        double along = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+        for (int index = 0; index < 3; index++) {
+            y[index] -= along * x[index];
+        }
+        y = normal(y);
+        double[] z = {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+        return new double[] {x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]};
+    }
+
+    private static double[] normal(double[] vector) {
+        double length = Math.sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+        return length < 1e-9 ? new double[] {0, 0, 0}
+                : new double[] {vector[0] / length, vector[1] / length, vector[2] / length};
+    }
+
+    /** A rotation matrix, row by row, as a unit quaternion. */
+    private static double[] quaternion(double[] m) {
+        double trace = m[0] + m[4] + m[8];
+        double x;
+        double y;
+        double z;
+        double w;
+        if (trace > 0) {
+            double s = Math.sqrt(trace + 1) * 2;
+            w = s / 4;
+            x = (m[7] - m[5]) / s;
+            y = (m[2] - m[6]) / s;
+            z = (m[3] - m[1]) / s;
+        } else if (m[0] > m[4] && m[0] > m[8]) {
+            double s = Math.sqrt(1 + m[0] - m[4] - m[8]) * 2;
+            w = (m[7] - m[5]) / s;
+            x = s / 4;
+            y = (m[1] + m[3]) / s;
+            z = (m[2] + m[6]) / s;
+        } else if (m[4] > m[8]) {
+            double s = Math.sqrt(1 + m[4] - m[0] - m[8]) * 2;
+            w = (m[2] - m[6]) / s;
+            x = (m[1] + m[3]) / s;
+            y = s / 4;
+            z = (m[5] + m[7]) / s;
+        } else {
+            double s = Math.sqrt(1 + m[8] - m[0] - m[4]) * 2;
+            w = (m[3] - m[1]) / s;
+            x = (m[2] + m[6]) / s;
+            y = (m[5] + m[7]) / s;
+            z = s / 4;
+        }
+        double length = Math.sqrt(x * x + y * y + z * z + w * w);
+        return length < 1e-9 ? new double[] {0, 0, 0, 1}
+                : new double[] {x / length, y / length, z / length, w / length};
     }
 
     private static double[] axis(double x, double y, double z, double degrees) {

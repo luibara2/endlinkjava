@@ -96,7 +96,28 @@ final class EndlinkJavaContent {
      * <p>What the converter writes for a kitbash geometry - one rig carrying every tool, hat or
      * animal a server has, with each variant's bones shown by one property value.
      */
-    record EntityPart(String property, int value, String model) {
+    record EntityPart(String property, int value, String model, String bone) {
+        /** Whether it is drawn whatever the entity's properties say - a limb of the body. */
+        boolean always() {
+            return property == null;
+        }
+    }
+
+    /**
+     * One limb of a rig: the limb it hangs from ({@code null} at the top), its pivot and rest turn
+     * in Bedrock model units and degrees, and its animation as three Molang expressions a channel.
+     */
+    record RigBone(String parent, float[] pivot, float[] rest, String[] rotation, String[] position,
+            String[] size) {
+    }
+
+    /** A rig's limb tree, by lower-case bone name. */
+    record Rig(Map<String, RigBone> bones) {
+    }
+
+    /** Which rig each entity is drawn with, the rigs, and the limb each entity's body model is. */
+    record Rigs(Map<String, String> byEntity, Map<String, Rig> rigs, Map<String, String> bodyBones) {
+        static final Rigs NONE = new Rigs(Map.of(), Map.of(), Map.of());
     }
 
     /**
@@ -140,6 +161,7 @@ final class EndlinkJavaContent {
     private final Map<String, List<EntityPart>> entityParts;
     private final Map<String, TextSpec> entityTexts;
     private final Map<String, EntityTransform> entityTransforms;
+    private final Rigs rigs;
     private final String defaultBlock;
     private final String defaultItem;
     private final String defaultEntity;
@@ -159,6 +181,7 @@ final class EndlinkJavaContent {
             Map<String, List<EntityPart>> entityParts,
             Map<String, TextSpec> entityTexts,
             Map<String, EntityTransform> entityTransforms,
+            Rigs rigs,
             String defaultBlock,
             String defaultItem,
             String defaultEntity,
@@ -176,6 +199,7 @@ final class EndlinkJavaContent {
         this.entityParts = entityParts;
         this.entityTexts = entityTexts;
         this.entityTransforms = entityTransforms;
+        this.rigs = rigs;
         this.defaultBlock = defaultBlock;
         this.defaultItem = defaultItem;
         this.defaultEntity = defaultEntity;
@@ -200,7 +224,7 @@ final class EndlinkJavaContent {
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
         return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Rigs.NONE,
                 DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
 
@@ -388,6 +412,12 @@ final class EndlinkJavaContent {
         Map<String, String> transformRotations = new HashMap<>();
         Map<String, String> transformPositions = new HashMap<>();
         Map<String, String> transformSizes = new HashMap<>();
+        Map<String, String> entityRigs = new HashMap<>();
+        Map<String, String> bodyBones = new HashMap<>();
+        Map<String, String> rigBones = new HashMap<>();
+        Map<String, String> rigRotations = new HashMap<>();
+        Map<String, String> rigPositions = new HashMap<>();
+        Map<String, String> rigSizes = new HashMap<>();
         String defaultBlock = DEFAULT_BLOCK;
         String defaultItem = DEFAULT_ITEM;
         String defaultEntity = DEFAULT_ENTITY;
@@ -457,6 +487,19 @@ final class EndlinkJavaContent {
                     textFlips.put(name.substring("entity-text-flip.".length()), value);
                 } else if (name.startsWith("entity-text-pitch.")) {
                     textPitches.put(name.substring("entity-text-pitch.".length()), value);
+                } else if (name.startsWith("entity-rig.")) {
+                    entityRigs.put(name.substring("entity-rig.".length()), value);
+                } else if (name.startsWith("entity-model-bone.")) {
+                    bodyBones.put(name.substring("entity-model-bone.".length()),
+                            value.toLowerCase(Locale.ROOT));
+                } else if (name.startsWith("rig-bone.")) {
+                    rigBones.put(name.substring("rig-bone.".length()), value);
+                } else if (name.startsWith("rig-rotation.")) {
+                    rigRotations.put(name.substring("rig-rotation.".length()), value);
+                } else if (name.startsWith("rig-position.")) {
+                    rigPositions.put(name.substring("rig-position.".length()), value);
+                } else if (name.startsWith("rig-size.")) {
+                    rigSizes.put(name.substring("rig-size.".length()), value);
                 } else if (name.startsWith("entity-pivot.")) {
                     transformPivots.put(name.substring("entity-pivot.".length()), value);
                 } else if (name.startsWith("entity-rotation.")) {
@@ -510,6 +553,40 @@ final class EndlinkJavaContent {
                     axes(transformPositions.get(identifier), "0"),
                     axes(transformSizes.get(identifier), "1")));
         }
+        Map<String, Map<String, RigBone>> rigTrees = new HashMap<>();
+        for (Map.Entry<String, String> bone : rigBones.entrySet()) {
+            int dot = bone.getKey().indexOf('.');
+            String[] parts = bone.getValue().trim().split("\\s+");
+            if (dot <= 0 || parts.length != 7) {
+                note(notes, "rig-bone." + bone.getKey() + " is unreadable and was ignored");
+                continue;
+            }
+            String key = bone.getKey();
+            float[] numbers = new float[6];
+            try {
+                for (int index = 0; index < 6; index++) {
+                    numbers[index] = Float.parseFloat(parts[index + 1]);
+                }
+            } catch (NumberFormatException exception) {
+                note(notes, "rig-bone." + key + " is unreadable and was ignored");
+                continue;
+            }
+            Map<String, RigBone> tree = rigTrees.computeIfAbsent(key.substring(0, dot),
+                    rig -> new HashMap<>());
+            if (tree.size() < MAX_PARTS_PER_ENTITY) {
+                tree.put(key.substring(dot + 1).toLowerCase(Locale.ROOT), new RigBone(
+                        parts[0].equals("-") ? null : parts[0].toLowerCase(Locale.ROOT),
+                        new float[] {numbers[0], numbers[1], numbers[2]},
+                        new float[] {numbers[3], numbers[4], numbers[5]},
+                        axes(rigRotations.get(key), "0"),
+                        axes(rigPositions.get(key), "0"),
+                        axes(rigSizes.get(key), "1")));
+            }
+        }
+        Map<String, Rig> frozenRigs = new HashMap<>();
+        rigTrees.forEach((rig, tree) -> frozenRigs.put(rig, new Rig(Map.copyOf(tree))));
+        Rigs loadedRigs = new Rigs(Map.copyOf(entityRigs), Map.copyOf(frozenRigs),
+                Map.copyOf(bodyBones));
         Map<String, List<EntityPart>> frozenParts = new HashMap<>();
         entityParts.forEach((identifier, parts) -> frozenParts.put(identifier, List.copyOf(parts)));
         return new EndlinkJavaContent(
@@ -517,6 +594,7 @@ final class EndlinkJavaContent {
                 Map.copyOf(entityModels), Map.copyOf(entityScales), Map.copyOf(entityHitboxes),
                 Map.copyOf(blockModels), Map.copyOf(blockYaws),
                 Map.copyOf(frozenParts), Map.copyOf(entityTexts), Map.copyOf(entityTransforms),
+                loadedRigs,
                 defaultBlock, defaultItem, defaultEntity,
                 readResourcePack(packs.resolve(PACK_FILE), notes),
                 List.copyOf(notes));
@@ -773,21 +851,50 @@ final class EndlinkJavaContent {
         return pivot;
     }
 
-    /** {@code identifier[property=value]} and a model, or null when the key is not that shape. */
-    private static EntityPart entityPart(String key, String model) {
+    /** The rig an entity is drawn limb by limb with, or null for one drawn whole. */
+    Rig rigOf(String identifier) {
+        String rig = identifier == null ? null : rigs.byEntity().get(identifier);
+        return rig == null ? null : rigs.rigs().get(rig);
+    }
+
+    /** The limb an entity's body model is, or null. */
+    String bodyBone(String identifier) {
+        return identifier == null ? null : rigs.bodyBones().get(identifier);
+    }
+
+    /**
+     * {@code identifier[property=value@limb]} or {@code identifier[@limb]} and a model with its
+     * limb after it, or null when the key is not that shape. With no condition the part is always
+     * drawn: it is a limb of the body.
+     */
+    private static EntityPart entityPart(String key, String value) {
         int open = key.indexOf('[');
         int close = key.lastIndexOf(']');
         if (open <= 0 || close != key.length() - 1) {
             return null;
         }
         String inside = key.substring(open + 1, close);
+        String bone = null;
+        int at = inside.lastIndexOf('@');
+        if (at >= 0) {
+            bone = inside.substring(at + 1).trim().toLowerCase(Locale.ROOT);
+            inside = inside.substring(0, at);
+        }
+        String[] tokens = value.trim().split("\\s+");
+        String model = tokens[0];
+        if (tokens.length > 1) {
+            bone = tokens[1].toLowerCase(Locale.ROOT);
+        }
+        if (inside.isBlank()) {
+            return new EntityPart(null, 0, model, bone);
+        }
         int equals = inside.lastIndexOf('=');
         if (equals <= 0) {
             return null;
         }
         try {
             return new EntityPart(inside.substring(0, equals).trim(),
-                    Integer.parseInt(inside.substring(equals + 1).trim()), model);
+                    Integer.parseInt(inside.substring(equals + 1).trim()), model, bone);
         } catch (NumberFormatException exception) {
             return null;
         }
