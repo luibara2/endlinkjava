@@ -34,7 +34,8 @@ record EndlinkJavaConfig(
         int resourcePackPort,
         String resourcePackBindAddress,
         String resourcePackUrl,
-        boolean resourcePackRequired
+        boolean resourcePackRequired,
+        String captureDirectory
 ) {
     static final String FILE_NAME = "config.properties";
 
@@ -205,7 +206,8 @@ record EndlinkJavaConfig(
                 integer(values, "resource-pack-port", DEFAULT_RESOURCE_PACK_PORT),
                 property(values, "resource-pack-bind-address", ""),
                 property(values, "resource-pack-url", ""),
-                bool(values, "resource-pack-required", true)
+                bool(values, "resource-pack-required", true),
+                property(values, "capture-directory", "")
         );
     }
 

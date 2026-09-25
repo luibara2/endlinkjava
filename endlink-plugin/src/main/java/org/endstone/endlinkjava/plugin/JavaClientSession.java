@@ -23,6 +23,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.DecodedServerbound;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.EncryptionResponse;
@@ -175,8 +176,13 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                     readDecoded(PRE_AUTH_FRAME_BYTES),
                     "handshake"
             );
+            java.util.Optional<JavaWireVersion> spoken =
+                    JavaWireVersion.forProtocol(handshake.protocolVersion());
             if (handshake.intent() == HandshakeIntent.STATUS) {
                 state.selectStatus();
+                // Answered in the client's own release when this build speaks it, so the server list
+                // shows it as compatible, and in the newest otherwise, so it names what to run.
+                encoder.useWire(spoken.isPresent() ? spoken.get() : JavaWireVersion.newest());
                 handleStatus();
                 closeReason = "Status query complete";
             } else {
@@ -186,6 +192,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                     closeReason = wrongVersion;
                     tryDisconnect(closeReason);
                 } else {
+                    encoder.useWire(spoken.get());
+                    decoder.useWire(spoken.get());
                     handleLogin(handshake);
                     closeReason = LEAVE_REASON;
                 }
@@ -257,13 +265,20 @@ final class JavaClientSession implements Runnable, AutoCloseable {
      * <p>This is also the first thing anyone testing with a client that is not 26.2 will hit, and a
      * reset with no reason is an hour of looking in the wrong place.
      */
-    private String unsupportedProtocolMessage(Handshake handshake) {
-        if (handshake.protocolVersion() == LatestJavaProtocolAdapter.PROTOCOL_VERSION) {
+    private String unsupportedProtocolMessage(Handshake handshake) throws JavaProtocolException {
+        if (JavaWireVersion.forProtocol(handshake.protocolVersion()).isPresent()) {
             return null;
         }
-        return "This server needs Minecraft " + LatestJavaProtocolAdapter.MINECRAFT_VERSION
-                + " (protocol " + LatestJavaProtocolAdapter.PROTOCOL_VERSION
-                + "); you connected with protocol " + handshake.protocolVersion();
+        StringBuilder releases = new StringBuilder();
+        for (int protocol : JavaWireVersion.supportedProtocols()) {
+            JavaWireVersion version = JavaWireVersion.forProtocol(protocol).orElseThrow();
+            if (releases.length() > 0) {
+                releases.append(" or ");
+            }
+            releases.append(version.minecraftVersion()).append(" (protocol ").append(protocol).append(')');
+        }
+        return "This server needs Minecraft " + releases
+                + "; you connected with protocol " + handshake.protocolVersion();
     }
 
     private void handleLogin(Handshake handshake) throws IOException, AuthenticationException {
@@ -349,7 +364,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 if (selectedPacks) {
                     throw new JavaProtocolException("Known packs were selected more than once");
                 }
-                if (!packs.packs().equals(List.of(Java776ClientboundEncoder.CORE_PACK))) {
+                if (!packs.packs().equals(List.of(encoder.wire().corePack()))) {
                     throw new JavaProtocolException("Java client did not select the required core pack");
                 }
                 selectedPacks = true;
@@ -368,7 +383,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
         writePacket(encoder.enabledFeatures(List.of(Java776ClientboundEncoder.VANILLA_FEATURE)), FRAME_BYTES);
         Java776Facts facts = Java776Facts.load();
-        Java776ConfigurationCatalog catalog = facts.catalog();
+        // The client's own release's registries and tags; everything after this is 776's, renumbered.
+        Java776ConfigurationCatalog catalog = Java776Facts.forWire(encoder.wire()).catalog();
         for (RegistryData registry : catalog.registries()) {
             writePacket(encoder.registryData(registry), FRAME_BYTES);
         }

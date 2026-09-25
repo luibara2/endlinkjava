@@ -29,13 +29,45 @@ public final class Java776ServerboundDecoder {
     private static final float MINIMUM_CHUNK_RATE = 0.01F;
     private static final float MAXIMUM_CHUNK_RATE = 64F;
 
+    /**
+     * The release this connection's client speaks. Everything below reads 776's ids; a later release's
+     * ids are turned into 776's first, and the few packets whose layout moved are read in their own
+     * shape where they are read.
+     */
+    private volatile JavaWireVersion wire = JavaWireVersion.V776;
+
+    /** Reads {@code version}'s packets from the next one on. */
+    public void useWire(JavaWireVersion version) {
+        wire = java.util.Objects.requireNonNull(version, "version");
+    }
+
     public DecodedServerbound decode(JavaConnectionPhase phase, byte[] packetData)
             throws JavaProtocolException {
         if (phase == null) {
             throw new IllegalArgumentException("phase cannot be null");
         }
         JavaPacketReader input = new JavaPacketReader(packetData);
-        int packetId = input.readVarInt();
+        int wireId = input.readVarInt();
+        int packetId = wireId;
+        JavaWireVersion version = wire;
+        if (!version.isNative() && phase != JavaConnectionPhase.HANDSHAKE && phase != JavaConnectionPhase.CLOSED) {
+            if (phase == JavaConnectionPhase.PLAY
+                    && wireId == version.serverboundId(JavaConnectionPhase.PLAY, "minecraft:punch")) {
+                // 26.3 replaced swing, which named the hand, with punch, which names nothing: it is
+                // sent from the client's attack and mining swings alone, and those are always the
+                // main hand. It is the same event to the backend, which is why it becomes Swing.
+                input.requireFullyRead();
+                return new DecodedServerbound(0x3f, new Swing(0));
+            }
+            packetId = version.serverboundTo776(phase, wireId);
+            if (packetId < 0) {
+                if (phase == JavaConnectionPhase.PLAY || phase == JavaConnectionPhase.CONFIGURATION) {
+                    return new DecodedServerbound(wireId, new UnhandledPacket(wireId));
+                }
+                throw new JavaProtocolException("Unknown packet 0x" + Integer.toHexString(wireId)
+                        + " in " + phase + " for protocol " + version.protocol());
+            }
+        }
         final Serverbound packet;
         try {
             packet = switch (phase) {
@@ -119,7 +151,7 @@ public final class Java776ServerboundDecoder {
 
     private Serverbound decodePlay(int packetId, JavaPacketReader input) throws JavaProtocolException {
         return switch (packetId) {
-            case 0x00 -> new TeleportConfirm(nonNegative(input.readVarInt(), "teleport id"));
+            case 0x00 -> decodeTeleportConfirm(input);
             case 0x06 -> new ChatAcknowledgment(nonNegative(input.readVarInt(), "chat acknowledgment offset"));
             case 0x07 -> new UnsignedCommand(input.readString(256));
             case 0x08 -> decodeSignedCommand(input);
@@ -295,7 +327,7 @@ public final class Java776ServerboundDecoder {
             if (!unique.add(pack)) {
                 throw new JavaProtocolException("Known-pack response contains a duplicate entry");
             }
-            if (!Java776ClientboundEncoder.CORE_PACK.equals(pack)) {
+            if (!wire.corePack().equals(pack)) {
                 throw new JavaProtocolException("Known-pack response contains a pack that was not offered");
             }
             packs.add(pack);
@@ -352,18 +384,55 @@ public final class Java776ServerboundDecoder {
     }
 
     /**
+     * The client accepting a teleport.
+     *
+     * <p>26.3 added where it put itself and which way it faced - three doubles and two floats after
+     * the id - so the server can check the client landed where it was sent. Nothing here needs them,
+     * but they are read, because a packet with an unread tail is one whose length is not known.
+     */
+    private Serverbound decodeTeleportConfirm(JavaPacketReader input) throws JavaProtocolException {
+        int teleportId = nonNegative(input.readVarInt(), "teleport id");
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            input.readDouble();
+            input.readDouble();
+            input.readDouble();
+            input.readFloat();
+            input.readFloat();
+        }
+        return new TeleportConfirm(teleportId);
+    }
+
+    /** 26.3's {@code CHANGE_DESTROY_DIRECTION}, inserted second in the action enum. */
+    private static final int CHANGE_DESTROY_DIRECTION_777 = 1;
+
+    /**
      * A player action. The wire order is the game's own and is not the order the fields are named
      * in: the action comes first, then the block it is about, then the face, then the sequence.
      */
-    private PlayerAction decodePlayerAction(JavaPacketReader input) throws JavaProtocolException {
+    private Serverbound decodePlayerAction(JavaPacketReader input) throws JavaProtocolException {
         int rawAction = input.readVarInt();
-        if (rawAction < 0 || rawAction >= PlayerActionType.values().length) {
+        boolean changedDirection = false;
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            // 26.3 inserted CHANGE_DESTROY_DIRECTION second, which moved every action after it up
+            // one. It is the player turning to a different face of the block they are already
+            // breaking, which the break in progress does not need to hear about: read it whole and
+            // let it pass as nothing.
+            if (rawAction == CHANGE_DESTROY_DIRECTION_777) {
+                changedDirection = true;
+            } else if (rawAction > CHANGE_DESTROY_DIRECTION_777) {
+                rawAction--;
+            }
+        }
+        if (!changedDirection && (rawAction < 0 || rawAction >= PlayerActionType.values().length)) {
             throw new JavaProtocolException("Unknown player action " + rawAction);
         }
-        PlayerActionType action = PlayerActionType.values()[rawAction];
         long packed = input.readLong();
         int face = range(input.readUnsignedByte(), 0, 5, "block face");
         int sequence = nonNegative(input.readVarInt(), "action sequence");
+        if (changedDirection) {
+            return new UnhandledPacket(0x29);
+        }
+        PlayerActionType action = PlayerActionType.values()[rawAction];
         return new PlayerAction(action, blockX(packed), blockY(packed), blockZ(packed), face, sequence);
     }
 
@@ -429,7 +498,10 @@ public final class Java776ServerboundDecoder {
         if (!input.readBoolean()) {
             return HashedStack.EMPTY;
         }
-        int itemId = nonNegative(input.readVarInt(), "item id");
+        int wireItem = nonNegative(input.readVarInt(), "item id");
+        // In 776's numbering, like every item id this side holds; an item 776 has not got is one
+        // this side never gave the client, and no slot it names can match anything here.
+        int itemId = wire.itemTo776(wireItem);
         int itemCount = nonNegative(input.readVarInt(), "item count");
         int added = count(input.readVarInt(), MAX_COMPONENT_HASHES, "added components");
         for (int index = 0; index < added; index++) {
@@ -440,7 +512,7 @@ public final class Java776ServerboundDecoder {
         for (int index = 0; index < removed; index++) {
             nonNegative(input.readVarInt(), "component type");
         }
-        return new HashedStack(true, itemId, itemCount, added, removed);
+        return new HashedStack(true, Math.max(itemId, 0), itemCount, added, removed);
     }
 
     /**

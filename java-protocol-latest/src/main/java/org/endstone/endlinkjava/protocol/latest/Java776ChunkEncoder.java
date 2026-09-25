@@ -8,6 +8,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Column;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Dense;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Section;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk.Uniform;
+import org.endstone.endlinkjava.transport.JavaConnectionPhase;
 import org.endstone.endlinkjava.transport.JavaPacketWriter;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
@@ -40,12 +41,19 @@ public final class Java776ChunkEncoder {
     private static final byte MAX_LIGHT = 15;
     private static final int MINIMUM_INDIRECT_BLOCK_BITS = 4;
     private static final int MAXIMUM_INDIRECT_BLOCK_BITS = 8;
-    private static final int DIRECT_BLOCK_BITS = 15;
+    /** More than any light mask a column's sections need; a bound on the byte form of one. */
+    private static final int MAX_BIT_SET_BYTES = 1_024;
 
     private final int maxPacketBytes;
     private final int airStateId;
     private final int biomeRegistrySize;
     private final Java776Light light;
+
+    /**
+     * The release the connection this encodes for speaks. Terrain is built in 776's block states and
+     * renumbered here, at the one place each state id is written.
+     */
+    private volatile JavaWireVersion wire = JavaWireVersion.V776;
 
     /**
      * @param maxPacketBytes    the encoder's byte budget for one chunk packet
@@ -76,6 +84,11 @@ public final class Java776ChunkEncoder {
         this.light = Objects.requireNonNull(light, "light");
     }
 
+    /** Speaks {@code version} from the next column on. */
+    public void useWire(JavaWireVersion version) {
+        wire = Objects.requireNonNull(version, "version");
+    }
+
     /** Encodes one column, resolved on its own, with nothing known of the columns beside it. */
     public byte[] levelChunkWithLight(Column column) throws JavaProtocolException {
         return levelChunkWithLight(column, Java776Neighbourhood.NONE);
@@ -95,7 +108,7 @@ public final class Java776ChunkEncoder {
         int height = column.sections().size() * 16;
         int[] states = flatten(column, height);
 
-        output.writeVarInt(PACKET_ID)
+        output.writeVarInt(wire.clientbound(JavaConnectionPhase.PLAY, PACKET_ID))
                 .writeInt(column.chunkX())
                 .writeInt(column.chunkZ());
         writeHeightmaps(output, states, height);
@@ -126,7 +139,7 @@ public final class Java776ChunkEncoder {
         int height = column.sections().size() * 16;
         int[] states = flatten(column, height);
         JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
-        output.writeVarInt(0x30)
+        output.writeVarInt(wire.clientbound(JavaConnectionPhase.PLAY, 0x30))
                 .writeVarInt(column.chunkX())
                 .writeVarInt(column.chunkZ());
         writeLight(output, states, height, around);
@@ -151,7 +164,7 @@ public final class Java776ChunkEncoder {
         for (Java776Chunk.BlockEntity blockEntity : blockEntities) {
             output.writeByte((blockEntity.x() << 4) | blockEntity.z())
                     .writeShort(blockEntity.y())
-                    .writeVarInt(blockEntity.typeId())
+                    .writeVarInt(wire.blockEntityType(blockEntity.typeId()))
                     .writeBytes(blockEntity.nbt());
         }
     }
@@ -179,11 +192,11 @@ public final class Java776ChunkEncoder {
         output.writeShort(0);
 
         if (section instanceof Uniform uniform) {
-            writeSingleValuePalette(output, uniform.blockStateId());
+            writeSingleValuePalette(output, wire.blockState(uniform.blockStateId()));
         } else {
             writeBlockPalette(output, (Dense) section);
         }
-        writeSingleValuePalette(output, section.biomeId());
+        writeSingleValuePalette(output, wire.map("minecraft:worldgen/biome", section.biomeId()));
     }
 
     private static void writeSingleValuePalette(JavaPacketWriter output, int value)
@@ -201,7 +214,7 @@ public final class Java776ChunkEncoder {
             }
         }
         if (palette.size() == 1) {
-            writeSingleValuePalette(output, section.blockStateIdAt(0));
+            writeSingleValuePalette(output, wire.blockState(section.blockStateIdAt(0)));
             return;
         }
 
@@ -210,7 +223,7 @@ public final class Java776ChunkEncoder {
             int bits = Math.max(MINIMUM_INDIRECT_BLOCK_BITS, bitsFor(palette.size()));
             output.writeByte(bits).writeVarInt(palette.size());
             for (Integer stateId : palette.keySet()) {
-                output.writeVarInt(stateId);
+                output.writeVarInt(wire.blockState(stateId));
             }
             for (int index = 0; index < values.length; index++) {
                 values[index] = palette.get(section.blockStateIdAt(index));
@@ -219,17 +232,22 @@ public final class Java776ChunkEncoder {
             return;
         }
 
-        // A direct palette uses exactly 15 bits and omits the palette list (CHUNK-006).
-        output.writeByte(DIRECT_BLOCK_BITS);
+        // A direct palette omits the palette list and is exactly as wide as the release's whole block
+        // state count needs (CHUNK-006): 15 bits for 26.2's 32,366 states, and 16 for 26.3's 35,723,
+        // which crossed 2^15. The width is the client's own ceil(log2(states)), so a single state
+        // too many is a whole bit more per block, and a section written a bit narrow is read as
+        // garbage from its first long on.
+        int directBits = bitsFor(wire.blockStateCount());
+        output.writeByte(directBits);
         for (int index = 0; index < values.length; index++) {
-            int stateId = section.blockStateIdAt(index);
-            if (stateId >= 1 << DIRECT_BLOCK_BITS) {
+            int stateId = wire.blockState(section.blockStateIdAt(index));
+            if (stateId >= 1 << directBits) {
                 throw new JavaProtocolException(
-                        "block state " + stateId + " does not fit a direct 15-bit palette");
+                        "block state " + stateId + " does not fit a direct " + directBits + "-bit palette");
             }
             values[index] = stateId;
         }
-        writePackedValues(output, values, DIRECT_BLOCK_BITS);
+        writePackedValues(output, values, directBits);
     }
 
     private void writeHeightmaps(JavaPacketWriter output, int[] states, int height)
@@ -529,7 +547,16 @@ public final class Java776ChunkEncoder {
         }
     }
 
-    private static void writeBitSet(JavaPacketWriter output, long[] words) throws JavaProtocolException {
+    private void writeBitSet(JavaPacketWriter output, long[] words) throws JavaProtocolException {
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            // 26.3 writes a BitSet as ByteBufCodecs.BIT_SET: a length-prefixed byte array of
+            // BitSet.toByteArray - little-endian bytes, trailing zero bytes dropped - where 26.2 wrote
+            // a count of big-endian longs. The same mask is fewer bytes and no longer word-aligned,
+            // and reading one as the other is what made every 26.3 chunk undecodable. Read out of
+            // ByteBufCodecs$15 in the pinned 26.3 client.
+            output.writeByteArray(java.util.BitSet.valueOf(words).toByteArray(), MAX_BIT_SET_BYTES);
+            return;
+        }
         // A variable BitSet is a VarInt long count followed by its words (WIRE-008).
         output.writeVarInt(words.length);
         for (long word : words) {

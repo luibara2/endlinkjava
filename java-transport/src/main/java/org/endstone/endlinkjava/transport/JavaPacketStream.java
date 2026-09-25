@@ -28,6 +28,7 @@ public final class JavaPacketStream {
     private final Object readLock = new Object();
     private final Object writeLock = new Object();
     private final byte[] encryptedReadBuffer = new byte[READ_CHUNK_BYTES];
+    private final JavaPacketCapture capture = JavaPacketCapture.open();
 
     private JavaCompression compression;
     private Cipher decryptCipher;
@@ -82,7 +83,11 @@ public final class JavaPacketStream {
                 }
 
                 JavaCompression currentCompression = compression;
-                return currentCompression == null ? frame : currentCompression.decode(frame, admission);
+                byte[] packet = currentCompression == null ? frame : currentCompression.decode(frame, admission);
+                if (capture != null) {
+                    capture.record('S', packet);
+                }
+                return packet;
             } catch (IOException exception) {
                 readPoisoned = true;
                 throw exception;
@@ -109,6 +114,9 @@ public final class JavaPacketStream {
                     ? JavaFrames.encode(packetData, maxFrameBytes)
                     : currentCompression.encodeFrame(packetData);
             validateEncodedFrame(frame, maxFrameBytes);
+            if (capture != null) {
+                capture.record('C', packetData);
+            }
 
             try {
                 if (encryptCipher == null) {
@@ -171,6 +179,15 @@ public final class JavaPacketStream {
                 encryptionConfigured = true;
             }
         }
+    }
+
+    /**
+     * Records every packet of every stream opened from now on into {@code directory}, one file per
+     * stream, or stops doing so for {@code null}. A diagnostic for checking the wire against the
+     * official client's codecs; see {@link JavaPacketCapture}. Streams already open are unaffected.
+     */
+    public static void captureTo(java.nio.file.Path directory) {
+        JavaPacketCapture.configure(directory);
     }
 
     /** Returns whether the one-time compression transition has occurred. */

@@ -8,7 +8,7 @@ version = "0.1.0-SNAPSHOT"
 ext {
     endlinkjavaSpiVersion = 1
     endlinkjavaCoreApiVersion = 1
-    latestJavaProtocol = 776
+    latestJavaProtocol = 777
 }
 
 allprojects {

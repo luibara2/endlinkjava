@@ -669,7 +669,8 @@ public final class PluginTestMain {
                             0,
                             "",
                             "",
-                            false
+                            false,
+                            ""
                     ),
                     "one hundred players exceeds declared target"
             );
@@ -1452,15 +1453,22 @@ public final class PluginTestMain {
         check(moved.getCameraOrientation().getX() < -0.9F,
                 "pointing west, which is where yaw 90 looks");
 
-        BedrockCodec codec = CanonicalProtocol.V1_26_40.codec();
-        BedrockCodecHelper helper = codec.createHelper();
-        for (BedrockPacket packet : captured) {
-            ByteBuf buffer = Unpooled.buffer();
-            try {
-                codec.tryEncode(helper, buffer, packet);
-                check(buffer.readableBytes() >= 0, "encoded " + packet.getClass().getSimpleName());
-            } finally {
-                buffer.release();
+        // Every codec a backend can be reached on, not only the one this side declares: a packet
+        // built here crosses to a 1.26.50 backend as the same object, and it is that backend's codec
+        // that writes it. A field 2193 made mandatory and this side leaves null fails there alone.
+        for (CanonicalProtocol protocol : List.of(
+                CanonicalProtocol.V1_26_40, CanonicalProtocol.V1_26_45, CanonicalProtocol.V1_26_50)) {
+            BedrockCodec codec = protocol.codec();
+            BedrockCodecHelper helper = codec.createHelper();
+            for (BedrockPacket packet : captured) {
+                ByteBuf buffer = Unpooled.buffer();
+                try {
+                    codec.tryEncode(helper, buffer, packet);
+                    check(buffer.readableBytes() >= 0, "encoded " + packet.getClass().getSimpleName()
+                            + " for protocol " + protocol.protocolVersion());
+                } finally {
+                    buffer.release();
+                }
             }
         }
     }
@@ -7671,7 +7679,8 @@ public final class PluginTestMain {
                 0,
                 "",
                 "",
-                false
+                false,
+                ""
         );
     }
 
@@ -9166,7 +9175,7 @@ public final class PluginTestMain {
     private static final class RecordingAcceptor implements FrontendAcceptor {
         private final FrontendDescriptor descriptor = new FrontendDescriptor(
                 "java",
-                CanonicalProtocol.V1_26_40,
+                EndlinkJavaPlugin.CANONICAL_BEDROCK,
                 "_"
         );
         private final AtomicInteger openCalls = new AtomicInteger();

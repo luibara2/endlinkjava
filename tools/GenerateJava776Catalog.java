@@ -42,11 +42,29 @@ import java.util.zip.ZipFile;
  * timestamp, path, or environment value is written.
  */
 public final class GenerateJava776Catalog {
-    /** Expected SHA-1 of the official 26.2 server jar, from Mojang's version manifest. */
-    private static final String SERVER_JAR_SHA1 = "823e2250d24b3ddac457a60c92a6a941943fcd6a";
+    /**
+     * The releases this generator knows, each pinned to the SHA-1 of its official server jar from
+     * Mojang's version manifest and to the protocol number that release speaks. {@code --version}
+     * picks one; without it the generator produces the 26.2 facts exactly as it always has.
+     */
+    private record Release(String version, int protocol, String serverJarSha1, List<String> addedRegistries) {
+    }
 
-    private static final String MINECRAFT_VERSION = "26.2";
-    private static final int PROTOCOL_VERSION = 776;
+    private static final Map<String, Release> RELEASES = Map.of(
+            "26.2", new Release("26.2", 776, "823e2250d24b3ddac457a60c92a6a941943fcd6a", List.of()),
+            // 26.3 synchronises three registries 26.2 kept to itself - decorated_pot_pattern moved
+            // from built-in to data-driven - read out of RegistryDataLoader.SYNCHRONIZED_REGISTRIES
+            // in the pinned jar. A client that is sent no entries for one holds it empty.
+            "26.3", new Release("26.3", 777, "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c", List.of(
+                    "minecraft:decorated_pot_pattern",
+                    "minecraft:block_transformer",
+                    "minecraft:worldgen/block_state_provider")));
+
+    /** Expected SHA-1 of the official server jar for the release being generated. */
+    private static String SERVER_JAR_SHA1;
+
+    private static String MINECRAFT_VERSION;
+    private static int PROTOCOL_VERSION;
 
     /**
      * The 27 dynamic registry categories from {@code CONFIG-022}, in that specification's order,
@@ -115,10 +133,20 @@ public final class GenerateJava776Catalog {
         Path blocksReport = Path.of(require(options, "--blocks-report"));
         Path registriesReport = Path.of(require(options, "--registries-report"));
         Path output = Path.of(require(options, "--output"));
+        Release release = RELEASES.get(options.getOrDefault("--version", "26.2"));
+        if (release == null) {
+            throw new IllegalArgumentException("--version must be one of " + RELEASES.keySet());
+        }
+        SERVER_JAR_SHA1 = release.serverJarSha1();
+        MINECRAFT_VERSION = release.version();
+        PROTOCOL_VERSION = release.protocol();
+        for (String registry : release.addedRegistries()) {
+            DYNAMIC_REGISTRIES.put(registry, registry.substring("minecraft:".length()));
+        }
 
         String actualSha1 = sha1(Files.readAllBytes(serverJar));
         if (!SERVER_JAR_SHA1.equals(actualSha1)) {
-            throw new IllegalStateException("server jar is not the pinned 26.2 artifact: expected "
+            throw new IllegalStateException("server jar is not the pinned " + MINECRAFT_VERSION + " artifact: expected "
                     + SERVER_JAR_SHA1 + " but found " + actualSha1);
         }
 

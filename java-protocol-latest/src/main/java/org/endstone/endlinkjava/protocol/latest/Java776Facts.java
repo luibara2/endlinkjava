@@ -259,10 +259,36 @@ public final class Java776Facts {
         }
         synchronized (Java776Facts.class) {
             if (cached == null) {
-                cached = parse();
+                cached = parse(RESOURCE, Java776ClientboundEncoder.MINECRAFT_VERSION,
+                        Java776ClientboundEncoder.PROTOCOL_VERSION);
             }
             return cached;
         }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Java776Facts> OTHER_RELEASES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The facts of the release {@code wire} speaks, for the one thing that is sent in that release's
+     * own terms rather than renumbered from 776's: the configuration state's registries and tags.
+     *
+     * <p>Everything a play session numbers comes from {@link #load()} whatever the client runs,
+     * and is renumbered at the wire. Only the catalog a client is offered has to be its own, because
+     * its entries are names the client resolves out of its own core pack and a 26.3 client's pack has
+     * registries 26.2's did not.
+     */
+    public static Java776Facts forWire(JavaWireVersion wire) throws JavaProtocolException {
+        if (wire.isNative()) {
+            return load();
+        }
+        Java776Facts known = OTHER_RELEASES.get(wire.protocol());
+        if (known != null) {
+            return known;
+        }
+        Java776Facts parsed = parse(wire.catalogResource(), wire.minecraftVersion(), wire.protocol());
+        Java776Facts raced = OTHER_RELEASES.putIfAbsent(wire.protocol(), parsed);
+        return raced == null ? parsed : raced;
     }
 
     public String minecraftVersion() {
@@ -366,7 +392,8 @@ public final class Java776Facts {
         return id.getAsInt();
     }
 
-    private static Java776Facts parse() throws JavaProtocolException {
+    private static Java776Facts parse(String resource, String expectedVersion, int expectedProtocol)
+            throws JavaProtocolException {
         String version = null;
         int protocol = -1;
         Map<String, List<RegistryEntryRef>> registries = new LinkedHashMap<>();
@@ -382,9 +409,9 @@ public final class Java776Facts {
         String currentRegistry = null;
         String currentTagRegistry = null;
 
-        try (InputStream stream = Java776Facts.class.getResourceAsStream(RESOURCE)) {
+        try (InputStream stream = Java776Facts.class.getResourceAsStream(resource)) {
             if (stream == null) {
-                throw new JavaProtocolException("generated protocol facts resource is missing");
+                throw new JavaProtocolException("generated protocol facts resource " + resource + " is missing");
             }
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(stream, StandardCharsets.UTF_8));
@@ -529,11 +556,9 @@ public final class Java776Facts {
         if (version == null || protocol < 0) {
             throw new JavaProtocolException("generated protocol facts omit their version or protocol");
         }
-        if (protocol != Java776ClientboundEncoder.PROTOCOL_VERSION
-                || !version.equals(Java776ClientboundEncoder.MINECRAFT_VERSION)) {
+        if (protocol != expectedProtocol || !version.equals(expectedVersion)) {
             throw new JavaProtocolException("generated protocol facts describe " + version + "/" + protocol
-                    + " rather than " + Java776ClientboundEncoder.MINECRAFT_VERSION + "/"
-                    + Java776ClientboundEncoder.PROTOCOL_VERSION);
+                    + " rather than " + expectedVersion + "/" + expectedProtocol);
         }
 
         List<RegistryData> data = new ArrayList<>(registries.size());
@@ -557,7 +582,11 @@ public final class Java776Facts {
         } catch (IllegalArgumentException exception) {
             throw new JavaProtocolException("generated registry catalog is invalid", exception);
         }
-        if (!catalog.coversEveryCategory()) {
+        // A later release synchronises registries 26.2 did not, so it carries at least every one of
+        // 26.2's categories rather than exactly them.
+        boolean nativeRelease = expectedProtocol == Java776ClientboundEncoder.PROTOCOL_VERSION;
+        if (nativeRelease ? !catalog.coversEveryCategory()
+                : data.size() < Java776ConfigurationCatalog.Category.values().length) {
             throw new JavaProtocolException("generated catalog carries " + data.size()
                     + " registries rather than every declared dynamic category");
         }

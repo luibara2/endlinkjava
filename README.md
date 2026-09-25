@@ -2,20 +2,13 @@
 
 Independent Minecraft: Java Edition frontend for Endlink.
 
-> **Status:** a Java player can now join, stand on ground, walk and look around, and exchange chat
-> and commands with the Bedrock backend. The jar contains the Java listener, status/ping, protocol-776
-> online-mode encryption, Mojang session verification, the full configuration state, the generated
-> Java 26.2 registry catalog, the join sequence, chunk and light encoding, keepalives, and the direct
-> Endlink plugin lifecycle.
+> **Status:** Java **26.3** (protocol 777) and **26.2** (protocol 776) clients play through Endlink on
+> Bedrock backends: the backend's own world, blocks, entities, inventory, chat, commands, scoreboard
+> and backend switches. Verified live on 2026-09-26 with real clients on a 1.26.44 Endstone hub and a
+> vanilla 1.26.51 BDS, and by decoding every packet of those sessions with the official client's own
+> codecs. See the [support matrix](docs/SUPPORT_MATRIX.md) for what each release changed on the wire.
 >
-> A stock 26.2 client has connected once and exposed a real bug (fixed in `7347716`); the retry is
-> still outstanding, so nothing past the configuration state has yet faced a real client.
->
-> **The world you see is not the backend's world.** Terrain is a flat placeholder. Endlink delivers
-> chunks as hashed Bedrock runtime block ids and protocol 2168 ships no semantic block-state palette,
-> so EndlinkJava cannot yet say what a backend block *is*. Solving that is the next milestone. Until
-> then this is a working end-to-end path, not a finished proxy, and no protocol combination is
-> advertised as supported.
+> No combination is advertised as **Supported** yet: the release gates have not been run.
 
 This is a new Apache-2.0 implementation. It does not package, load, link, or derive implementation
 code or mapping data from ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock.
@@ -23,7 +16,8 @@ The legacy GPL implementation remains untouched in the separate `viaendlink/` re
 
 The intended installation model is:
 
-- `EndlinkJava.jar` initially targets Minecraft Java 26.2, protocol 776.
+- `EndlinkJava.jar` speaks Minecraft Java 26.3 (protocol 777) and 26.2 (protocol 776). The code is
+  written in 776's terms and renumbered for 777 where each number is written.
 - Optional compatibility jars in EndlinkJava's module directory add older Java protocols.
 - EndlinkJava connects to Endlink through a direct frontend API, not a nested proxy jar or a loopback
   Bedrock/RakNet listener.
@@ -31,9 +25,9 @@ The intended installation model is:
 - Every Java player's Bedrock-facing display name begins with `*`; the suffix comes from the
   authenticated Java profile name.
 
-The initial Endlink backend milestone is Bedrock 1.26.40 through 1.26.44, protocol 2168. Bedrock
-1.26.45 uses the newer protocol 2169 and is deliberately **not** claimed as supported by this
-milestone. See the [support matrix](docs/SUPPORT_MATRIX.md) for the precise status vocabulary.
+EndlinkJava presents itself to Endlink as a Bedrock 1.26.45 (protocol 2169) client, which Endlink
+routes to 1.26.40-1.26.44 (2168) backends and, through its own upgrade edge, to 1.26.50-1.26.52
+(2193) backends. See the [support matrix](docs/SUPPORT_MATRIX.md) for the precise status vocabulary.
 
 Project documentation:
 

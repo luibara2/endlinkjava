@@ -1013,6 +1013,9 @@ final class JavaPlaySession {
                 biomeCount,
                 Java776Light.load()
         );
+        // The same release the rest of this connection speaks: terrain is built in 776's states and
+        // renumbered as it is written.
+        this.chunkEncoder.useWire(encoder.wire());
         this.joints = Java776Connections.load();
         this.playerEntityType = facts.requireEntityTypeId("minecraft:player");
         this.itemEntityType = facts.requireEntityTypeId("minecraft:item");

@@ -106,6 +106,12 @@ public final class Protocol776TestMain {
                 this::interactionVectors);
         test("a display turned about the vertical is the game's own bytes",
                 this::displayRotationVectors);
+        test("26.3 is renumbered by name, and agrees with its own catalog", this::wireRenumbering777);
+        test("a 26.3 join writes its game modes the 26.3 way", this::joinGame777);
+        test("a 26.3 entity position is a linear path with no delta", this::entityPositionSync777);
+        test("a 26.3 light mask is a byte array", this::lightUpdate777);
+        test("26.3's punch, teleport acceptance and shifted player actions", this::serverbound777);
+        test("a status ping names each release to its own client", this::status777);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -1516,6 +1522,203 @@ public final class Protocol776TestMain {
         oversized.writeVarInt(0x44).writeString("endlinkjava:x", 256).writeVarInt(1 << 20);
         expectProtocol(() -> decoder.decode(JavaConnectionPhase.PLAY, oversized.toByteArray()),
                 "a payload claiming more than the packet's own codec allows is refused");
+    }
+
+    /**
+     * The 26.3 renumbering, checked against 26.3's own catalog rather than against itself.
+     *
+     * <p>The remap and the 777 catalog are generated separately from the same official jar: one joins
+     * two reports by name, the other lists one release's ids. So for every item, entity type and
+     * block entity type 26.2 has, renumbering its 26.2 id must land on the id 26.3's catalog gives the
+     * same name - which is what says the join was made by name and not by position.
+     */
+    private void wireRenumbering777() throws Exception {
+        JavaWireVersion wire = JavaWireVersion.forProtocol(777).orElseThrow();
+        check(!wire.isNative(), "777 is not the native release");
+        equal("26.3", wire.minecraftVersion(), "777 is 26.3");
+        equal(0x32, wire.clientbound(JavaConnectionPhase.PLAY, 0x31), "login moved up one");
+        equal(0x2e, wire.clientbound(JavaConnectionPhase.PLAY, 0x2d), "the chunk packet moved up one");
+        equal(0x0f, wire.clientbound(JavaConnectionPhase.CONFIGURATION, 0x0e), "select_known_packs moved");
+        equal(0x02, wire.clientbound(JavaConnectionPhase.LOGIN, 0x02), "login ids did not move");
+        equal(0x2e, wire.serverboundId(JavaConnectionPhase.PLAY, "minecraft:punch"), "punch is 0x2e");
+        equal(0x35, wire.serverboundTo776(JavaConnectionPhase.PLAY, 0x36), "set_carried_item comes back as 776's");
+        equal(-1, wire.serverboundTo776(JavaConnectionPhase.PLAY, 0x2e), "punch has no 776 id");
+        equal(35_723, wire.blockStateCount(), "26.3's block state count");
+        equal(16, Java776ChunkEncoder.bitsFor(wire.blockStateCount()), "a direct palette is 16 bits wide");
+        equal(15, Java776ChunkEncoder.bitsFor(JavaWireVersion.V776.blockStateCount()), "and 15 for 26.2");
+
+        Map<String, Map<String, Integer>> from = catalogIds("java-776-catalog.txt");
+        Map<String, Map<String, Integer>> to = catalogIds("java-777-catalog.txt");
+        int checked = 0;
+        for (String kind : List.of("item", "entity", "blockentity", "block")) {
+            for (Map.Entry<String, Integer> entry : from.get(kind).entrySet()) {
+                Integer expected = to.get(kind).get(entry.getKey());
+                check(expected != null, "26.3 still has " + kind + " " + entry.getKey());
+                int actual = switch (kind) {
+                    case "item" -> wire.item(entry.getValue());
+                    case "entity" -> wire.entityType(entry.getValue());
+                    case "blockentity" -> wire.blockEntityType(entry.getValue());
+                    default -> wire.blockState(entry.getValue());
+                };
+                equal(expected, actual, kind + " " + entry.getKey() + " renumbered by name");
+                if (kind.equals("item")) {
+                    equal(entry.getValue(), wire.itemTo776(actual), "and back again");
+                }
+                checked++;
+            }
+        }
+        check(checked > 1_700, "every item, entity and block entity was compared: " + checked);
+        equal(JavaWireVersion.V776, JavaWireVersion.forProtocol(776).orElseThrow(), "776 is native");
+        check(JavaWireVersion.forProtocol(775).isEmpty(), "an unknown protocol is not guessed at");
+    }
+
+    /** {@code kind -> name -> id} out of one generated catalog's own lines. */
+    private static Map<String, Map<String, Integer>> catalogIds(String resource) throws Exception {
+        Map<String, Map<String, Integer>> ids = new LinkedHashMap<>();
+        for (String kind : List.of("item", "entity", "blockentity", "block")) {
+            ids.put(kind, new LinkedHashMap<>());
+        }
+        try (var stream = Java776Facts.class.getResourceAsStream(resource)) {
+            for (String line : new String(stream.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+                String[] parts = line.split(" ");
+                if (parts.length == 3 && ids.containsKey(parts[0])) {
+                    ids.get(parts[0]).put(parts[1], Integer.parseInt(parts[2]));
+                }
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Join Game for a 26.3 client: 26.3's packet id, and the game modes as 26.3 writes them - the
+     * mode as a VarInt and the previous one as an optional VarInt, zero for none.
+     */
+    private void joinGame777() throws Exception {
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        for (int previous : new int[] {-1, 2}) {
+            SpawnInfo spawn = new SpawnInfo(
+                    0, "minecraft:overworld", 5L, 1, previous, false, false, 0, 63);
+            JoinGame join = new JoinGame(
+                    11, false, List.of("minecraft:overworld"), 80, 8, 8, false, true, false, spawn, true, false);
+            JavaPacketReader input = new JavaPacketReader(wired.joinGame(join));
+            equal(0x32, input.readVarInt(), "26.3's login id");
+            input.readInt();
+            input.readBoolean();
+            input.readVarInt();
+            input.readString(256);
+            input.readVarInt();
+            input.readVarInt();
+            input.readVarInt();
+            input.readBoolean();
+            input.readBoolean();
+            input.readBoolean();
+            input.readVarInt();
+            input.readString(256);
+            input.readLong();
+            equal(1, input.readVarInt(), "game mode as a VarInt");
+            equal(previous < 0 ? 0 : previous + 1, input.readVarInt(), "previous mode, optional");
+            input.readBoolean();
+            input.readBoolean();
+            input.readBoolean();
+            input.readVarInt();
+            input.readVarInt();
+            input.readBoolean();
+            input.readBoolean();
+            input.requireFullyRead();
+        }
+    }
+
+    /** Entity Position Sync for a 26.3 client: a linear path to the position, and no delta at all. */
+    private void entityPositionSync777() throws Exception {
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        JavaPacketReader input = new JavaPacketReader(
+                wired.entityPositionSync(9, 1.5, 64, -2.25, 90F, -10F, true));
+        equal(0x23, input.readVarInt(), "entity_position_sync kept its id");
+        equal(9, input.readVarInt(), "entity");
+        equal(0, input.readVarInt(), "a linear path");
+        equal(1.5, input.readDouble(), "x");
+        equal(64.0, input.readDouble(), "y");
+        equal(-2.25, input.readDouble(), "z");
+        equal(90F, input.readFloat(), "yaw");
+        equal(-10F, input.readFloat(), "pitch");
+        check(input.readBoolean(), "on ground");
+        input.requireFullyRead();
+    }
+
+    /**
+     * Light Update for a 26.3 client: every mask a length-prefixed byte array rather than a count of
+     * longs, and then the two lists of nibble arrays - read to the last byte, which is what a mask
+     * written the old way fails.
+     */
+    private void lightUpdate777() throws Exception {
+        int[] states = new int[Java776Chunk.SECTION_BLOCKS];
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0, List.of(new Java776Chunk.Dense(states, 4), new Java776Chunk.Dense(states, 4)));
+        Java776ChunkEncoder chunks = new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load());
+        chunks.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        JavaPacketReader input = new JavaPacketReader(chunks.lightUpdate(column, Java776Neighbourhood.NONE));
+        equal(0x31, input.readVarInt(), "light_update moved up one");
+        input.readVarInt();
+        input.readVarInt();
+        byte[] sky = input.readByteArray(1024);
+        byte[] block = input.readByteArray(1024);
+        equal(0, input.readByteArray(1024).length, "no empty sky sections");
+        equal(0, input.readByteArray(1024).length, "no empty block sections");
+        check(sky.length > 0 && block.length > 0, "the masks are bytes, not longs");
+        int skySections = java.util.BitSet.valueOf(sky).cardinality();
+        int blockSections = java.util.BitSet.valueOf(block).cardinality();
+        equal(skySections, input.readVarInt(), "one sky array per sky section");
+        for (int index = 0; index < skySections; index++) {
+            equal(2048, input.readByteArray(2048).length, "a sky nibble array");
+        }
+        equal(blockSections, input.readVarInt(), "one block array per block section");
+        for (int index = 0; index < blockSections; index++) {
+            equal(2048, input.readByteArray(2048).length, "a block nibble array");
+        }
+        input.requireFullyRead();
+    }
+
+    /** The three serverbound packets 26.3 changed the shape or the meaning of. */
+    private void serverbound777() throws Exception {
+        Java776ServerboundDecoder wired = new Java776ServerboundDecoder();
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+
+        DecodedServerbound punch = wired.decode(JavaConnectionPhase.PLAY, new byte[] {0x2e});
+        check(punch.packet() instanceof Swing swing && swing.hand() == 0, "punch is a main-hand swing");
+
+        JavaPacketWriter teleport = new JavaPacketWriter(64);
+        teleport.writeVarInt(0x00).writeVarInt(5).writeDouble(1).writeDouble(2).writeDouble(3)
+                .writeFloat(4).writeFloat(5);
+        check(wired.decode(JavaConnectionPhase.PLAY, teleport.toByteArray()).packet()
+                instanceof TeleportConfirm confirm && confirm.teleportId() == 5,
+                "a teleport accepted with where the client put itself");
+
+        int playerAction = JavaWireVersion.forProtocol(777).orElseThrow()
+                .serverboundId(JavaConnectionPhase.PLAY, "minecraft:player_action");
+        for (int[] row : new int[][] {{0, 0}, {2, 1}, {3, 2}, {8, 7}}) {
+            JavaPacketWriter action = new JavaPacketWriter(64);
+            action.writeVarInt(playerAction).writeVarInt(row[0]).writeLong(0).writeByte(1).writeVarInt(3);
+            Serverbound decoded = wired.decode(JavaConnectionPhase.PLAY, action.toByteArray()).packet();
+            check(decoded instanceof PlayerAction read && read.action().ordinal() == row[1],
+                    "26.3 action " + row[0] + " is 26.2's " + row[1]);
+        }
+        JavaPacketWriter turned = new JavaPacketWriter(64);
+        turned.writeVarInt(playerAction).writeVarInt(1).writeLong(0).writeByte(1).writeVarInt(3);
+        check(wired.decode(JavaConnectionPhase.PLAY, turned.toByteArray()).packet() instanceof UnhandledPacket,
+                "turning to another face of a block being broken is passed over");
+    }
+
+    /** A status ping is answered in the client's own release, so each shows as compatible. */
+    private void status777() throws Exception {
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        JavaPacketReader reader = new JavaPacketReader(wired.statusResponse(
+                new Java776ClientboundEncoder.StatusSnapshot("x", 1, 0)));
+        equal(0, reader.readVarInt(), "status ids did not move");
+        String json = reader.readString(32_767);
+        check(json.contains("\"name\":\"26.3\"") && json.contains("\"protocol\":777"), "26.3 is named");
     }
 
     private void test(String name, ThrowingRunnable action) throws Exception {

@@ -1,5 +1,6 @@
 package org.endstone.endlinkjava.protocol.latest;
 
+import org.endstone.endlinkjava.transport.JavaConnectionPhase;
 import org.endstone.endlinkjava.transport.JavaPacketWriter;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
@@ -67,6 +68,12 @@ public final class Java776ClientboundEncoder {
 
     private final int maxPacketBytes;
 
+    /**
+     * The release this connection's client speaks. 776 until the handshake says otherwise, which is
+     * also the only thing a status ping or a refused login is ever written in.
+     */
+    private volatile JavaWireVersion wire = JavaWireVersion.V776;
+
     public Java776ClientboundEncoder(int maxPacketBytes) {
         if (maxPacketBytes < 1) {
             throw new IllegalArgumentException("maxPacketBytes must be positive");
@@ -74,17 +81,30 @@ public final class Java776ClientboundEncoder {
         this.maxPacketBytes = maxPacketBytes;
     }
 
+    /**
+     * Speaks {@code version} from the next packet on. Set once the handshake has named the client's
+     * protocol, before anything that depends on it is written.
+     */
+    public void useWire(JavaWireVersion version) {
+        wire = Objects.requireNonNull(version, "version");
+    }
+
+    /** The release this connection speaks. */
+    public JavaWireVersion wire() {
+        return wire;
+    }
+
     public byte[] statusResponse(StatusSnapshot status) throws JavaProtocolException {
         Objects.requireNonNull(status, "status");
-        return packet(0x00, output -> output.writeString(statusJson(status), 32_767));
+        return packet(JavaConnectionPhase.STATUS, 0x00, output -> output.writeString(statusJson(status), 32_767));
     }
 
     public byte[] pingResponse(long payload) throws JavaProtocolException {
-        return packet(0x01, output -> output.writeLong(payload));
+        return packet(JavaConnectionPhase.STATUS, 0x01, output -> output.writeLong(payload));
     }
 
     public byte[] loginDisconnect(String reason) throws JavaProtocolException {
-        return packet(0x00, output -> output.writeString(plainTextJson(reason), 32_767));
+        return packet(JavaConnectionPhase.LOGIN, 0x00, output -> output.writeString(plainTextJson(reason), 32_767));
     }
 
     public byte[] encryptionRequest(byte[] publicKey, byte[] verifyToken) throws JavaProtocolException {
@@ -96,7 +116,7 @@ public final class Java776ClientboundEncoder {
         if (verifyToken.length != 4) {
             throw new IllegalArgumentException("verifyToken must contain exactly four bytes");
         }
-        return packet(0x01, output -> output
+        return packet(JavaConnectionPhase.LOGIN, 0x01, output -> output
                 .writeString("", 20)
                 .writeByteArray(publicKey, 2048)
                 .writeByteArray(verifyToken, 32)
@@ -107,12 +127,12 @@ public final class Java776ClientboundEncoder {
         if (threshold < 0) {
             throw new IllegalArgumentException("threshold cannot be negative");
         }
-        return packet(0x03, output -> output.writeVarInt(threshold));
+        return packet(JavaConnectionPhase.LOGIN, 0x03, output -> output.writeVarInt(threshold));
     }
 
     public byte[] loginSuccess(LoginProfile profile) throws JavaProtocolException {
         validateLoginProfile(profile);
-        return packet(0x02, output -> {
+        return packet(JavaConnectionPhase.LOGIN, 0x02, output -> {
             output.writeUuid(profile.profileId())
                     .writeString(profile.profileName(), 16)
                     .writeVarInt(profile.properties().size());
@@ -129,16 +149,16 @@ public final class Java776ClientboundEncoder {
     }
 
     public byte[] configurationKeepAlive(long id) throws JavaProtocolException {
-        return packet(0x04, output -> output.writeLong(id));
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x04, output -> output.writeLong(id));
     }
 
     public byte[] configurationDisconnect(String reason) throws JavaProtocolException {
-        return packet(0x02, output -> output.writeBytes(plainTextNbt(reason)));
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x02, output -> output.writeBytes(plainTextNbt(reason)));
     }
 
     public byte[] selectKnownPacks() throws JavaProtocolException {
-        List<KnownPack> copy = List.of(CORE_PACK);
-        return packet(0x0e, output -> {
+        List<KnownPack> copy = List.of(wire.corePack());
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x0e, output -> {
             output.writeVarInt(copy.size());
             for (KnownPack pack : copy) {
                 output.writeString(pack.namespace(), 128)
@@ -160,7 +180,7 @@ public final class Java776ClientboundEncoder {
         if (!copy.contains(VANILLA_FEATURE)) {
             throw new IllegalArgumentException("features must contain minecraft:vanilla");
         }
-        return packet(0x0c, output -> {
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x0c, output -> {
             output.writeVarInt(copy.size());
             for (String feature : copy) {
                 output.writeString(feature, 128);
@@ -183,7 +203,7 @@ public final class Java776ClientboundEncoder {
                     "plugin payload exceeds " + MAX_PLUGIN_PAYLOAD_BYTES + " bytes");
         }
         byte[] copy = payload.clone();
-        return packet(0x01, output -> output
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x01, output -> output
                 .writeString(channel, MAX_CHANNEL_CHARACTERS)
                 .writeBytes(copy));
     }
@@ -204,7 +224,7 @@ public final class Java776ClientboundEncoder {
     public byte[] registryData(RegistryData registry) throws JavaProtocolException {
         Objects.requireNonNull(registry, "registry");
         List<RegistryEntryRef> entries = registry.entries();
-        return packet(0x07, output -> {
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x07, output -> {
             output.writeString(registry.registryId(), MAX_IDENTIFIER_CHARACTERS)
                     .writeVarInt(entries.size());
             for (RegistryEntryRef entry : entries) {
@@ -226,7 +246,7 @@ public final class Java776ClientboundEncoder {
                 throw new IllegalArgumentException("tags cover " + group.registryId() + " more than once");
             }
         }
-        return packet(0x0d, output -> {
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x0d, output -> {
             output.writeVarInt(copy.size());
             for (RegistryTags group : copy) {
                 output.writeString(group.registryId(), MAX_IDENTIFIER_CHARACTERS)
@@ -243,22 +263,22 @@ public final class Java776ClientboundEncoder {
     }
 
     public byte[] finishConfiguration() throws JavaProtocolException {
-        return packet(0x03, ignored -> { });
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x03, ignored -> { });
     }
 
     public byte[] playDisconnect(String reason) throws JavaProtocolException {
-        return packet(0x20, output -> output.writeBytes(plainTextNbt(reason)));
+        return packet(JavaConnectionPhase.PLAY, 0x20, output -> output.writeBytes(plainTextNbt(reason)));
     }
 
     public byte[] playKeepAlive(long id) throws JavaProtocolException {
-        return packet(0x2c, output -> output.writeLong(id));
+        return packet(JavaConnectionPhase.PLAY, 0x2c, output -> output.writeLong(id));
     }
 
     /** Join Game {@code 0x31} ({@code PLAY-021}, {@code PLAY-022}). */
     public byte[] joinGame(JoinGame join) throws JavaProtocolException {
         Objects.requireNonNull(join, "join");
         SpawnInfo spawn = join.spawnInfo();
-        return packet(0x31, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x31, output -> {
             output.writeInt(join.entityId())
                     .writeBoolean(join.hardcore())
                     .writeVarInt(join.worlds().size());
@@ -271,12 +291,11 @@ public final class Java776ClientboundEncoder {
                     .writeBoolean(join.reducedDebugInfo())
                     .writeBoolean(join.enableRespawnScreen())
                     .writeBoolean(join.limitedCrafting())
-                    .writeVarInt(spawn.dimensionTypeId())
+                    .writeVarInt(wire.map("minecraft:dimension_type", spawn.dimensionTypeId()))
                     .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
-                    .writeLong(spawn.hashedSeed())
-                    .writeByte(spawn.gameMode())
-                    .writeByte(spawn.previousGameMode())
-                    .writeBoolean(spawn.debug())
+                    .writeLong(spawn.hashedSeed());
+            writeGameModes(output, spawn);
+            output.writeBoolean(spawn.debug())
                     .writeBoolean(spawn.flat())
                     .writeBoolean(false) // No death location (PLAY-024).
                     .writeVarInt(spawn.portalCooldown())
@@ -304,18 +323,38 @@ public final class Java776ClientboundEncoder {
         if ((dataToKeep & ~KEEP_ALL_DATA) != 0) {
             throw new IllegalArgumentException("dataToKeep contains unknown bits");
         }
-        return packet(0x52, output -> output
-                .writeVarInt(spawn.dimensionTypeId())
-                .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
-                .writeLong(spawn.hashedSeed())
-                .writeByte(spawn.gameMode())
-                .writeByte(spawn.previousGameMode())
-                .writeBoolean(spawn.debug())
-                .writeBoolean(spawn.flat())
-                .writeBoolean(false)            // No death location.
-                .writeVarInt(spawn.portalCooldown())
-                .writeVarInt(spawn.seaLevel())
-                .writeByte(dataToKeep));
+        return packet(JavaConnectionPhase.PLAY, 0x52, output -> {
+            output.writeVarInt(wire.map("minecraft:dimension_type", spawn.dimensionTypeId()))
+                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeLong(spawn.hashedSeed());
+            writeGameModes(output, spawn);
+            output.writeBoolean(spawn.debug())
+                    .writeBoolean(spawn.flat())
+                    .writeBoolean(false)            // No death location.
+                    .writeVarInt(spawn.portalCooldown())
+                    .writeVarInt(spawn.seaLevel())
+                    .writeByte(dataToKeep);
+        });
+    }
+
+    /**
+     * The game mode and the one before it, which is the only part of the spawn block that changed
+     * shape at 26.3.
+     *
+     * <p>26.2 writes both as a byte, the previous one as {@code -1} for none. 26.3 writes the mode
+     * through {@code GameType.STREAM_CODEC}, an id-mapped VarInt that is the same byte for every mode
+     * there is, and the previous one through {@code GameType.OPTIONAL_STREAM_CODEC}, which is
+     * {@code ByteBufCodecs.OPTIONAL_VAR_INT}: zero for none and the mode plus one otherwise. So a
+     * player with no previous mode is {@code ff} on one and {@code 00} on the other, and every
+     * other value is one higher. Read out of both pinned client jars.
+     */
+    private void writeGameModes(JavaPacketWriter output, SpawnInfo spawn) throws JavaProtocolException {
+        if (!wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            output.writeByte(spawn.gameMode()).writeByte(spawn.previousGameMode());
+            return;
+        }
+        output.writeVarInt(spawn.gameMode())
+                .writeVarInt(spawn.previousGameMode() < 0 ? 0 : spawn.previousGameMode() + 1);
     }
 
     /** {@code ClientboundRespawnPacket.KEEP_ATTRIBUTE_MODIFIERS}. */
@@ -334,7 +373,7 @@ public final class Java776ClientboundEncoder {
         if (difficulty < 0 || difficulty > 3) {
             throw new IllegalArgumentException("difficulty is outside 0..3");
         }
-        return packet(0x0a, output -> output.writeVarInt(difficulty).writeBoolean(locked));
+        return packet(JavaConnectionPhase.PLAY, 0x0a, output -> output.writeVarInt(difficulty).writeBoolean(locked));
     }
 
     /**
@@ -352,7 +391,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException("reason is outside 0..255");
         }
         requireFinite(value, "value");
-        return packet(0x26, output -> output.writeByte(reason).writeFloat(value));
+        return packet(JavaConnectionPhase.PLAY, 0x26, output -> output.writeByte(reason).writeFloat(value));
     }
 
     /**
@@ -378,7 +417,7 @@ public final class Java776ClientboundEncoder {
         if (flyingSpeed < 0 || walkingSpeed < 0) {
             throw new IllegalArgumentException("a speed cannot be negative");
         }
-        return packet(0x40, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x40, output -> output
                 .writeByte(flags)
                 .writeFloat(flyingSpeed)
                 .writeFloat(walkingSpeed));
@@ -386,22 +425,22 @@ public final class Java776ClientboundEncoder {
 
     /** View Position {@code 0x5E} ({@code PLAY-017}). */
     public byte[] setChunkCacheCenter(int chunkX, int chunkZ) throws JavaProtocolException {
-        return packet(0x5e, output -> output.writeVarInt(chunkX).writeVarInt(chunkZ));
+        return packet(JavaConnectionPhase.PLAY, 0x5e, output -> output.writeVarInt(chunkX).writeVarInt(chunkZ));
     }
 
     /** View Distance {@code 0x5F} ({@code PLAY-018}). */
     public byte[] setChunkCacheRadius(int chunks) throws JavaProtocolException {
-        return packet(0x5f, output -> output.writeVarInt(requireDistance(chunks)));
+        return packet(JavaConnectionPhase.PLAY, 0x5f, output -> output.writeVarInt(requireDistance(chunks)));
     }
 
     /** Simulation Distance {@code 0x6F} ({@code PLAY-019}). */
     public byte[] setSimulationDistance(int chunks) throws JavaProtocolException {
-        return packet(0x6f, output -> output.writeVarInt(requireDistance(chunks)));
+        return packet(JavaConnectionPhase.PLAY, 0x6f, output -> output.writeVarInt(requireDistance(chunks)));
     }
 
     /** Chunk Batch Start {@code 0x0C} ({@code PLAY-008}). */
     public byte[] chunkBatchStart() throws JavaProtocolException {
-        return packet(0x0c, ignored -> { });
+        return packet(JavaConnectionPhase.PLAY, 0x0c, ignored -> { });
     }
 
     /** Chunk Batch Finished {@code 0x0B} ({@code PLAY-007}, {@code CHUNK-018}). */
@@ -409,7 +448,7 @@ public final class Java776ClientboundEncoder {
         if (batchSize < 0) {
             throw new IllegalArgumentException("batchSize cannot be negative");
         }
-        return packet(0x0b, output -> output.writeVarInt(batchSize));
+        return packet(JavaConnectionPhase.PLAY, 0x0b, output -> output.writeVarInt(batchSize));
     }
 
     /**
@@ -425,9 +464,9 @@ public final class Java776ClientboundEncoder {
         if (blockStateId < 0) {
             throw new IllegalArgumentException("blockStateId cannot be negative");
         }
-        return packet(0x08, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x08, output -> output
                 .writeLong(blockPosition(x, y, z))
-                .writeVarInt(blockStateId));
+                .writeVarInt(wire.blockState(blockStateId)));
     }
 
     /**
@@ -442,7 +481,7 @@ public final class Java776ClientboundEncoder {
         if (sequence < 0) {
             throw new IllegalArgumentException("sequence cannot be negative");
         }
-        return packet(0x04, output -> output.writeVarInt(sequence));
+        return packet(JavaConnectionPhase.PLAY, 0x04, output -> output.writeVarInt(sequence));
     }
 
     /**
@@ -465,9 +504,9 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException("menuType cannot be negative");
         }
         byte[] component = title.toNbt();
-        return packet(0x3b, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x3b, output -> output
                 .writeVarInt(containerId)
-                .writeVarInt(menuType)
+                .writeVarInt(wire.map("minecraft:menu", menuType))
                 .writeBytes(component));
     }
 
@@ -511,7 +550,7 @@ public final class Java776ClientboundEncoder {
             Objects.requireNonNull(displayName, "displayName");
         }
         byte[] component = method == OBJECTIVE_REMOVE ? null : displayName.toNbt();
-        return packet(0x6a, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x6a, output -> {
             output.writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS).writeByte(method);
             if (component != null) {
                 output.writeBytes(component)
@@ -531,7 +570,7 @@ public final class Java776ClientboundEncoder {
         if (slot < 0 || slot > MAX_DISPLAY_SLOT) {
             throw new IllegalArgumentException("slot is not a display slot");
         }
-        return packet(0x62, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x62, output -> output
                 .writeVarInt(slot)
                 .writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS));
     }
@@ -561,7 +600,7 @@ public final class Java776ClientboundEncoder {
         Objects.requireNonNull(objectiveName, "objectiveName");
         byte[] displayComponent = display == null ? null : display.toNbt();
         byte[] valueComponent = drawnValue == null ? null : drawnValue.toNbt();
-        return packet(0x6e, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x6e, output -> {
             output.writeString(owner, MAX_SCOREBOARD_NAME_CHARACTERS)
                     .writeString(objectiveName, MAX_SCOREBOARD_NAME_CHARACTERS)
                     .writeVarInt(value)
@@ -583,7 +622,7 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] resetScore(String owner, String objectiveName) throws JavaProtocolException {
         Objects.requireNonNull(owner, "owner");
-        return packet(0x4f, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x4f, output -> {
             output.writeString(owner, MAX_SCOREBOARD_NAME_CHARACTERS)
                     .writeBoolean(objectiveName != null);
             if (objectiveName != null) {
@@ -597,7 +636,7 @@ public final class Java776ClientboundEncoder {
         if (containerId < 0) {
             throw new IllegalArgumentException("containerId cannot be negative");
         }
-        return packet(0x11, output -> output.writeVarInt(containerId));
+        return packet(JavaConnectionPhase.PLAY, 0x11, output -> output.writeVarInt(containerId));
     }
 
     /**
@@ -632,7 +671,7 @@ public final class Java776ClientboundEncoder {
         if (!Float.isFinite(volume) || !Float.isFinite(pitch)) {
             throw new IllegalArgumentException("volume and pitch must be finite");
         }
-        return packet(0x75, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x75, output -> output
                 .writeVarInt(0)
                 .writeString(soundId, MAX_IDENTIFIER_CHARACTERS)
                 .writeBoolean(false)
@@ -669,12 +708,12 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] showDialog(byte[] dialogNbt) throws JavaProtocolException {
         Objects.requireNonNull(dialogNbt, "dialogNbt");
-        return packet(0x8c, output -> output.writeVarInt(0).writeBytes(dialogNbt));
+        return packet(JavaConnectionPhase.PLAY, 0x8c, output -> output.writeVarInt(0).writeBytes(dialogNbt));
     }
 
     /** Clear Dialog {@code 0x8b}: takes the question away again, and carries nothing. */
     public byte[] clearDialog() throws JavaProtocolException {
-        return packet(0x8b, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x8b, output -> {
         });
     }
 
@@ -690,13 +729,13 @@ public final class Java776ClientboundEncoder {
      * through this packet so it never has to manufacture a signed player-chat chain.
      */
     public byte[] systemChat(String message, boolean overlay) throws JavaProtocolException {
-        return packet(0x79, output -> output.writeBytes(plainTextNbt(message)).writeBoolean(overlay));
+        return packet(JavaConnectionPhase.PLAY, 0x79, output -> output.writeBytes(plainTextNbt(message)).writeBoolean(overlay));
     }
 
     /** System chat carrying a styled or translated component rather than one flat string. */
     public byte[] systemChat(Java776Text message, boolean overlay) throws JavaProtocolException {
         byte[] component = message.toNbt();
-        return packet(0x79, output -> output.writeBytes(component).writeBoolean(overlay));
+        return packet(JavaConnectionPhase.PLAY, 0x79, output -> output.writeBytes(component).writeBoolean(overlay));
     }
 
     private static int requireDistance(int chunks) {
@@ -732,7 +771,7 @@ public final class Java776ClientboundEncoder {
         if ((relativeFlags & ~0x1ff) != 0) {
             throw new IllegalArgumentException("relativeFlags contains unknown bits");
         }
-        return packet(0x48, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x48, output -> output
                 .writeVarInt(teleportId)
                 .writeDouble(x)
                 .writeDouble(y)
@@ -772,7 +811,7 @@ public final class Java776ClientboundEncoder {
                 throw new IllegalArgumentException("entries list " + entry.playerId() + " twice");
             }
         }
-        return packet(0x46, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x46, output -> {
             output.writeByte(PLAYER_INFO_ADD_PLAYER
                             | PLAYER_INFO_UPDATE_LISTED
                             | PLAYER_INFO_UPDATE_DISPLAY_NAME)
@@ -801,7 +840,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException(
                     "playerIds cannot exceed " + MAX_TAB_LIST_ENTRIES + " players");
         }
-        return packet(0x45, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x45, output -> {
             output.writeVarInt(copy.size());
             for (UUID playerId : copy) {
                 output.writeUuid(playerId);
@@ -845,10 +884,10 @@ public final class Java776ClientboundEncoder {
         requireFinite(yaw, "yaw");
         requireFinite(pitch, "pitch");
         requireFinite(headYaw, "headYaw");
-        return packet(0x01, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x01, output -> output
                 .writeVarInt(entityId)
                 .writeUuid(entityUuid)
-                .writeVarInt(entityType)
+                .writeVarInt(wire.entityType(entityType))
                 .writeDouble(x)
                 .writeDouble(y)
                 .writeDouble(z)
@@ -881,7 +920,22 @@ public final class Java776ClientboundEncoder {
         requireFinite(z, "z");
         requireFinite(yaw, "yaw");
         requireFinite(pitch, "pitch");
-        return packet(0x23, output -> output
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            // 26.3 replaced the position and delta pair with a PositionPath: a type - LINEAR is 0,
+            // an id-mapped VarInt - and for a linear path only where it ends. The delta is gone from
+            // this packet altogether, and yaw and pitch follow as before. Read out of
+            // ClientboundEntityPositionSyncPacket and PositionPath in the pinned 26.3 client.
+            return packet(JavaConnectionPhase.PLAY, 0x23, output -> output
+                    .writeVarInt(entityId)
+                    .writeVarInt(POSITION_PATH_LINEAR)
+                    .writeDouble(x)
+                    .writeDouble(y)
+                    .writeDouble(z)
+                    .writeFloat(yaw)
+                    .writeFloat(pitch)
+                    .writeBoolean(onGround));
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x23, output -> output
                 .writeVarInt(entityId)
                 .writeDouble(x)
                 .writeDouble(y)
@@ -894,11 +948,14 @@ public final class Java776ClientboundEncoder {
                 .writeBoolean(onGround));
     }
 
+    /** {@code PositionPath.Type.LINEAR}: straight to one end position. */
+    private static final int POSITION_PATH_LINEAR = 0;
+
     /** Rotate Head {@code 0x53}: which way an entity is looking, as one byte of a turn. */
     public byte[] rotateHead(int entityId, float headYaw) throws JavaProtocolException {
         requireEntityId(entityId);
         requireFinite(headYaw, "headYaw");
-        return packet(0x53, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x53, output -> output
                 .writeVarInt(entityId)
                 .writeByte(degreesToTurnByte(headYaw)));
     }
@@ -917,7 +974,7 @@ public final class Java776ClientboundEncoder {
         for (int entityId : copy) {
             requireEntityId(entityId);
         }
-        return packet(0x4d, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x4d, output -> {
             output.writeVarInt(copy.size());
             for (int entityId : copy) {
                 output.writeVarInt(entityId);
@@ -958,11 +1015,11 @@ public final class Java776ClientboundEncoder {
         if (copy.size() > MAX_WORLD_CLOCKS) {
             throw new IllegalArgumentException("clocks cannot exceed " + MAX_WORLD_CLOCKS);
         }
-        return packet(0x71, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x71, output -> {
             output.writeLong(gameTime);
             output.writeVarInt(copy.size());
             for (WorldClock clock : copy) {
-                output.writeVarInt(clock.registryIndex())
+                output.writeVarInt(wire.map("minecraft:world_clock", clock.registryIndex()))
                         .writeVarLong(clock.totalTicks())
                         .writeFloat(clock.partialTick())
                         .writeFloat(clock.rate());
@@ -1002,7 +1059,7 @@ public final class Java776ClientboundEncoder {
         if (copy.size() > MAX_CONTAINER_SLOTS) {
             throw new IllegalArgumentException("items cannot exceed " + MAX_CONTAINER_SLOTS + " slots");
         }
-        return packet(0x12, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x12, output -> {
             output.writeVarInt(containerId).writeVarInt(stateId).writeVarInt(copy.size());
             for (ItemStack item : copy) {
                 writeItem(output, item);
@@ -1122,7 +1179,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException(
                     "a recipe book packet cannot carry more than " + MAX_RECIPE_BOOK_ENTRIES);
         }
-        return packet(0x4a, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x4a, output -> {
             output.writeVarInt(copy.size());
             for (RecipeBookEntry entry : copy) {
                 writeRecipeBookEntry(output, entry);
@@ -1148,13 +1205,13 @@ public final class Java776ClientboundEncoder {
         if (containerId < 0) {
             throw new IllegalArgumentException("a container id cannot be negative");
         }
-        return packet(0x3f, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x3f, output -> {
             output.writeVarInt(containerId);
             writeRecipeDisplay(output, entry);
         });
     }
 
-    private static void writeRecipeBookEntry(JavaPacketWriter output, RecipeBookEntry entry)
+    private void writeRecipeBookEntry(JavaPacketWriter output, RecipeBookEntry entry)
             throws JavaProtocolException {
         output.writeVarInt(entry.displayId());
         writeRecipeDisplay(output, entry);
@@ -1177,7 +1234,7 @@ public final class Java776ClientboundEncoder {
             // followed by its identifier, which is a list the client would have to already hold.
             output.writeVarInt(itemIds.length + 1);
             for (int itemId : itemIds) {
-                output.writeVarInt(itemId);
+                output.writeVarInt(wire.item(itemId));
             }
         }
         // Neither a notification nor a highlight: both are for a recipe just unlocked, and every
@@ -1186,7 +1243,7 @@ public final class Java776ClientboundEncoder {
     }
 
     /** The recipe itself: what it is made of, what it makes, and where. */
-    private static void writeRecipeDisplay(JavaPacketWriter output, RecipeBookEntry entry)
+    private void writeRecipeDisplay(JavaPacketWriter output, RecipeBookEntry entry)
             throws JavaProtocolException {
         output.writeVarInt(entry.shaped()
                 ? RECIPE_DISPLAY_CRAFTING_SHAPED
@@ -1202,7 +1259,7 @@ public final class Java776ClientboundEncoder {
         writeRecipeSlot(output, entry.craftingStation());
     }
 
-    private static void writeRecipeSlot(JavaPacketWriter output, RecipeSlot slot)
+    private void writeRecipeSlot(JavaPacketWriter output, RecipeSlot slot)
             throws JavaProtocolException {
         int[] itemIds = slot.itemIds();
         if (itemIds.length == 0) {
@@ -1210,12 +1267,12 @@ public final class Java776ClientboundEncoder {
             return;
         }
         if (itemIds.length == 1) {
-            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(itemIds[0]);
+            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(wire.item(itemIds[0]));
             return;
         }
         output.writeVarInt(SLOT_DISPLAY_COMPOSITE).writeVarInt(itemIds.length);
         for (int itemId : itemIds) {
-            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(itemId);
+            output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(wire.item(itemId));
         }
     }
 
@@ -1227,7 +1284,7 @@ public final class Java776ClientboundEncoder {
      * for a player who has never opened it.
      */
     public byte[] recipeBookSettings() throws JavaProtocolException {
-        return packet(0x4c, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x4c, output -> {
             for (int setting = 0; setting < 8; setting++) {
                 output.writeBoolean(false);
             }
@@ -1257,7 +1314,7 @@ public final class Java776ClientboundEncoder {
         if (containerId < 0) {
             throw new IllegalArgumentException("a container id cannot be negative");
         }
-        return packet(0x13, output ->
+        return packet(JavaConnectionPhase.PLAY, 0x13, output ->
                 output.writeVarInt(containerId).writeShort(id).writeShort(value));
     }
 
@@ -1270,7 +1327,7 @@ public final class Java776ClientboundEncoder {
         if (slot < 0 || slot > MAX_CONTAINER_SLOTS) {
             throw new IllegalArgumentException("slot is outside 0.." + MAX_CONTAINER_SLOTS);
         }
-        return packet(0x14, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x14, output -> {
             output.writeVarInt(containerId).writeVarInt(stateId).writeShort(slot);
             writeItem(output, item);
         });
@@ -1294,9 +1351,9 @@ public final class Java776ClientboundEncoder {
         if (damageTypeId < 0) {
             throw new IllegalArgumentException("damageTypeId cannot be negative");
         }
-        return packet(0x19, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x19, output -> output
                 .writeVarInt(entityId)
-                .writeVarInt(damageTypeId)
+                .writeVarInt(wire.map("minecraft:damage_type", damageTypeId))
                 .writeVarInt(0)      // No attacker: an optional entity id, and zero is absent.
                 .writeVarInt(0)      // No projectile either.
                 .writeBoolean(false));
@@ -1306,7 +1363,7 @@ public final class Java776ClientboundEncoder {
     public byte[] hurtAnimation(int entityId, float yaw) throws JavaProtocolException {
         requireEntityId(entityId);
         requireFinite(yaw, "yaw");
-        return packet(0x2a, output -> output.writeVarInt(entityId).writeFloat(yaw));
+        return packet(JavaConnectionPhase.PLAY, 0x2a, output -> output.writeVarInt(entityId).writeFloat(yaw));
     }
 
     /**
@@ -1323,7 +1380,7 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] entityEvent(int entityId, int event) throws JavaProtocolException {
         requireEntityId(entityId);
-        return packet(0x22, output -> output.writeInt(entityId).writeByte(event));
+        return packet(JavaConnectionPhase.PLAY, 0x22, output -> output.writeInt(entityId).writeByte(event));
     }
 
     /** {@code EntityEvent.DEATH}: the dying animation. The sound is sent separately. */
@@ -1354,7 +1411,7 @@ public final class Java776ClientboundEncoder {
         if (amount < 0) {
             throw new IllegalArgumentException("amount cannot be negative");
         }
-        return packet(0x7c, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x7c, output -> output
                 .writeVarInt(itemEntityId)
                 .writeVarInt(takerEntityId)
                 .writeVarInt(amount));
@@ -1395,7 +1452,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException("total cannot be negative");
         }
         float bounded = Math.max(0F, Math.min(1F, progress));
-        return packet(0x67, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x67, output -> output
                 .writeFloat(bounded)
                 .writeVarInt(level)
                 .writeVarInt(total));
@@ -1419,7 +1476,7 @@ public final class Java776ClientboundEncoder {
         if (food < 0 || food > 20) {
             throw new IllegalArgumentException("food is 0..20");
         }
-        return packet(0x68, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x68, output -> output
                 .writeFloat(Math.max(0F, health))
                 .writeVarInt(food)
                 .writeFloat(Math.max(0F, saturation)));
@@ -1459,10 +1516,10 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException(
                     "attributes cannot exceed " + MAX_ATTRIBUTES + " entries");
         }
-        return packet(0x83, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x83, output -> {
             output.writeVarInt(entityId).writeVarInt(copy.size());
             for (AttributeValue attribute : copy) {
-                output.writeVarInt(attribute.attributeId())
+                output.writeVarInt(wire.map("minecraft:attribute", attribute.attributeId()))
                         .writeDouble(attribute.base())
                         .writeVarInt(0);
             }
@@ -1506,7 +1563,7 @@ public final class Java776ClientboundEncoder {
     public byte[] playerCombatKill(int playerId, Java776Text message) throws JavaProtocolException {
         Objects.requireNonNull(message, "message");
         byte[] component = message.toNbt();
-        return packet(0x44, output -> output.writeVarInt(playerId).writeBytes(component));
+        return packet(JavaConnectionPhase.PLAY, 0x44, output -> output.writeVarInt(playerId).writeBytes(component));
     }
 
     /**
@@ -1524,7 +1581,7 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] entityItem(int entityId, ItemStack item) throws JavaProtocolException {
         requireEntityId(entityId);
-        return packet(0x63, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
             output.writeVarInt(entityId)
                     .writeByte(ITEM_ENTITY_STACK_INDEX)
                     .writeVarInt(ITEM_STACK_SERIALIZER);
@@ -1565,7 +1622,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException(
                     "width and height cannot exceed " + MAX_INTERACTION_SIZE);
         }
-        return packet(0x63, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
                 .writeVarInt(entityId)
                 .writeByte(INTERACTION_WIDTH_INDEX)
                 .writeVarInt(FLOAT_SERIALIZER)
@@ -1664,7 +1721,7 @@ public final class Java776ClientboundEncoder {
             return null;
         }
         byte[] name = customName == null ? null : customName.toNbt();
-        return packet(0x63, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
             output.writeVarInt(entityId);
             if (sharedFlags != null) {
                 output.writeByte(ENTITY_SHARED_FLAGS_INDEX)
@@ -1774,7 +1831,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException("lineWidth must be positive");
         }
         byte[] component = text.toNbt();
-        return packet(0x63, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
             output.writeVarInt(entityId)
                     .writeByte(TEXT_DISPLAY_TEXT_INDEX)
                     .writeVarInt(COMPONENT_SERIALIZER)
@@ -1869,7 +1926,7 @@ public final class Java776ClientboundEncoder {
         float turnY = (float) Math.sin(radians / 2);
         float turnW = (float) Math.cos(radians / 2);
         ItemStack carrier = new ItemStack(itemId, 1, null, List.of(), itemModel);
-        return packet(0x63, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
             output.writeVarInt(entityId)
                     .writeByte(ITEM_DISPLAY_ITEM_INDEX)
                     .writeVarInt(ITEM_STACK_SERIALIZER);
@@ -1931,7 +1988,7 @@ public final class Java776ClientboundEncoder {
         ItemStack carrier = new ItemStack(itemId, 1, null, List.of(), itemModel);
         boolean moved = translation[0] != 0F || translation[1] != 0F || translation[2] != 0F;
         boolean turned = rotation[0] != 0F || rotation[1] != 0F || rotation[2] != 0F;
-        return packet(0x63, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
             output.writeVarInt(entityId)
                     .writeByte(ITEM_DISPLAY_ITEM_INDEX)
                     .writeVarInt(ITEM_STACK_SERIALIZER);
@@ -2047,7 +2104,7 @@ public final class Java776ClientboundEncoder {
                     "a pack hash is longer than " + MAX_PACK_HASH_LENGTH + " characters");
         }
         byte[] message = prompt == null ? null : prompt.toNbt();
-        return packet(0x51, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x51, output -> {
             output.writeUuid(packId)
                     .writeString(url, MAX_PACK_URL_LENGTH)
                     .writeString(checksum, MAX_PACK_HASH_LENGTH)
@@ -2061,7 +2118,7 @@ public final class Java776ClientboundEncoder {
 
     /** Resource Pack Pop {@code 0x50}: forget one pack, or every pack when none is named. */
     public byte[] resourcePackPop(UUID packId) throws JavaProtocolException {
-        return packet(0x50, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x50, output -> {
             output.writeBoolean(packId != null);
             if (packId != null) {
                 output.writeUuid(packId);
@@ -2086,21 +2143,21 @@ public final class Java776ClientboundEncoder {
     public byte[] setTitleText(Java776Text title) throws JavaProtocolException {
         Objects.requireNonNull(title, "title");
         byte[] component = title.toNbt();
-        return packet(0x72, output -> output.writeBytes(component));
+        return packet(JavaConnectionPhase.PLAY, 0x72, output -> output.writeBytes(component));
     }
 
     /** Set Subtitle Text {@code 0x70}: the smaller line under a title. */
     public byte[] setSubtitleText(Java776Text subtitle) throws JavaProtocolException {
         Objects.requireNonNull(subtitle, "subtitle");
         byte[] component = subtitle.toNbt();
-        return packet(0x70, output -> output.writeBytes(component));
+        return packet(JavaConnectionPhase.PLAY, 0x70, output -> output.writeBytes(component));
     }
 
     /** Set Action Bar Text {@code 0x57}: the line above the hotbar, drawn as soon as it arrives. */
     public byte[] setActionBarText(Java776Text text) throws JavaProtocolException {
         Objects.requireNonNull(text, "text");
         byte[] component = text.toNbt();
-        return packet(0x57, output -> output.writeBytes(component));
+        return packet(JavaConnectionPhase.PLAY, 0x57, output -> output.writeBytes(component));
     }
 
     /**
@@ -2111,7 +2168,7 @@ public final class Java776ClientboundEncoder {
      * everything after it in the stream.
      */
     public byte[] setTitlesAnimation(int fadeIn, int stay, int fadeOut) throws JavaProtocolException {
-        return packet(0x73, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x73, output -> output
                 .writeInt(fadeIn)
                 .writeInt(stay)
                 .writeInt(fadeOut));
@@ -2124,7 +2181,7 @@ public final class Java776ClientboundEncoder {
      * difference between the other edition's own clear and its reset.
      */
     public byte[] clearTitles(boolean resetTimes) throws JavaProtocolException {
-        return packet(0x0e, output -> output.writeBoolean(resetTimes));
+        return packet(JavaConnectionPhase.PLAY, 0x0e, output -> output.writeBoolean(resetTimes));
     }
 
     /**
@@ -2174,7 +2231,7 @@ public final class Java776ClientboundEncoder {
         int checkedOverlay = requireBossBarOverlay(overlay);
         int checkedProperties = requireBossBarProperties(properties);
         float checkedProgress = requireProgress(progress);
-        return packet(0x09, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output
                 .writeUuid(barId)
                 .writeVarInt(BOSS_EVENT_ADD)
                 .writeBytes(component)
@@ -2187,14 +2244,14 @@ public final class Java776ClientboundEncoder {
     /** Boss Event {@code 0x09}, taking a bar down. */
     public byte[] bossBarRemove(UUID barId) throws JavaProtocolException {
         Objects.requireNonNull(barId, "barId");
-        return packet(0x09, output -> output.writeUuid(barId).writeVarInt(BOSS_EVENT_REMOVE));
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output.writeUuid(barId).writeVarInt(BOSS_EVENT_REMOVE));
     }
 
     /** Boss Event {@code 0x09}, moving how full a bar is drawn. */
     public byte[] bossBarProgress(UUID barId, float progress) throws JavaProtocolException {
         Objects.requireNonNull(barId, "barId");
         float checked = requireProgress(progress);
-        return packet(0x09, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output
                 .writeUuid(barId)
                 .writeVarInt(BOSS_EVENT_UPDATE_PROGRESS)
                 .writeFloat(checked));
@@ -2205,7 +2262,7 @@ public final class Java776ClientboundEncoder {
         Objects.requireNonNull(barId, "barId");
         Objects.requireNonNull(name, "name");
         byte[] component = name.toNbt();
-        return packet(0x09, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output
                 .writeUuid(barId)
                 .writeVarInt(BOSS_EVENT_UPDATE_NAME)
                 .writeBytes(component));
@@ -2216,7 +2273,7 @@ public final class Java776ClientboundEncoder {
         Objects.requireNonNull(barId, "barId");
         int checkedColour = requireBossBarColour(colour);
         int checkedOverlay = requireBossBarOverlay(overlay);
-        return packet(0x09, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output
                 .writeUuid(barId)
                 .writeVarInt(BOSS_EVENT_UPDATE_STYLE)
                 .writeVarInt(checkedColour)
@@ -2227,7 +2284,7 @@ public final class Java776ClientboundEncoder {
     public byte[] bossBarProperties(UUID barId, int properties) throws JavaProtocolException {
         Objects.requireNonNull(barId, "barId");
         int checked = requireBossBarProperties(properties);
-        return packet(0x09, output -> output
+        return packet(JavaConnectionPhase.PLAY, 0x09, output -> output
                 .writeUuid(barId)
                 .writeVarInt(BOSS_EVENT_UPDATE_PROPERTIES)
                 .writeByte(checked));
@@ -2503,7 +2560,7 @@ public final class Java776ClientboundEncoder {
             throw new IllegalArgumentException("a command tree has a root");
         }
         int root = rootIndex;
-        return packet(0x10, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x10, output -> {
             output.writeVarInt(copy.size());
             for (CommandNode node : copy) {
                 writeCommandNode(output, node);
@@ -2512,7 +2569,7 @@ public final class Java776ClientboundEncoder {
         });
     }
 
-    private static void writeCommandNode(JavaPacketWriter output, CommandNode node)
+    private void writeCommandNode(JavaPacketWriter output, CommandNode node)
             throws JavaProtocolException {
         int flags = node.kind();
         if (node.executable()) {
@@ -2538,7 +2595,7 @@ public final class Java776ClientboundEncoder {
             output.writeString(node.name(), 32_767);
         }
         if (node.kind() == COMMAND_NODE_ARGUMENT) {
-            output.writeVarInt(node.parser().typeId());
+            output.writeVarInt(wire.map("minecraft:command_argument_type", node.parser().typeId()));
             output.writeBytes(node.parser().properties());
             if (node.suggestions() != null) {
                 output.writeString(node.suggestions(), MAX_IDENTIFIER_CHARACTERS);
@@ -2589,7 +2646,7 @@ public final class Java776ClientboundEncoder {
         for (CommandSuggestion suggestion : copy) {
             tooltips.add(suggestion.tooltip() == null ? null : suggestion.tooltip().toNbt());
         }
-        return packet(0x0f, output -> {
+        return packet(JavaConnectionPhase.PLAY, 0x0f, output -> {
             output.writeVarInt(transactionId).writeVarInt(start).writeVarInt(length)
                     .writeVarInt(copy.size());
             for (int index = 0; index < copy.size(); index++) {
@@ -2608,7 +2665,7 @@ public final class Java776ClientboundEncoder {
         if (slot < 0 || slot > 8) {
             throw new IllegalArgumentException("a hotbar slot is 0..8");
         }
-        return packet(0x69, output -> output.writeVarInt(slot));
+        return packet(JavaConnectionPhase.PLAY, 0x69, output -> output.writeVarInt(slot));
     }
 
     /**
@@ -2626,13 +2683,13 @@ public final class Java776ClientboundEncoder {
      * plain on screen: every item is drawn as the next one in the registry, so a bow became an
      * arrow, a compass a recovery compass and a diamond sword a diamond shovel.
      */
-    private static void writeItem(JavaPacketWriter output, ItemStack item)
+    private void writeItem(JavaPacketWriter output, ItemStack item)
             throws JavaProtocolException {
         if (item == null || item.count() <= 0) {
             output.writeVarInt(0);
             return;
         }
-        output.writeVarInt(item.count()).writeVarInt(item.itemId());
+        output.writeVarInt(item.count()).writeVarInt(wire.item(item.itemId()));
         int added = (item.customName() == null ? 0 : 1)
                 + (item.lore().isEmpty() ? 0 : 1)
                 + (item.itemModel() == null ? 0 : 1)
@@ -2646,27 +2703,33 @@ public final class Java776ClientboundEncoder {
         // themselves, each named by its registry id and followed by its own value.
         output.writeVarInt(added).writeVarInt(0);
         if (item.customName() != null) {
-            output.writeVarInt(CUSTOM_NAME_COMPONENT).writeBytes(item.customName().toNbt());
+            output.writeVarInt(component(CUSTOM_NAME_COMPONENT)).writeBytes(item.customName().toNbt());
         }
         if (item.itemModel() != null) {
-            output.writeVarInt(ITEM_MODEL_COMPONENT)
+            output.writeVarInt(component(ITEM_MODEL_COMPONENT))
                     .writeString(item.itemModel(), MAX_IDENTIFIER_CHARACTERS);
         }
         if (!item.lore().isEmpty()) {
-            output.writeVarInt(LORE_COMPONENT).writeVarInt(item.lore().size());
+            output.writeVarInt(component(LORE_COMPONENT)).writeVarInt(item.lore().size());
             for (Java776Text line : item.lore()) {
                 output.writeBytes(line.toNbt());
             }
         }
         if (item.damage() != 0) {
-            output.writeVarInt(DAMAGE_COMPONENT).writeVarInt(item.damage());
+            output.writeVarInt(component(DAMAGE_COMPONENT)).writeVarInt(item.damage());
         }
         if (!item.enchantments().isEmpty()) {
-            output.writeVarInt(ENCHANTMENTS_COMPONENT).writeVarInt(item.enchantments().size());
+            output.writeVarInt(component(ENCHANTMENTS_COMPONENT)).writeVarInt(item.enchantments().size());
             for (ItemEnchantment enchantment : item.enchantments()) {
-                output.writeVarInt(enchantment.enchantmentId()).writeVarInt(enchantment.level());
+                output.writeVarInt(wire.map("minecraft:enchantment", enchantment.enchantmentId()))
+                        .writeVarInt(enchantment.level());
             }
         }
+    }
+
+    /** A data component's 776 id as this connection's release numbers it. */
+    private int component(int id) {
+        return wire.map("minecraft:data_component_type", id);
     }
 
     /**
@@ -2838,16 +2901,28 @@ public final class Java776ClientboundEncoder {
         }
     }
 
-    private byte[] packet(int packetId, FieldEncoder fields) throws JavaProtocolException {
+    /**
+     * One packet, its id in 776's numbering renumbered for the release this connection speaks.
+     *
+     * <p>The phase is not decoration: every phase numbers its packets from zero, so an id alone does
+     * not say which packet it is, and a release that adds one packet to play renumbers every play
+     * packet after it without touching the rest.
+     */
+    private byte[] packet(JavaConnectionPhase phase, int packetId, FieldEncoder fields)
+            throws JavaProtocolException {
         JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
-        output.writeVarInt(packetId);
+        output.writeVarInt(wire.clientbound(phase, packetId));
         fields.write(output);
         return output.toByteArray();
     }
 
-    private static String statusJson(StatusSnapshot status) {
-        return "{\"version\":{\"name\":\"" + jsonEscape(MINECRAFT_VERSION)
-                + "\",\"protocol\":" + PROTOCOL_VERSION
+    private String statusJson(StatusSnapshot status) {
+        // The version the client itself announced when this build speaks it, and the newest one
+        // otherwise - which is what makes a server list mark every supported release compatible and
+        // tell anyone else the one to move to.
+        JavaWireVersion shown = wire;
+        return "{\"version\":{\"name\":\"" + jsonEscape(shown.minecraftVersion())
+                + "\",\"protocol\":" + shown.protocol()
                 + "},\"players\":{\"max\":" + status.maximumPlayers()
                 + ",\"online\":" + status.onlinePlayers()
                 + "},\"description\":{\"text\":\"" + jsonEscape(status.description())

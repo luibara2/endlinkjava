@@ -20,6 +20,24 @@ import javax.security.auth.DestroyFailedException;
 
 /** Endlink lifecycle entry point for the standalone Java frontend. */
 public final class EndlinkJavaPlugin implements EndlinkPlugin {
+    /**
+     * The Bedrock release this frontend presents itself to the proxy as.
+     *
+     * <p>1.26.45, protocol 2169, because it is the one version the proxy can route both ways from.
+     * Endlink's graph goes newer client to older backend, plus one upgrade edge it owns: 2169 to
+     * 2193. From 2169 a player therefore reaches a 1.26.40-1.26.44 backend by the identity edge and a
+     * 1.26.50 backend by that upgrade edge, which is exactly the path a real 1.26.45 Bedrock client
+     * takes. This declared 2168 until 2026-09-25, and 2168 has no edge upwards at all: every switch
+     * to a 1.26.50 backend was refused with "client 1.26.40 (protocol 2168) cannot connect to backend
+     * 1.26.50 (protocol 2193)", whatever Java version the player was actually on.
+     *
+     * <p>Nothing this side reads changes with it. 2168 and 2169 are one wire format and one block
+     * palette (they differ only in a scoreboard constant each codec settles for itself), so the 2168
+     * block mapping and every packet reader here see what they always saw; a 1.26.50 backend's
+     * blocks arrive already renumbered into that palette by the upgrade edge.
+     */
+    static final CanonicalProtocol CANONICAL_BEDROCK = CanonicalProtocol.V1_26_45;
+
     private PluginContext context;
     private EndlinkJavaConfig config;
     private EndlinkJavaRuntime protocolRuntime;
@@ -42,6 +60,12 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         boolean enabled = false;
         try {
             config = EndlinkJavaConfig.load(context.dataFolder());
+            if (!config.captureDirectory().isBlank()) {
+                java.nio.file.Path captures = context.dataFolder().resolve(config.captureDirectory());
+                org.endstone.endlinkjava.transport.JavaPacketStream.captureTo(captures);
+                context.info("Recording every Java connection's packets into " + captures
+                        + " - a diagnostic; turn it off again with capture-directory=");
+            }
             // The mappings and packs directories, made here if they are absent so an operator finds
             // them with their explanation in them rather than having to be told they exist. Nothing
             // in them is required: with an empty pair every custom thing still draws as a
@@ -200,7 +224,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
 
         FrontendAcceptor acceptor = runtime.frontends().register(new FrontendDescriptor(
                 "java",
-                CanonicalProtocol.V1_26_40,
+                CANONICAL_BEDROCK,
                 config.namePrefix()
         ));
         JavaTcpListener newListener = null;
@@ -235,6 +259,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
 
     @Override
     public synchronized void onDisable() {
+        org.endstone.endlinkjava.transport.JavaPacketStream.captureTo(null);
         JavaTcpListener currentListener = listener;
         listener = null;
         closeListener(currentListener);

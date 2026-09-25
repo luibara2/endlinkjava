@@ -130,6 +130,44 @@ risk = "Raw generated reports and game content are not automatically relicensed 
 notes = "Size in official metadata: 60894273 bytes. A candidate generated-facts output still requires its own manifest and redistribution approval."
 
 [[source]]
+id = "mojang-java-26.3-server"
+description = "Official Java 26.3 server jar used only as a local report-generator input"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar"
+revision = "sha1:33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
+digests = ["sha1:33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-09-25"
+usage = ["local version.json inspection", "local generation of candidate registry/report inputs", "local decoding of captured packets with the game's own stream codecs"]
+manifest_roles = ["generator-input", "observation-subject"]
+distribution = "jar and raw reports must not be committed or redistributed"
+transformation = "a separately reviewed project generator may minimize factual values into a manifested candidate artifact"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "Raw generated reports and game content are not automatically relicensed by extraction or minimization."
+notes = "Size as downloaded and verified: 62294556 bytes. Added for protocol 777; the same terms as the 26.2 row. A candidate generated-facts output still requires its own manifest and redistribution approval."
+
+[[source]]
+id = "mojang-java-26.3-client"
+description = "Official Java 26.3 client jar, read locally with javap to establish wire facts the server jar's reports do not carry"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/e877b6a07acd633fb3bb475002175cec036e7b87/client.jar"
+revision = "sha1:e877b6a07acd633fb3bb475002175cec036e7b87"
+digests = ["sha1:e877b6a07acd633fb3bb475002175cec036e7b87"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-09-25"
+usage = ["local javap inspection of packet stream codecs, compared against the 26.2 client's"]
+manifest_roles = ["observation-subject"]
+distribution = "jar must not be committed or redistributed"
+transformation = "none; facts read from bytecode are restated in project code and comments"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "None beyond the 26.2 client row."
+notes = "Size in the launcher's library store: 41483720 bytes."
+
+[[source]]
 id = "mojang-java-26.2-client"
 description = "Official Java 26.2 client jar, read locally with javap to establish wire facts the server jar's reports do not carry"
 classification = "authoritative-reference-only"
