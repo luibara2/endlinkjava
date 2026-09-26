@@ -16,7 +16,7 @@ dependencies {
 }
 
 def endlinkCompileJar = rootProject.file("../endlink/dist/Endlink.jar")
-def expectedEndlinkSha256 = "23a61eb1e48707a5b6b69f83dcab51a6d2d3c6eb2502af745184e1d9c1ce92df"
+def expectedEndlinkSha256 = "2ad498f4625451c34d63a49fe55ee0a01f5476a45e5b4687e335ae9384aa8629"
 def verifyEndlinkCompileJar = tasks.register("verifyEndlinkCompileJar") {
     group = LifecycleBasePlugin.VERIFICATION_GROUP
     description = "Checks the pinned sibling Endlink API compile input."

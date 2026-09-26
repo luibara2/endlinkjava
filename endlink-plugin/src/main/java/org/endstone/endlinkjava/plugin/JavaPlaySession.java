@@ -6,6 +6,8 @@ package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputMessage;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector2f;
@@ -99,6 +101,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SetScoreboardIdentityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
+import org.cloudburstmc.protocol.bedrock.packet.CommandOutputPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetTitlePacket;
 import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AvailableCommandsPacket;
@@ -484,6 +487,17 @@ final class JavaPlaySession {
      * settled against a delivered neighbour. One at the edge of the view never gets all four, so
      * the map is capped as well.
      */
+    /**
+     * The Java state last sent for a block by a single block update, per column.
+     *
+     * <p>What makes a repeated update recognisable as one. It is keyed by what the Java client was
+     * told rather than by the backend's id for the block, because the two id spaces a backend switch
+     * crosses are not the same for every block, and a comparison in the backend's terms missed
+     * exactly the stairs and walls a restating backend repeats. A column sent again replaces the
+     * client's copy of every block in it, so it forgets that column's entries.
+     */
+    private final Map<Long, Map<Long, Integer>> blockUpdatesSent = new java.util.HashMap<>();
+
     private final java.util.LinkedHashMap<Long, SentColumn> sentColumns =
             new java.util.LinkedHashMap<>();
     /**
@@ -535,6 +549,8 @@ final class JavaPlaySession {
      */
     private static final int BEDROCK_COLUMNS = 49;
     private final BedrockBlockMapping blockMapping;
+    /** The Education Edition blocks, which the generated mapping has no Java block for. */
+    private final BedrockEducationBlocks educationBlocks;
     /**
      * The last legacy request id a placement was sent under, which never repeats within a session.
      *
@@ -1006,6 +1022,7 @@ final class JavaPlaySession {
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
         this.airStateId = facts.requireBlockStateId("minecraft:air");
         this.blockMapping = BedrockBlockMapping.load();
+        this.educationBlocks = BedrockEducationBlocks.from(facts);
         this.blockEntities = new BedrockBlockEntities(facts);
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
@@ -1520,13 +1537,18 @@ final class JavaPlaySession {
             }
             Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections,
                     translateBlockEntities(bedrockBlockEntities));
+            synchronized (blockUpdatesSent) {
+                blockUpdatesSent.remove(columnKey(chunkX, chunkZ));
+            }
             channel.write(encoder.chunkBatchStart());
             // Lit against whatever is already beside it, so a wall with a sunlit street on the
             // other side of a chunk boundary is not simply black.
             channel.write(chunkEncoder.levelChunkWithLight(column, around));
             channel.write(encoder.chunkBatchFinished(1));
             lightAndEncodeNanos += System.nanoTime() - stagedAt;
-            releaseLoadingScreen(chunkX, chunkZ);
+            if (hasAnyBlock(decoded)) {
+                releaseLoadingScreen(chunkX, chunkZ);
+            }
             rememberBedrockColumn(chunkX, chunkZ, bedrockDecoded);
             stagedAt = System.nanoTime();
             settleSeams(chunkX, chunkZ, bedrockDimension, decoded, bedrockDecoded);
@@ -1633,6 +1655,9 @@ final class JavaPlaySession {
         int[] settled = new int[1];
         BlockSink moved = (x, y, z, stateId) -> {
             try {
+                if (!noteBlockUpdate(baseX + x, baseY + y, baseZ + z, stateId)) {
+                    return;
+                }
                 channel.write(encoder.blockUpdate(baseX + x, baseY + y, baseZ + z, stateId));
                 settled[0]++;
             } catch (IOException | RuntimeException exception) {
@@ -1831,6 +1856,32 @@ final class JavaPlaySession {
         }
     }
 
+    /**
+     * Whether a column holds anything but air.
+     *
+     * <p>A column of nothing is not the terrain a player arrives on, and releasing the loading screen
+     * on one drops them through the world. Endlink's backend switch sends exactly that: it seeds
+     * empty columns around the target so a Bedrock client can leave its dimension-change screen, and
+     * replays the backend's real ones afterwards - harmless to a Bedrock client, which does not move
+     * until it spawns, and a fall into the void for a Java one released on the empty column. That is
+     * what a Java player switching into PowerNukkitX's SkyGen did, every time, landing at the bottom
+     * of the world under the spawn hall. The real column that replaces it releases the screen; a
+     * player really spawning over nothing waits out the client's own thirty-second limit instead.
+     */
+    private boolean hasAnyBlock(int[][] decoded) {
+        for (int[] section : decoded) {
+            if (section == null) {
+                continue;
+            }
+            for (int state : section) {
+                if (state != airStateId) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Ends the Java client's loading screen once the column it spawned in has been delivered. */
     private void releaseLoadingScreen(int chunkX, int chunkZ) throws IOException {
         if (terrainReady || chunkX != chunkOf(x) || chunkZ != chunkOf(z)) {
@@ -1972,6 +2023,10 @@ final class JavaPlaySession {
         if (remembered != null) {
             return remembered;
         }
+        int education = educationState(runtimeId);
+        if (education != BedrockBlockMapping.UNMAPPED) {
+            return education;
+        }
         BedrockCustomBlocks declarations = customBlocks;
         BedrockCustomBlocks.CustomBlock block = declarations.byRuntimeId(runtimeId);
         int state = BedrockBlockMapping.UNMAPPED;
@@ -1999,6 +2054,13 @@ final class JavaPlaySession {
             customBlockStates.put(runtimeId, state);
         }
         return state;
+    }
+
+    /** An Education Edition block's Java stand-in, for a backend that numbers blocks by hash. */
+    private int educationState(int runtimeId) {
+        return handshake.blockNetworkIdsHashed()
+                ? educationBlocks.javaState(runtimeId)
+                : BedrockBlockMapping.UNMAPPED;
     }
 
     /** How many resolutions are remembered, which is well past what any backend declares. */
@@ -3013,6 +3075,10 @@ final class JavaPlaySession {
             logUnhandled("backend packet " + packet.getClass().getSimpleName());
             return;
         }
+        if (packet instanceof CommandOutputPacket output) {
+            onCommandOutput(output);
+            return;
+        }
         if (packet instanceof TextPacket text) {
             // A message the backend marks for translation carries a key, not a sentence. Passing it
             // through unresolved puts "%multiplayer.player.joined" in the chat where the sentence
@@ -3437,6 +3503,46 @@ final class JavaPlaySession {
                     completion.length(), completion.suggestions()));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not answer a completion for the Java client: " + exception);
+        }
+    }
+
+    /**
+     * Shows the player the reply to a command they ran.
+     *
+     * <p>The other edition sends that reply as a packet of its own rather than as chat, and it was
+     * dropped, so a Java player got no answer from any command at all - not a result, not an error.
+     * Each line is a translation key and its arguments. The editions share some keys and not most of
+     * the command ones, and Java draws a key it lacks as the bare key with its arguments dropped, so
+     * every line also carries a fallback that keeps them: "commands.time.query.daytime: 13000" says
+     * what the player asked, where the bare key says nothing. The reply to a command that
+     * succeeded on nothing is drawn red, as the other edition draws it.
+     */
+    private void onCommandOutput(CommandOutputPacket packet) {
+        CommandOutputType type = packet.getType();
+        if (type == CommandOutputType.NONE || type == CommandOutputType.SILENT) {
+            return;
+        }
+        // The count of targets the command succeeded on; the per-line flag beside each message is
+        // read as "success" by some codecs and as "internal" by others, so it is not trusted.
+        boolean failed = packet.getSuccessCount() <= 0;
+        for (CommandOutputMessage message : packet.getMessages()) {
+            String key = message.getMessageId();
+            if (key.startsWith("%")) {
+                key = key.substring(1);
+            }
+            if (key.isBlank()) {
+                continue;
+            }
+            String[] parameters = message.getParameters();
+            List<Java776Text> arguments = new ArrayList<>(parameters.length);
+            StringBuilder fallback = new StringBuilder(key.replace("%", "%%"));
+            for (int index = 0; index < parameters.length; index++) {
+                // An argument can be a key of its own, which the other edition's client localises.
+                arguments.add(BedrockChatText.convert(parameters[index], null, List.of()));
+                fallback.append(index == 0 ? ": " : ", ").append("%s");
+            }
+            Java776Text line = Java776Text.translatable(key, arguments).withFallback(fallback.toString());
+            deliverSystemMessage(failed ? line.withColor("red") : line);
         }
     }
 
@@ -4877,6 +4983,9 @@ final class JavaPlaySession {
         }
         synchronized (sentColumns) {
             sentColumns.clear();
+        }
+        synchronized (blockUpdatesSent) {
+            blockUpdatesSent.clear();
         }
         // The old world's blocks were drawn by entities of this side's own, and the respawn below
         // does not take an entity away - it takes the world away and leaves them standing in the
@@ -8086,14 +8195,29 @@ final class JavaPlaySession {
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        if (state == BedrockBlockMapping.UNMAPPED) {
+            state = educationState(runtimeId);
+        }
+        // A backend restating a block it already sent is not a change, and the Java client already
+        // holds it. PowerNukkitX's SkyGen does this for the blocks around its generators every few
+        // ticks: 36,308 of 36,731 block updates in half a minute named a state the client already
+        // had, and at a thousand a second they filled the socket queue behind the terrain and closed
+        // the session. The one restatement that matters is the answer to a block the client is
+        // predicting - a refused break is exactly the backend repeating what was there - and that
+        // position is the held acknowledgement's, so it is always sent.
         // Remembered whatever it translates to, and remembered even when it is the client's own
         // prediction being confirmed: what a use names has to be what is really there.
         rememberBlock(x, y, z, runtimeId);
+        if (state != BedrockBlockMapping.UNMAPPED && !awaitingAckAt(x, y, z)
+                && !noteBlockUpdate(x, y, z, state)) {
+            return;
+        }
         if (state == BedrockBlockMapping.UNMAPPED) {
             logOnce("unmapped block update",
                     "has no Java block for a changed block, backend id " + runtimeId);
             return;
         }
+        noteBlockUpdate(x, y, z, state);
         try {
             channel.write(encoder.blockUpdate(x, y, z, state));
         } catch (IOException | RuntimeException exception) {
@@ -9241,6 +9365,40 @@ final class JavaPlaySession {
             }
             return column[section][
                     ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15)];
+        }
+    }
+
+    /**
+     * Records the Java state about to be sent for one block, and says whether it is news.
+     *
+     * @return false when the client was already sent exactly this state for this block by a block
+     *         update since its column last arrived, which is a restatement and not a change
+     */
+    private boolean noteBlockUpdate(int x, int y, int z, int state) {
+        long column = columnKey(chunkOf(x), chunkOf(z));
+        long block = blockKey(x, y, z);
+        synchronized (blockUpdatesSent) {
+            Map<Long, Integer> sent = blockUpdatesSent.computeIfAbsent(column, ignored -> new java.util.HashMap<>());
+            Integer previous = sent.put(block, state);
+            if (sent.size() > MAX_REMEMBERED_UPDATES_PER_COLUMN) {
+                // A column rewritten block by block is sent in full soon enough; forgetting costs
+                // at most one repeat per block, never a missed change.
+                sent.clear();
+                sent.put(block, state);
+            }
+            return previous == null || previous != state;
+        }
+    }
+
+    /** More than a whole section's worth; a bound on memory, not a rule about updates. */
+    private static final int MAX_REMEMBERED_UPDATES_PER_COLUMN = 8_192;
+
+    /** Whether the client is holding a prediction for this position until the backend answers it. */
+    private boolean awaitingAckAt(int x, int y, int z) {
+        synchronized (positionLock) {
+            long position = blockKey(x, y, z);
+            return heldAckSequence != NO_SEQUENCE
+                    && (heldAckBlock == position || heldAckAlsoBlock == position);
         }
     }
 

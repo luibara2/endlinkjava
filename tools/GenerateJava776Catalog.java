@@ -121,8 +121,19 @@ public final class GenerateJava776Catalog {
             "minecraft:netherrack",
             "minecraft:end_stone",
             "minecraft:oak_log",
-            "minecraft:oak_leaves"
+            "minecraft:oak_leaves",
+            // What Bedrock's Education Edition blocks are drawn as: allow and deny are solid cubes
+            // with no Java counterpart, and these are the nearest honest stand-ins.
+            "minecraft:lime_concrete",
+            "minecraft:red_concrete"
     );
+
+    /**
+     * The wall Bedrock's {@code border_block} is drawn as. The border block is a wall - it connects
+     * low and tall to its neighbours and stands on a post exactly as a wall does - with no Java
+     * counterpart, so every one of its states is given the matching state of a real wall.
+     */
+    private static final String BORDER_WALL = "minecraft:red_nether_brick_wall";
 
     private GenerateJava776Catalog() {
     }
@@ -261,6 +272,14 @@ public final class GenerateJava776Catalog {
         // packet carries. Bedrock leaves out the properties these describe and its client works them
         // out locally, so a proxy has to do the same and needs to know where they live in a state id.
         List<BlockShape> shapes = readBlockShapes(blocksReport);
+        // Every dry state of the border wall, in a fixed order the reader decodes: east, north,
+        // south and west each none, low, tall, then the post absent or present.
+        int[] wall = readWallStates(blocksReport, BORDER_WALL);
+        text.append("wallstates");
+        for (int state : wall) {
+            text.append(' ').append(state);
+        }
+        text.append('\n');
         for (BlockShape shape : shapes) {
             if (shape.stairs()) {
                 text.append("stairs ").append(shape.minimumState())
@@ -731,6 +750,48 @@ public final class GenerateJava776Catalog {
             defaults.put(block, defaultId);
         }
         return defaults;
+    }
+
+    /** The 162 dry states of one wall block, indexed as {@code wallstates} documents. */
+    private static int[] readWallStates(Path blocksReport, String block) throws IOException {
+        String json = Files.readString(blocksReport, StandardCharsets.UTF_8);
+        int keyStart = json.indexOf("\"" + block + "\"");
+        if (keyStart < 0) {
+            throw new IllegalStateException("the block report has no " + block);
+        }
+        int objectStart = json.indexOf('{', keyStart);
+        String body = json.substring(objectStart, matching(json, objectStart, '{', '}') + 1);
+        int arrayStart = body.indexOf('[', body.indexOf("\"states\""));
+        String states = body.substring(arrayStart + 1, matching(body, arrayStart, '[', ']'));
+        List<String> heights = List.of("none", "low", "tall");
+        int[] wall = new int[3 * 3 * 3 * 3 * 2];
+        java.util.Arrays.fill(wall, -1);
+        int cursor = 0;
+        while (true) {
+            int stateStart = states.indexOf('{', cursor);
+            if (stateStart < 0) {
+                break;
+            }
+            int stateEnd = matching(states, stateStart, '{', '}');
+            String state = states.substring(stateStart, stateEnd + 1);
+            cursor = stateEnd + 1;
+            Map<String, String> properties = readStateProperties(state);
+            if (!"false".equals(properties.get("waterlogged"))) {
+                continue;
+            }
+            int index = ((((heights.indexOf(properties.get("east")) * 3
+                    + heights.indexOf(properties.get("north"))) * 3
+                    + heights.indexOf(properties.get("south"))) * 3
+                    + heights.indexOf(properties.get("west"))) * 2)
+                    + ("true".equals(properties.get("up")) ? 1 : 0);
+            wall[index] = readIntField(state, "\"id\"");
+        }
+        for (int state : wall) {
+            if (state < 0) {
+                throw new IllegalStateException(block + " is not shaped like a wall");
+            }
+        }
+        return wall;
     }
 
     private static int readIntField(String object, String field) {

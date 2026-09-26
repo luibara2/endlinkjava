@@ -501,8 +501,15 @@ final class JavaClientSession implements Runnable, AutoCloseable {
      * has to absorb are a world arriving column by column and a backend switch sending a hundred of
      * them; a session further behind than this is not going to catch up, and saying so by name is
      * worth more than growing until something else fails.
+     *
+     * <p>2,048 was too few for a whole-chunk backend. A PowerNukkitX SkyGen join on 2026-09-26 sent
+     * about 2,900 packets in its first six seconds - 835 sub-chunk block updates, 783 entity data,
+     * 631 block entities and 91 whole columns - while each column took about 40ms to light and seam,
+     * so the queue filled on the one burst every join has, and a session that would have caught up
+     * was closed as "Java translation queue overflow". Everything behind the columns is small, so
+     * the bound is raised rather than removed: it still names a session that is never coming back.
      */
-    private static final int MAX_QUEUED_TRANSLATION = 2_048;
+    private static final int MAX_QUEUED_TRANSLATION = 16_384;
 
     /**
      * Translates backend packets on a thread of its own, in the order they arrived.

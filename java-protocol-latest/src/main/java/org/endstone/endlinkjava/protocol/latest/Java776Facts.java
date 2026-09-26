@@ -53,6 +53,7 @@ public final class Java776Facts {
     private final Map<String, Integer> itemIds;
     private final Map<String, Integer> menuIds;
     private final Java776BlockStates blockStates;
+    private final int[] borderWallStates;
 
     private Java776Facts(
             String minecraftVersion,
@@ -63,7 +64,8 @@ public final class Java776Facts {
             Map<String, Integer> entityTypeIds,
             Map<String, Integer> itemIds,
             Map<String, Integer> menuIds,
-            Java776BlockStates blockStates
+            Java776BlockStates blockStates,
+            int[] borderWallStates
     ) {
         this.minecraftVersion = minecraftVersion;
         this.protocolVersion = protocolVersion;
@@ -74,6 +76,24 @@ public final class Java776Facts {
         this.itemIds = Map.copyOf(itemIds);
         this.menuIds = Map.copyOf(menuIds);
         this.blockStates = blockStates;
+        this.borderWallStates = borderWallStates;
+    }
+
+    /** How many states {@link #borderWallState} is indexed over: four heights of three, and a post. */
+    public static final int BORDER_WALL_STATES = 3 * 3 * 3 * 3 * 2;
+
+    /**
+     * The Java wall state Bedrock's {@code border_block} is drawn as, or -1 when these facts carry
+     * none.
+     *
+     * @param east  0 none, 1 low, 2 tall - and the same for the other three sides
+     * @param post  whether the wall stands on a post
+     */
+    public int borderWallState(int east, int north, int south, int west, boolean post) {
+        if (borderWallStates == null) {
+            return -1;
+        }
+        return borderWallStates[((((east * 3 + north) * 3 + south) * 3 + west) * 2) + (post ? 1 : 0)];
     }
 
     /** Where the properties Bedrock leaves out live inside a Java state id. */
@@ -403,6 +423,7 @@ public final class Java776Facts {
         Map<String, Integer> items = new LinkedHashMap<>();
         Map<String, Integer> menus = new LinkedHashMap<>();
         List<int[]> stairs = new ArrayList<>();
+        int[] borderWall = null;
         List<int[]> waterloggable = new ArrayList<>();
         Map<String, Integer> tagRegistrySizes = new LinkedHashMap<>();
         Map<String, List<RegistryTag>> tagGroups = new LinkedHashMap<>();
@@ -544,6 +565,7 @@ public final class Java776Facts {
                         }
                     }
                     case "stairs" -> stairs.add(parseFields(value, 4, lineNumber));
+                    case "wallstates" -> borderWall = parseFields(value, BORDER_WALL_STATES, lineNumber);
                     case "waterloggable" -> waterloggable.add(parseFields(value, 3, lineNumber));
                     default -> throw new JavaProtocolException(
                             "unknown generated fact '" + directive + "' on line " + lineNumber);
@@ -603,7 +625,7 @@ public final class Java776Facts {
             throw new JavaProtocolException("generated protocol facts carry no menu ids");
         }
         return new Java776Facts(version, protocol, catalog, blocks, blockEntityTypes, entityTypes,
-                items, menus, Java776BlockStates.of(stairs, waterloggable));
+                items, menus, Java776BlockStates.of(stairs, waterloggable), borderWall);
     }
 
     /** Parses {@code <tag-id> <numeric entry> ...}; a tag with no entry is legal and stays empty. */

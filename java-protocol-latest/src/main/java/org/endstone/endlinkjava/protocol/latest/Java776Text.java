@@ -29,6 +29,15 @@ public final class Java776Text {
     private final String literal;
     private final String translate;
     private final List<Java776Text> with;
+    /**
+     * What a client that has no translation for {@link #translate} draws instead, or null.
+     *
+     * <p>A format string like a translation, so it still carries the arguments. It is for keys only
+     * the other edition has: a Bedrock command's reply is a key Java mostly does not share, and a
+     * missing key is drawn as the bare key with its arguments dropped - the one part of
+     * "commands.time.query.daytime" the player asked for.
+     */
+    private final String fallback;
     private final String color;
     private final boolean bold;
     private final boolean italic;
@@ -49,6 +58,7 @@ public final class Java776Text {
             String literal,
             String translate,
             List<Java776Text> with,
+            String fallback,
             String color,
             boolean bold,
             boolean italic,
@@ -61,6 +71,7 @@ public final class Java776Text {
         this.literal = literal;
         this.translate = translate;
         this.with = List.copyOf(with);
+        this.fallback = fallback;
         this.color = color;
         this.bold = bold;
         this.italic = italic;
@@ -73,7 +84,7 @@ public final class Java776Text {
 
     /** Plain text, rendered exactly as given. */
     public static Java776Text literal(String text) {
-        return new Java776Text(Objects.requireNonNull(text, "text"), null, List.of(), null,
+        return new Java776Text(Objects.requireNonNull(text, "text"), null, List.of(), null, null,
                 false, false, false, false, false, null, List.of());
     }
 
@@ -86,13 +97,13 @@ public final class Java776Text {
      * still better than a wall of JSON.
      */
     public static Java776Text translatable(String key, List<Java776Text> arguments) {
-        return new Java776Text(null, Objects.requireNonNull(key, "key"), arguments, null,
+        return new Java776Text(null, Objects.requireNonNull(key, "key"), arguments, null, null,
                 false, false, false, false, false, null, List.of());
     }
 
     /** This component with {@code color} applied, or with none when it is null. */
     public Java776Text withColor(String value) {
-        return new Java776Text(literal, translate, with, value,
+        return new Java776Text(literal, translate, with, fallback, value,
                 bold, italic, underlined, strikethrough, obfuscated, font, extra);
     }
 
@@ -103,20 +114,29 @@ public final class Java776Text {
             boolean isStrikethrough,
             boolean isObfuscated
     ) {
-        return new Java776Text(literal, translate, with, color,
+        return new Java776Text(literal, translate, with, fallback, color,
                 isBold, isItalic, isUnderlined, isStrikethrough, isObfuscated, font, extra);
     }
 
     /** This component followed by {@code parts}, which inherit nothing from it that it has not set. */
     public Java776Text withExtra(List<Java776Text> parts) {
-        return new Java776Text(literal, translate, with, color,
+        return new Java776Text(literal, translate, with, fallback, color,
                 bold, italic, underlined, strikethrough, obfuscated, font, parts);
     }
 
     /** This component drawn with {@code name}, which a resource pack has to supply. */
     public Java776Text withFont(String name) {
-        return new Java776Text(literal, translate, with, color,
+        return new Java776Text(literal, translate, with, fallback, color,
                 bold, italic, underlined, strikethrough, obfuscated, name, extra);
+    }
+
+    /**
+     * This translation with {@code format} drawn in its place by a client that has no translation
+     * for the key. {@code format} is a format string, so {@code %s} in it takes the next argument.
+     */
+    public Java776Text withFallback(String format) {
+        return new Java776Text(literal, translate, with, format, color,
+                bold, italic, underlined, strikethrough, obfuscated, font, extra);
     }
 
     public boolean hasExtra() {
@@ -144,11 +164,12 @@ public final class Java776Text {
         String flattenedKey = translate == null ? null : flatten(translate);
         List<Java776Text> flattenedWith = singleLine(with);
         List<Java776Text> flattenedExtra = singleLine(extra);
-        if (flattened == literal && flattenedKey == translate
+        String flattenedFallback = fallback == null ? null : flatten(fallback);
+        if (flattened == literal && flattenedKey == translate && flattenedFallback == fallback
                 && flattenedWith == with && flattenedExtra == extra) {
             return this;
         }
-        return new Java776Text(flattened, flattenedKey, flattenedWith, color,
+        return new Java776Text(flattened, flattenedKey, flattenedWith, flattenedFallback, color,
                 bold, italic, underlined, strikethrough, obfuscated, font, flattenedExtra);
     }
 
@@ -230,7 +251,7 @@ public final class Java776Text {
         if (node.literal != null && !node.literal.isEmpty()) {
             runs.add(applied.withLiteral(node.literal));
         } else if (node.translate != null) {
-            runs.add(applied.withTranslate(node.translate, node.with));
+            runs.add(applied.withTranslate(node.translate, node.with, node.fallback));
         }
         for (Java776Text part : node.extra) {
             collectRuns(part, applied, runs);
@@ -239,7 +260,7 @@ public final class Java776Text {
 
     /** This style with anything the child sets of its own written over it. */
     private Java776Text styleOf(Java776Text child) {
-        return new Java776Text(null, null, List.of(),
+        return new Java776Text(null, null, List.of(), null,
                 child.color != null ? child.color : color,
                 child.bold || bold,
                 child.italic || italic,
@@ -251,12 +272,12 @@ public final class Java776Text {
     }
 
     private Java776Text withLiteral(String text) {
-        return new Java776Text(text, null, List.of(), color,
+        return new Java776Text(text, null, List.of(), null, color,
                 bold, italic, underlined, strikethrough, obfuscated, font, List.of());
     }
 
-    private Java776Text withTranslate(String key, List<Java776Text> arguments) {
-        return new Java776Text(null, key, arguments, color,
+    private Java776Text withTranslate(String key, List<Java776Text> arguments, String fallbackFormat) {
+        return new Java776Text(null, key, arguments, fallbackFormat, color,
                 bold, italic, underlined, strikethrough, obfuscated, font, List.of());
     }
 
@@ -329,6 +350,9 @@ public final class Java776Text {
             writeString(output, "translate", translate);
             if (!with.isEmpty()) {
                 writeList(output, "with", with);
+            }
+            if (fallback != null) {
+                writeString(output, "fallback", fallback);
             }
         }
         if (color != null) {

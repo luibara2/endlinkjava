@@ -125,6 +125,9 @@ import org.cloudburstmc.protocol.bedrock.packet.ResourcePacksInfoPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetLocalPlayerAsInitializedPacket;
 import org.cloudburstmc.protocol.bedrock.packet.StartGamePacket;
 import org.cloudburstmc.protocol.bedrock.packet.TextPacket;
+import org.cloudburstmc.protocol.bedrock.packet.CommandOutputPacket;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputMessage;
+import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputType;
 import org.endstone.proxy.frontend.AuthenticatedFrontendIdentity;
 import org.endstone.proxy.frontend.FrontendAcceptor;
 import org.endstone.proxy.frontend.FrontendConnection;
@@ -242,6 +245,8 @@ public final class PluginTestMain {
         test("the Bedrock client handshake runs and every packet it sends encodes",
                 this::bedrockClientHandshake);
         test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
+        test("Education Edition blocks are drawn as the nearest Java block, not as air",
+                this::educationBlocks);
         test("a block state hashes into the runtime id the backend sends for it",
                 this::bedrockBlockHash);
         test("the backend's own block declarations become the ids its chunks carry",
@@ -1471,6 +1476,31 @@ public final class PluginTestMain {
                 }
             }
         }
+    }
+
+    /**
+     * Bedrock's Education Edition blocks, which the generated mapping has no Java block for.
+     *
+     * <p>The ids are ones PowerNukkitX's SkyGen really sent on 2026-09-26, each named by hashing
+     * every state in Mojang's own 1.26.50 block list: its border walls and its allow and deny blocks
+     * all arrived as air, and a Java player saw through the walls and walked into them.
+     */
+    private void educationBlocks() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Facts facts =
+                org.endstone.endlinkjava.protocol.latest.Java776Facts.load();
+        BedrockEducationBlocks blocks = BedrockEducationBlocks.from(facts);
+        // border_block, every side tall, on a post.
+        equal(facts.borderWallState(2, 2, 2, 2, true), blocks.javaState(-1944462863),
+                "a border wall with every side tall is the same wall on Java");
+        // border_block, north and south tall, no post: a straight run.
+        equal(facts.borderWallState(0, 2, 2, 0, false), blocks.javaState(-382423158),
+                "a straight run of border wall is a straight run of wall");
+        equal(facts.blockStateId("minecraft:lime_concrete").getAsInt(), blocks.javaState(846081725),
+                "allow is a solid lime block");
+        equal(facts.blockStateId("minecraft:red_concrete").getAsInt(), blocks.javaState(-1519603689),
+                "deny is a solid red block");
+        equal(BedrockBlockMapping.UNMAPPED, blocks.javaState(12345),
+                "and nothing else is claimed");
     }
 
     private void bedrockBlockMapping() throws Exception {
@@ -2929,6 +2959,23 @@ public final class PluginTestMain {
             equal("<Steve> hello java",
                     readNbtText(Arrays.copyOf(remaining, remaining.length - 1)),
                     "backend chat reaches the Java client");
+
+            // A command's reply is a packet of its own on the other edition, and was dropped.
+            CommandOutputPacket reply = new CommandOutputPacket();
+            reply.setType(CommandOutputType.ALL_OUTPUT);
+            reply.setSuccessCount(1);
+            reply.getMessages().add(new CommandOutputMessage(
+                    true, "commands.time.query.daytime", new String[] {"13000"}));
+            acceptor.transport.get().sendToFrontend(reply);
+            JavaPacketReader answer = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x79, answer.readVarInt(), "a command's reply is system chat");
+            byte[] replied = answer.readRemaining();
+            String shown = readNbtText(Arrays.copyOf(replied, replied.length - 1));
+            check(shown.contains("commands.time.query.daytime") && shown.contains("13000"),
+                    "the reply keeps its key and its value: " + shown);
+            check(new String(replied, java.nio.charset.StandardCharsets.ISO_8859_1)
+                            .contains("commands.time.query.daytime: %s"),
+                    "a client without the key is shown the value through the fallback");
         }
     }
 
@@ -3313,10 +3360,15 @@ public final class PluginTestMain {
             expectNoPacket(acceptor, ServerboundLoadingScreenPacket.class,
                     "a world passed through does not end the loading screen");
 
-            // The world the backend itself declared, which is arriving.
+            // The world the backend itself declared, which is arriving. Endlink seeds it with empty
+            // columns before the backend's own arrive, and an empty column is not ground: ending the
+            // screen on it drops the player through the world before the real one lands.
             changeDimension(acceptor, 0, 8.5F, 65.62F, 8.5F);
             awaitPacket(acceptor, PlayerActionPacket.class, "the acknowledgment for that change");
             deliverAirColumn(acceptor, client, 0, 0);
+            expectNoPacket(acceptor, ServerboundLoadingScreenPacket.class,
+                    "a column of nothing does not end the loading screen");
+            deliverSolidColumn(acceptor, client, 0, 0);
             ServerboundLoadingScreenPacket ended = awaitPacket(
                     acceptor, ServerboundLoadingScreenPacket.class, "the loading screen ending");
             equal(ServerboundLoadingScreenPacketType.END_LOADING_SCREEN, ended.getType(),
@@ -3369,6 +3421,62 @@ public final class PluginTestMain {
         }
         acceptor.transport.get().sendToFrontend(reply);
         // The column reaching the client is what says it was assembled rather than dropped.
+        client.read(FRAME_BYTES);
+    }
+
+    /** The same column with every section filled with one real block, as a backend sends ground. */
+    private static void deliverSolidColumn(
+            RecordingAcceptor acceptor,
+            Client client,
+            int chunkX,
+            int chunkZ
+    ) throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        int solid = -1;
+        for (int index = 1; index < mapping.size() && solid < 0; index++) {
+            int state = mapping.javaStateForPaletteIndex(index);
+            if (state != BedrockBlockMapping.UNMAPPED && state != 0) {
+                solid = index;
+            }
+        }
+        check(solid > 0, "the palette has a block that is not air");
+        // Sub-chunk version 8, one storage, one bit a block, every block palette entry zero.
+        ByteBuf section = Unpooled.buffer();
+        section.writeByte(8).writeByte(1).writeByte((1 << 1) | 1);
+        section.writeZero(4096 / 32 * 4);
+        // The palette's size and its entry are zig-zag VarInts, as Bedrock writes them on the wire.
+        section.writeByte(1 << 1);
+        int value = solid << 1;
+        while ((value & ~0x7f) != 0) {
+            section.writeByte((value & 0x7f) | 0x80);
+            value >>>= 7;
+        }
+        section.writeByte(value);
+        byte[] bytes = new byte[section.readableBytes()];
+        section.readBytes(bytes);
+        section.release();
+
+        LevelChunkPacket column = new LevelChunkPacket();
+        column.setChunkX(chunkX);
+        column.setChunkZ(chunkZ);
+        column.setRequestSubChunks(true);
+        column.setData(Unpooled.buffer(0));
+        acceptor.transport.get().sendToFrontend(column);
+
+        SubChunkRequestPacket request = awaitPacket(
+                acceptor, SubChunkRequestPacket.class, "the column's own sub-chunk request");
+        SubChunkPacket reply = new SubChunkPacket();
+        reply.setCenterPosition(request.getSubChunkPosition());
+        reply.setDimension(request.getDimension());
+        reply.setCacheEnabled(false);
+        for (Vector3i offset : request.getPositionOffsets()) {
+            SubChunkData data = new SubChunkData();
+            data.setPosition(offset);
+            data.setResult(SubChunkRequestResult.SUCCESS);
+            data.setData(Unpooled.wrappedBuffer(bytes));
+            reply.getSubChunks().add(data);
+        }
+        acceptor.transport.get().sendToFrontend(reply);
         client.read(FRAME_BYTES);
     }
 
