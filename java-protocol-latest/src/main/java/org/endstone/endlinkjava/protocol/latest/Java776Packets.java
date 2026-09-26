@@ -767,6 +767,12 @@ public final class Java776Packets {
      */
     public static final int ATTRIBUTE_MAX_HEALTH = 23;
     public static final int ATTRIBUTE_SCALE = 30;
+    /** {@code minecraft:movement_speed}, which speed and slowness change on a Java client. */
+    public static final int ATTRIBUTE_MOVEMENT_SPEED = 26;
+    /** A player's own {@code movement_speed} before anything changes it. */
+    public static final double PLAYER_MOVEMENT_SPEED = 0.1;
+    /** {@code AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL}, by its ordinal on the wire. */
+    public static final int MODIFIER_ADD_MULTIPLIED_TOTAL = 2;
 
     /** Spawn info carried inside Join Game ({@code PLAY-022}). */
     public record SpawnInfo(

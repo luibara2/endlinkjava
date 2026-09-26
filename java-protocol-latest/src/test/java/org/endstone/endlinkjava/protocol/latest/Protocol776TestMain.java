@@ -2597,6 +2597,34 @@ public final class Protocol776TestMain {
                                 Java776Packets.ATTRIBUTE_SCALE, 2.0))),
                 "update_attributes max_health and scale together");
 
+        // movement_speed 0.1 with speed II on it, as a Java server writes it: the modifier's id, its
+        // amount (0.2 for each level) and ADD_MULTIPLIED_TOTAL as the ordinal 2.
+        bytes(hex("8301" + "01" + "01" + "1a" + "3fb999999999999a" + "01"
+                        + "16" + "6d696e6563726166743a6566666563742e7370656564" + "3fd999999999999a" + "02"),
+                encoder.updateAttributes(1, List.of(
+                        new Java776ClientboundEncoder.AttributeValue(
+                                Java776Packets.ATTRIBUTE_MOVEMENT_SPEED,
+                                Java776Packets.PLAYER_MOVEMENT_SPEED,
+                                List.of(new Java776ClientboundEncoder.AttributeModifier(
+                                        "minecraft:effect.speed", 0.4,
+                                        Java776Packets.MODIFIER_ADD_MULTIPLIED_TOTAL))))),
+                "update_attributes movement_speed with the speed modifier");
+
+        // update_mob_effect: night vision (15), amplifier 0, 600 ticks, particles and icon.
+        bytes(hex("8401" + "01" + "0f" + "00" + "d804" + "06"),
+                encoder.updateMobEffect(1, 15, 0, 600,
+                        Java776ClientboundEncoder.EFFECT_VISIBLE | Java776ClientboundEncoder.EFFECT_SHOW_ICON),
+                "update_mob_effect night vision");
+        // An effect that does not run out is -1, a five-byte VarInt.
+        bytes(hex("8401" + "01" + "00" + "01" + "ffffffff0f" + "0c"),
+                encoder.updateMobEffect(1, 0, 1, -1,
+                        Java776ClientboundEncoder.EFFECT_SHOW_ICON | Java776ClientboundEncoder.EFFECT_BLEND),
+                "update_mob_effect speed II for ever, fading in");
+        bytes(hex("4e" + "01" + "07"), encoder.removeMobEffect(1, 7), "remove_mob_effect jump boost");
+        expectIllegalArgument(() -> encoder.updateMobEffect(1, -1, 0, 20, 0), "an effect outside the registry");
+        expectIllegalArgument(() -> new Java776ClientboundEncoder.AttributeModifier("minecraft:x", 1.0, 3),
+                "a modifier operation Java does not have");
+
         expectIllegalArgument(() -> encoder.updateAttributes(1, List.of()),
                 "a packet with no attributes in it");
         expectIllegalArgument(() -> encoder.updateAttributes(-1, List.of(

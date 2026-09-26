@@ -1499,10 +1499,12 @@ public final class Java776ClientboundEncoder {
      * zero to mean an inline value - which is worth stating because the item id further down this
      * file is the same shape and is not the same rule.
      *
-     * <p>No modifiers are ever written. A modifier is Java's way of saying that something a player
-     * is wearing or drinking changed a number; a Bedrock backend sends the number it arrived at and
-     * nothing about how, so the base is the whole of what there is to say and an empty list is the
-     * honest form of it.
+     * <p>Modifiers are written only where the Java client needs them to move right. A modifier is
+     * Java's way of saying that something a player is wearing or drinking changed a number, and a
+     * Bedrock backend sends the number it arrived at rather than how - so for the bars the base is
+     * the whole of it. Speed is the exception: a Java client works its own speed out from
+     * {@code movement_speed} and never applies an effect's modifier itself, and it replaces every
+     * modifier on the attribute - its own sprint included - with the list in this packet.
      */
     public byte[] updateAttributes(int entityId, List<AttributeValue> attributes)
             throws JavaProtocolException {
@@ -1521,10 +1523,66 @@ public final class Java776ClientboundEncoder {
             for (AttributeValue attribute : copy) {
                 output.writeVarInt(wire.map("minecraft:attribute", attribute.attributeId()))
                         .writeDouble(attribute.base())
-                        .writeVarInt(0);
+                        .writeVarInt(attribute.modifiers().size());
+                for (AttributeModifier modifier : attribute.modifiers()) {
+                    output.writeString(modifier.id(), MAX_IDENTIFIER_CHARACTERS)
+                            .writeDouble(modifier.amount())
+                            .writeVarInt(modifier.operation());
+                }
             }
         });
     }
+
+    /**
+     * Update Mob Effect {@code 0x84}: an effect the entity has, or has again with new numbers.
+     *
+     * <p>Most effects are the Java client's own to act on once it knows of them - jump boost, slow
+     * falling and levitation are applied by its movement, night vision, blindness, darkness and
+     * nausea by its renderer, haste and mining fatigue by its digging. What it does not do for
+     * itself is change an attribute: speed and slowness only move the player through
+     * {@link #updateAttributes}.
+     *
+     * <p>The layout is the entity, the effect's id in {@code minecraft:mob_effect}, the amplifier,
+     * the duration in ticks ({@code -1} for one that does not run out) and a byte of
+     * {@code EFFECT_*} flags.
+     */
+    public byte[] updateMobEffect(int entityId, int effectId, int amplifier, int durationTicks, int flags)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (effectId < 0) {
+            throw new IllegalArgumentException("effectId cannot be negative");
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x84, output -> output
+                .writeVarInt(entityId)
+                .writeVarInt(wire.map("minecraft:mob_effect", effectId))
+                .writeVarInt(Math.max(0, Math.min(MAX_EFFECT_AMPLIFIER, amplifier)))
+                .writeVarInt(durationTicks < 0 ? INFINITE_EFFECT_DURATION : durationTicks)
+                .writeByte(flags & (EFFECT_AMBIENT | EFFECT_VISIBLE | EFFECT_SHOW_ICON | EFFECT_BLEND)));
+    }
+
+    /** Remove Mob Effect {@code 0x4e}: the entity and the effect's id in {@code minecraft:mob_effect}. */
+    public byte[] removeMobEffect(int entityId, int effectId) throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (effectId < 0) {
+            throw new IllegalArgumentException("effectId cannot be negative");
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x4e, output -> output
+                .writeVarInt(entityId)
+                .writeVarInt(wire.map("minecraft:mob_effect", effectId)));
+    }
+
+    /** The effect came from a beacon or a conduit, and is drawn with fainter particles. */
+    public static final int EFFECT_AMBIENT = 1;
+    /** The effect's particles are drawn at all. */
+    public static final int EFFECT_VISIBLE = 2;
+    /** The effect has an icon in the corner of the screen. */
+    public static final int EFFECT_SHOW_ICON = 4;
+    /** The effect fades in, which darkness is drawn with; set when an effect is first given. */
+    public static final int EFFECT_BLEND = 8;
+    /** The duration Java reads as "never runs out". */
+    public static final int INFINITE_EFFECT_DURATION = -1;
+    /** The largest amplifier Java keeps, which is its byte-sized limit. */
+    private static final int MAX_EFFECT_AMPLIFIER = 255;
 
     /** How many attributes one packet may carry, which is more than the registry holds. */
     private static final int MAX_ATTRIBUTES = 64;
@@ -1536,13 +1594,40 @@ public final class Java776ClientboundEncoder {
      * rather than one this side sends, so the number is the same for every client on this protocol.
      * {@link Java776Packets} names the ones translated.
      */
-    public record AttributeValue(int attributeId, double base) {
+    public record AttributeValue(int attributeId, double base, List<AttributeModifier> modifiers) {
         public AttributeValue {
             if (attributeId < 0) {
                 throw new IllegalArgumentException("attributeId cannot be negative");
             }
             if (!Double.isFinite(base)) {
                 throw new IllegalArgumentException("base must be finite");
+            }
+            modifiers = List.copyOf(Objects.requireNonNull(modifiers, "modifiers"));
+            if (modifiers.size() > MAX_ATTRIBUTES) {
+                throw new IllegalArgumentException(
+                        "modifiers cannot exceed " + MAX_ATTRIBUTES + " entries");
+            }
+        }
+
+        /** An attribute with nothing changing it, which is every attribute but speed. */
+        public AttributeValue(int attributeId, double base) {
+            this(attributeId, base, List.of());
+        }
+    }
+
+    /**
+     * One change to an attribute: its id, how much, and how it is applied - the ordinal of Java's
+     * {@code AttributeModifier.Operation}, of which {@link Java776Packets#MODIFIER_ADD_MULTIPLIED_TOTAL}
+     * is the one speed uses.
+     */
+    public record AttributeModifier(String id, double amount, int operation) {
+        public AttributeModifier {
+            Objects.requireNonNull(id, "id");
+            if (!Double.isFinite(amount)) {
+                throw new IllegalArgumentException("amount must be finite");
+            }
+            if (operation < 0 || operation > 2) {
+                throw new IllegalArgumentException("operation must be 0, 1 or 2");
             }
         }
     }

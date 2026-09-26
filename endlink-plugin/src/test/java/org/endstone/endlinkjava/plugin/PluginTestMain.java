@@ -247,6 +247,8 @@ public final class PluginTestMain {
         test("the Bedrock block mapping resolves both addressing modes", this::bedrockBlockMapping);
         test("Education Edition blocks are drawn as the nearest Java block, not as air",
                 this::educationBlocks);
+        test("Bedrock effects reach Java as the same effect, and speed as Java's own modifier",
+                this::mobEffects);
         test("a block state hashes into the runtime id the backend sends for it",
                 this::bedrockBlockHash);
         test("the backend's own block declarations become the ids its chunks carry",
@@ -1485,6 +1487,46 @@ public final class PluginTestMain {
      * every state in Mojang's own 1.26.50 block list: its border walls and its allow and deny blocks
      * all arrived as air, and a Java player saw through the walls and walked into them.
      */
+    private void mobEffects() throws Exception {
+        equal(0, BedrockMobEffects.javaId(1), "speed");
+        equal(7, BedrockMobEffects.javaId(8), "jump boost");
+        equal(15, BedrockMobEffects.javaId(16), "night vision");
+        equal(24, BedrockMobEffects.javaId(24), "levitation");
+        equal(27, BedrockMobEffects.javaId(27), "slow falling");
+        equal(32, BedrockMobEffects.javaId(30), "darkness");
+        equal(34, BedrockMobEffects.javaId(36), "raid omen, which the two registries order apart");
+        equal(39, BedrockMobEffects.javaId(37), "breath of the nautilus");
+        equal(18, BedrockMobEffects.javaId(25), "fatal poison is drawn as poison");
+        equal(-1, BedrockMobEffects.javaId(0), "no effect has id 0");
+        equal(-1, BedrockMobEffects.javaId(38), "an id past the registry");
+
+        BedrockMobEffects effects = new BedrockMobEffects();
+        long now = System.nanoTime();
+        check(effects.give(19, 0, 200, false, true, now) != null, "poison is held");
+        check(effects.give(25, 1, 100, false, true, now) != null, "and fatal poison beside it");
+        BedrockMobEffects.Active left = effects.take(25);
+        check(left != null && left.javaId() == 18 && left.amplifier() == 0,
+                "taking fatal poison leaves poison showing, not neither");
+        check(effects.take(19) == null, "taking the last poison takes the Java effect too");
+        check(effects.movementModifiers(false).isEmpty(), "no effect, no sprint: nothing on speed");
+
+        effects.give(1, 1, -1, false, true, now);
+        effects.give(2, 0, 100, false, true, now);
+        List<org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.AttributeModifier> modifiers =
+                effects.movementModifiers(true);
+        equal(3, modifiers.size(), "sprint, speed and slowness");
+        equal("minecraft:sprinting", modifiers.get(0).id(),
+                "the client's own sprint is restated, or the packet takes it away");
+        check(Math.abs(modifiers.get(1).amount() - 0.4) < 1e-9, "speed II is +40%");
+        check(Math.abs(modifiers.get(2).amount() + 0.15) < 1e-9, "slowness I is -15%");
+        equal(-1, effects.all().get(0).remainingTicks(now + 10_000_000_000L),
+                "an effect that does not run out still does not");
+        equal(0, effects.all().get(1).remainingTicks(now + 10_000_000_000L),
+                "a 100-tick effect is spent after ten seconds");
+        effects.clear();
+        check(effects.isEmpty(), "a death or a new backend forgets them");
+    }
+
     private void educationBlocks() throws Exception {
         org.endstone.endlinkjava.protocol.latest.Java776Facts facts =
                 org.endstone.endlinkjava.protocol.latest.Java776Facts.load();

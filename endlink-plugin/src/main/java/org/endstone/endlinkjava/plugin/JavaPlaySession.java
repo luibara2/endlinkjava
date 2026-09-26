@@ -69,6 +69,7 @@ import org.cloudburstmc.protocol.bedrock.packet.ModalFormResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MobEffectPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncEntityPropertyPacket;
@@ -551,6 +552,8 @@ final class JavaPlaySession {
     private final BedrockBlockMapping blockMapping;
     /** The Education Edition blocks, which the generated mapping has no Java block for. */
     private final BedrockEducationBlocks educationBlocks;
+    /** The player's own effects, held under {@link #bedrockLock}; see {@link #onMobEffect}. */
+    private final BedrockMobEffects effects = new BedrockMobEffects();
     /**
      * The last legacy request id a placement was sent under, which never repeats within a session.
      *
@@ -1157,6 +1160,7 @@ final class JavaPlaySession {
         }
         writeScoreboard(board);
         writeBossBars(bars);
+        writeAllEffects();
         // Join Game already carried the game mode, and the client has derived that mode's own
         // abilities from it. This is only what the backend has said on top of that - a granted
         // flight, a changed speed - and it says nothing at all if the backend never did.
@@ -2798,6 +2802,9 @@ final class JavaPlaySession {
                 // by the server being left is not a flight the next one agreed to. The client keeps
                 // the new mode's own defaults until that backend says otherwise.
                 abilities.forgetAbilities();
+                // So are its effects: the next backend states the ones it gives, and the respawn
+                // that follows takes the old ones off the Java client.
+                effects.clear();
                 // A switch sends Start Game again, and by then the client is already in a world:
                 // the mode it arrives in is its own packet rather than a field of a join. Only a
                 // mode that differs is worth a packet; the respawn that follows carries it anyway.
@@ -3077,6 +3084,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof CommandOutputPacket output) {
             onCommandOutput(output);
+            return;
+        }
+        if (packet instanceof MobEffectPacket effect) {
+            onMobEffect(effect);
             return;
         }
         if (packet instanceof TextPacket text) {
@@ -3503,6 +3514,120 @@ final class JavaPlaySession {
                     completion.length(), completion.suggestions()));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not answer a completion for the Java client: " + exception);
+        }
+    }
+
+    /**
+     * An effect given to, changed on, or taken from an entity.
+     *
+     * <p>Only the player's own are translated. Another entity's effects show on the other edition
+     * as its particles and its flags, which reach this side as entity data; a Java client draws an
+     * effect on someone else only from a Java server's own entity events.
+     */
+    private void onMobEffect(MobEffectPacket packet) {
+        if (packet.getRuntimeEntityId() != bedrockRuntimeEntityId) {
+            logOnce("effect on another entity", "ignored an effect on another entity");
+            return;
+        }
+        int bedrockId = packet.getEffectId();
+        int javaId = BedrockMobEffects.javaId(bedrockId);
+        if (javaId < 0) {
+            logOnce("effect " + bedrockId, "has no Java effect for Bedrock effect "
+                    + BedrockMobEffects.bedrockName(bedrockId) + " (" + bedrockId + ")");
+            return;
+        }
+        logOnce("effect " + bedrockId, "was given " + BedrockMobEffects.bedrockName(bedrockId)
+                + " (Bedrock " + bedrockId + ", Java " + javaId + "): " + packet.getEvent()
+                + " amplifier=" + packet.getAmplifier() + " duration=" + packet.getDuration());
+        BedrockMobEffects.Active write;
+        boolean given;
+        boolean ready;
+        synchronized (bedrockLock) {
+            switch (packet.getEvent()) {
+                case ADD, MODIFY -> {
+                    write = effects.give(bedrockId, packet.getAmplifier(), packet.getDuration(),
+                            packet.isAmbient(), packet.isParticles(), System.nanoTime());
+                    given = true;
+                }
+                case REMOVE -> {
+                    // Fatal poison and poison are one effect on Java, so taking one away leaves
+                    // the other showing rather than neither.
+                    write = effects.take(bedrockId);
+                    given = false;
+                }
+                default -> {
+                    return;
+                }
+            }
+            ready = joined;
+        }
+        if (!ready) {
+            // Held; the join writes every effect held once the client can be told.
+            return;
+        }
+        try {
+            if (write != null) {
+                channel.write(encoder.updateMobEffect(JAVA_ENTITY_ID, write.javaId(), write.amplifier(),
+                        write.remainingTicks(System.nanoTime()),
+                        write.flags(given && packet.getEvent() == MobEffectPacket.Event.ADD)));
+            } else if (!given) {
+                channel.write(encoder.removeMobEffect(JAVA_ENTITY_ID, javaId));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an effect: " + exception);
+        }
+        if (BedrockMobEffects.changesSpeed(bedrockId)) {
+            writeMovementSpeed();
+        }
+    }
+
+    /** Every effect held, with what is left of each: at the join, and after every respawn. */
+    private void writeAllEffects() {
+        List<BedrockMobEffects.Active> held;
+        boolean speed;
+        synchronized (bedrockLock) {
+            held = effects.all();
+            speed = effects.changesSpeed();
+        }
+        long now = System.nanoTime();
+        try {
+            for (BedrockMobEffects.Active effect : held) {
+                channel.write(encoder.updateMobEffect(JAVA_ENTITY_ID, effect.javaId(),
+                        effect.amplifier(), effect.remainingTicks(now), effect.flags(false)));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not restate the player's effects: " + exception);
+        }
+        if (speed) {
+            writeMovementSpeed();
+        }
+    }
+
+    /**
+     * The player's {@code movement_speed}, with the modifiers speed and slowness put on it.
+     *
+     * <p>A Java client does not apply those itself - only a server does, and says so here - so a
+     * player given speed walked at walking pace while the backend, which does apply it, expected
+     * them further on. Written whenever either changes, including to nothing, which is what takes
+     * the modifier off again.
+     */
+    private void writeMovementSpeed() {
+        List<Java776ClientboundEncoder.AttributeModifier> modifiers;
+        boolean sprinting;
+        synchronized (positionLock) {
+            sprinting = Boolean.TRUE.equals(javaSprinting);
+        }
+        synchronized (bedrockLock) {
+            modifiers = effects.movementModifiers(sprinting);
+        }
+        try {
+            channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, List.of(
+                    new Java776ClientboundEncoder.AttributeValue(
+                            Java776Packets.ATTRIBUTE_MOVEMENT_SPEED,
+                            Java776Packets.PLAYER_MOVEMENT_SPEED,
+                            modifiers))));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player's speed: " + exception);
         }
     }
 
@@ -5036,6 +5161,10 @@ final class JavaPlaySession {
         // keeps the board: one not taken down here stays on the screen over the new world for ever,
         // because the new backend has never heard of it.
         writeBossBars(bars);
+        // A Java client builds a new player at a respawn and gives it none of the old one's
+        // effects, while a Bedrock backend that changed the player's dimension does not send them
+        // again - so without this, night vision went dark at every portal.
+        writeAllEffects();
         // The respawn above carried the mode, and a Java client derives that mode's abilities from
         // one exactly as it does from a join, so only what the backend added to them is resent.
         writePlayerAbilities();
@@ -8277,6 +8406,11 @@ final class JavaPlaySession {
                         health = attribute.getValue();
                         changed |= was != health;
                         died = health <= 0 && was > 0;
+                        if (died) {
+                            // Dying clears every effect, on both editions, and a backend need not
+                            // say so one effect at a time.
+                            effects.clear();
+                        }
                         // The maximum rides along in the same entry. A backend that raises it says
                         // so here and nowhere else, and Java needs it before the health it bounds.
                         float wasMaximum = maximumHealth;
