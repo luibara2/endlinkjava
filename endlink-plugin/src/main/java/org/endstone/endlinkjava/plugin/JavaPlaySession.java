@@ -72,6 +72,7 @@ import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobArmorEquipmentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEffectPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerSkinPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncEntityPropertyPacket;
@@ -3115,6 +3116,10 @@ final class JavaPlaySession {
             onMobEffect(effect);
             return;
         }
+        if (packet instanceof PlayerSkinPacket skinChange) {
+            onBedrockSkinChange(skinChange);
+            return;
+        }
         if (packet instanceof TextPacket text) {
             // A message the backend marks for translation carries a key, not a sentence. Passing it
             // through unresolved puts "%multiplayer.player.joined" in the chat where the sentence
@@ -3923,6 +3928,9 @@ final class JavaPlaySession {
                 added.add(listing);
                 continue;
             }
+            if (bedrockXuids.size() < BedrockTabList.MAX_ENTRIES) {
+                bedrockXuids.put(listing.playerId(), source.getXuid());
+            }
             org.cloudburstmc.protocol.bedrock.data.skin.SerializedSkin skin = source.getSkin();
             BedrockSkins.Request request = new BedrockSkins.Request(source.getXuid(),
                     skin.getSkinData().getWidth(), skin.getSkinData().getHeight(), skin.getSkinData().getImage(),
@@ -3942,6 +3950,39 @@ final class JavaPlaySession {
             });
         }
         return new BedrockTabList.Update(List.copyOf(added), update.removed());
+    }
+
+    /** The XUID of each listed Bedrock player, which a later skin change does not carry. */
+    private final Map<UUID, String> bedrockXuids = new java.util.HashMap<>();
+
+    /**
+     * A Bedrock player changing skin while playing, which the Java players see too.
+     *
+     * <p>The packet names the player and the new skin but not their XUID, so it is found from the
+     * player list. The new skin is signed like any other and put on them when it arrives; with only
+     * GeyserMC's lookup it resolves to the same last known skin and nothing changes.
+     */
+    private void onBedrockSkinChange(PlayerSkinPacket packet) {
+        org.cloudburstmc.protocol.bedrock.data.skin.SerializedSkin skin = packet.getSkin();
+        if (packet.getUuid() == null || skin == null || skin.getSkinData() == null) {
+            return;
+        }
+        String xuid;
+        synchronized (bedrockLock) {
+            xuid = bedrockXuids.get(packet.getUuid());
+        }
+        if (xuid == null || xuid.isBlank()) {
+            return;
+        }
+        UUID playerId = packet.getUuid();
+        BedrockSkins.get().resolve(new BedrockSkins.Request(xuid,
+                        skin.getSkinData().getWidth(), skin.getSkinData().getHeight(), skin.getSkinData().getImage(),
+                        skin.getSkinResourcePatch(), skin.getGeometryData(), skin.getArmSize()))
+                .thenAccept(found -> {
+                    if (!found.isEmpty()) {
+                        wearLateSkin(playerId, found);
+                    }
+                });
     }
 
     /**
