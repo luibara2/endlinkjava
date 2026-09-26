@@ -35,7 +35,9 @@ record EndlinkJavaConfig(
         String resourcePackBindAddress,
         String resourcePackUrl,
         boolean resourcePackRequired,
-        String captureDirectory
+        String captureDirectory,
+        String mineskinApiKey,
+        boolean geyserSkinLookup
 ) {
     static final String FILE_NAME = "config.properties";
 
@@ -207,7 +209,9 @@ record EndlinkJavaConfig(
                 property(values, "resource-pack-bind-address", ""),
                 property(values, "resource-pack-url", ""),
                 bool(values, "resource-pack-required", true),
-                property(values, "capture-directory", "")
+                property(values, "capture-directory", ""),
+                property(values, "mineskin-api-key", ""),
+                bool(values, "geyser-skin-lookup", true)
         );
     }
 

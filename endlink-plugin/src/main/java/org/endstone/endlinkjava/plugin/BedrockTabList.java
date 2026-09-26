@@ -111,6 +111,25 @@ final class BedrockTabList {
         return entry;
     }
 
+    /**
+     * Gives a listed player a skin, and answers their new entry - or null for a player no longer
+     * listed, or one who already wears these properties.
+     */
+    TabListEntry wear(UUID playerId, List<org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty> skin) {
+        TabListEntry entry = listed.get(playerId);
+        if (entry == null || entry.properties().equals(skin)) {
+            return null;
+        }
+        TabListEntry worn = entry.withProperties(skin);
+        listed.put(playerId, worn);
+        return worn;
+    }
+
+    /** Whether this player is listed, and so still worth a skin arriving late. */
+    boolean isListed(UUID playerId) {
+        return listed.containsKey(playerId);
+    }
+
     /** Everything listed, for a client that has only just joined. */
     List<TabListEntry> snapshot() {
         return List.copyOf(listed.values());

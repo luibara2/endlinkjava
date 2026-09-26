@@ -3874,6 +3874,7 @@ final class JavaPlaySession {
         BedrockTabList.Update update;
         synchronized (bedrockLock) {
             update = tabList.apply(packet);
+            update = dressBedrockPlayers(packet, update);
             if (!joined) {
                 // Nothing can be sent before Join Game; the roster is delivered whole by join().
                 return;
@@ -3892,6 +3893,94 @@ final class JavaPlaySession {
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not forward a tab list change: " + exception);
         }
+    }
+
+    /**
+     * Gives the Bedrock players just listed their skins: at once when the signed skin is already
+     * known, and otherwise when it arrives (see {@link BedrockSkins}).
+     *
+     * <p>Only a player with an XUID is a Bedrock player. A Java player already carries their own
+     * signed skin (see {@link JavaProfileSkins}), and one with none has no skin worth signing.
+     * Called under {@link #bedrockLock}.
+     */
+    private BedrockTabList.Update dressBedrockPlayers(PlayerListPacket packet, BedrockTabList.Update update) {
+        BedrockSkins skins = BedrockSkins.get();
+        if (update.added().isEmpty() || !skins.enabled()) {
+            return update;
+        }
+        Map<UUID, PlayerListPacket.Entry> sources = new java.util.HashMap<>();
+        for (PlayerListPacket.Entry entry : packet.getEntries()) {
+            if (entry != null && entry.getUuid() != null && entry.getSkin() != null
+                    && entry.getSkin().getSkinData() != null) {
+                sources.put(entry.getUuid(), entry);
+            }
+        }
+        List<TabListEntry> added = new ArrayList<>(update.added().size());
+        for (TabListEntry listing : update.added()) {
+            PlayerListPacket.Entry source = sources.get(listing.playerId());
+            if (!listing.properties().isEmpty() || source == null
+                    || source.getXuid() == null || source.getXuid().isBlank()) {
+                added.add(listing);
+                continue;
+            }
+            org.cloudburstmc.protocol.bedrock.data.skin.SerializedSkin skin = source.getSkin();
+            BedrockSkins.Request request = new BedrockSkins.Request(source.getXuid(),
+                    skin.getSkinData().getWidth(), skin.getSkinData().getHeight(), skin.getSkinData().getImage(),
+                    skin.getSkinResourcePatch(), skin.getGeometryData(), skin.getArmSize());
+            List<org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty> known = skins.known(request);
+            if (!known.isEmpty()) {
+                TabListEntry worn = tabList.wear(listing.playerId(), known);
+                added.add(worn == null ? listing : worn);
+                continue;
+            }
+            added.add(listing);
+            UUID playerId = listing.playerId();
+            skins.resolve(request).thenAccept(found -> {
+                if (!found.isEmpty()) {
+                    wearLateSkin(playerId, found);
+                }
+            });
+        }
+        return new BedrockTabList.Update(List.copyOf(added), update.removed());
+    }
+
+    /**
+     * Puts a skin that arrived after its player was drawn onto them.
+     *
+     * <p>A Java client reads a player's skin from their tab entry when their body is spawned and
+     * never again, so both are sent again: the entry replaced, and the body taken away and drawn
+     * anew. Runs on whatever thread the skin arrived on; every write goes through the one channel,
+     * and all of it happens under the lock so a player who left meanwhile is not drawn back.
+     */
+    private void wearLateSkin(UUID playerId, List<org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty> skin) {
+        synchronized (bedrockLock) {
+            TabListEntry worn = tabList.wear(playerId, skin);
+            if (worn == null || !joined) {
+                // Not listed any more, or not joined yet: the join sends the entry as it now stands.
+                return;
+            }
+            BedrockEntityTracker.Tracked body = null;
+            for (BedrockEntityTracker.Tracked tracked : entities.all()) {
+                if (playerId.equals(tracked.entityUuid())) {
+                    body = tracked;
+                    break;
+                }
+            }
+            try {
+                if (body != null) {
+                    channel.write(encoder.removeEntities(List.of(body.entityId())));
+                }
+                channel.write(encoder.playerInfoRemove(List.of(playerId)));
+                channel.write(encoder.playerInfoAdd(List.of(worn)));
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver a Bedrock player's skin: " + exception);
+                return;
+            }
+            if (body != null) {
+                sendSpawn(body);
+            }
+        }
+        logOnce("bedrock skin", "is drawing Bedrock players in their own skins");
     }
 
     /**

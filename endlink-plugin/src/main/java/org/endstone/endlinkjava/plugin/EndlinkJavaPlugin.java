@@ -66,6 +66,9 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                 context.info("Recording every Java connection's packets into " + captures
                         + " - a diagnostic; turn it off again with capture-directory=");
             }
+            // Bedrock players' skins, which a Java client draws only when Mojang signed them.
+            BedrockSkins.configure(config.mineskinApiKey(), config.geyserSkinLookup(),
+                    context.dataFolder(), context::info);
             // The mappings and packs directories, made here if they are absent so an operator finds
             // them with their explanation in them rather than having to be told they exist. Nothing
             // in them is required: with an empty pair every custom thing still draws as a

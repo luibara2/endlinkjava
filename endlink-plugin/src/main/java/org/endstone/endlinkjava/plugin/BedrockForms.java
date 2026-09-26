@@ -184,6 +184,16 @@ final class BedrockForms {
      * malformed, over-deep, or trailing is an {@link IllegalArgumentException} - the caller treats
      * every one of those the same way, as a form it cannot draw.
      */
+    /**
+     * A JSON document read with the same small reader forms use: maps, lists, strings, doubles and
+     * literals. For other Bedrock JSON this side has to read, such as a skin's geometry.
+     *
+     * @throws IllegalArgumentException for anything malformed or over-deep
+     */
+    static Object parseJson(String json) {
+        return new Json(json).readDocument();
+    }
+
     private static final class Json {
         private final String source;
         private int at;

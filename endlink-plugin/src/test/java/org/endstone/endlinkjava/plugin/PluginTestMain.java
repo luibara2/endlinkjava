@@ -251,6 +251,8 @@ public final class PluginTestMain {
                 this::mobEffects);
         test("a Java player's skin: signed for Java players, as pixels for Bedrock ones",
                 this::javaSkins);
+        test("a Bedrock skin, custom geometry and all, becomes a Java 64x64 skin",
+                this::bedrockSkinConversion);
         test("a block state hashes into the runtime id the backend sends for it",
                 this::bedrockBlockHash);
         test("the backend's own block declarations become the ids its chunks carry",
@@ -679,7 +681,9 @@ public final class PluginTestMain {
                             "",
                             "",
                             false,
-                            ""
+                            "",
+                            "",
+                            false
                     ),
                     "one hundred players exceeds declared target"
             );
@@ -1489,6 +1493,70 @@ public final class PluginTestMain {
      * every state in Mojang's own 1.26.50 block list: its border walls and its allow and deny blocks
      * all arrived as air, and a Java player saw through the walls and walked into them.
      */
+    /** RGBA of a w x h image with one pixel set, the rest transparent. */
+    private static byte[] rgbaWith(int width, int height, int x, int y, int argb) {
+        byte[] rgba = new byte[width * height * 4];
+        int at = (y * width + x) * 4;
+        rgba[at] = (byte) (argb >> 16);
+        rgba[at + 1] = (byte) (argb >> 8);
+        rgba[at + 2] = (byte) argb;
+        rgba[at + 3] = (byte) (argb >>> 24);
+        return rgba;
+    }
+
+    private void bedrockSkinConversion() throws Exception {
+        String classic = "{\"geometry\":{\"default\":\"geometry.humanoid.custom\"}}";
+        // A classic skin is already Java's layout: the face's first pixel stays where it is.
+        BedrockSkinConverter.JavaSkin plain = BedrockSkinConverter.convert(64, 64,
+                rgbaWith(64, 64, 8, 8, 0xFF112233), classic, "", "wide").orElseThrow();
+        equal(0xFF112233, plain.argb()[8 * 64 + 8], "a classic skin keeps its face");
+        check(!plain.slim(), "and its wide arms");
+        // Twice the size: every pixel of the 64x64 layout is one 2x2 block.
+        BedrockSkinConverter.JavaSkin big = BedrockSkinConverter.convert(128, 128,
+                rgbaWith(128, 128, 16, 16, 0xFF445566), classic, "", "slim").orElseThrow();
+        equal(0xFF445566, big.argb()[8 * 64 + 8], "a 128x128 skin is brought down to 64x64");
+        check(big.slim(), "slim arms stay slim");
+        // A 64x32 legacy skin grows its lower half.
+        check(BedrockSkinConverter.convert(64, 32, new byte[64 * 32 * 4], classic, "", "wide").isPresent(),
+                "a legacy skin converts");
+
+        // A persona-style geometry that puts the head somewhere else on a 128x64 texture: its front
+        // face (box UV at 64,0, a cube of 8) starts at 64+8, 0+8.
+        String geometry = "{\"format_version\":\"1.12.0\",\"minecraft:geometry\":[{\"description\":"
+                + "{\"identifier\":\"geometry.persona_test\",\"texture_width\":128,\"texture_height\":64},"
+                + "\"bones\":[{\"name\":\"head\",\"cubes\":[{\"size\":[8,8,8],\"uv\":[64,0]}]},"
+                + "{\"name\":\"body\",\"cubes\":[{\"size\":[8,12,4],\"uv\":{\"north\":{\"uv\":[100,40],"
+                + "\"uv_size\":[8,12]}}}]},"
+                + "{\"name\":\"rightArm\",\"cubes\":[{\"size\":[3,12,4],\"uv\":[40,16]}]},"
+                + "{\"name\":\"wings\",\"cubes\":[{\"size\":[20,20,1],\"uv\":[0,0]}]}]}]}";
+        String patch = "{\"geometry\":{\"default\":\"geometry.persona_test\"}}";
+        byte[] texture = rgbaWith(128, 64, 72, 8, 0xFF778899);
+        int body = (40 * 128 + 100) * 4;
+        texture[body] = 0x10;
+        texture[body + 1] = 0x20;
+        texture[body + 2] = 0x30;
+        texture[body + 3] = (byte) 0xFF;
+        BedrockSkinConverter.JavaSkin persona = BedrockSkinConverter.convert(128, 64, texture, patch,
+                geometry, "wide").orElseThrow();
+        equal(0xFF778899, persona.argb()[8 * 64 + 8], "the head's front face lands on Java's head front");
+        // Java's body front face is at (16+4, 16+4); a per-face UV feeds it.
+        equal(0xFF102030, persona.argb()[20 * 64 + 20], "a per-face UV lands on the body front");
+        check(persona.slim(), "a three-wide arm makes the skin slim");
+        check(BedrockSkinConverter.convert(64, 64, new byte[10], classic, "", "wide").isEmpty(),
+                "pixels that do not fill the image are no skin");
+        check(BedrockSkinConverter.convert(128, 64, texture, patch,
+                        geometry.replace("\"name\":\"head\"", "\"name\":\"hair\""), "wide").isEmpty(),
+                "a geometry with no head is not guessed at");
+        // A persona: every body bone is there and has no cubes - only a worn item does.
+        String personaGeometry = "{\"format_version\":\"1.12.0\",\"minecraft:geometry\":[{\"description\":"
+                + "{\"identifier\":\"geometry.persona_x\",\"texture_width\":256,\"texture_height\":256},"
+                + "\"bones\":[{\"name\":\"head\"},{\"name\":\"body\"},{\"name\":\"rightArm\"},"
+                + "{\"name\":\"helmet\",\"cubes\":[{\"size\":[10,8,7],\"uv\":[1,1]}]}]}]}";
+        check(BedrockSkinConverter.convert(256, 256, new byte[256 * 256 * 4],
+                        "{\"geometry\":{\"default\":\"geometry.persona_x\"}}", personaGeometry, "wide").isEmpty(),
+                "a persona, whose body is not on the wire, is left to someone who rendered it");
+    }
+
     private void javaSkins() throws Exception {
         // A legacy 64x32 skin grows the left limbs as mirrors of the right ones, as Java draws it.
         int[] argb = new int[64 * 64];
@@ -7888,7 +7956,9 @@ public final class PluginTestMain {
                 "",
                 "",
                 false,
-                ""
+                "",
+                "",
+                false
         );
     }
 

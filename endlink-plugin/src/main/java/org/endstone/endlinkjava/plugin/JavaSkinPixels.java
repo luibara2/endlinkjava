@@ -103,9 +103,7 @@ final class JavaSkinPixels {
         if (image.getHeight() == 32) {
             expandLegacy(argb);
         }
-        opaque(argb, 0, 0, 32, 16);
-        opaque(argb, 0, 16, 64, 32);
-        opaque(argb, 16, 48, 48, 64);
+        makeOpaqueWhereJavaDoes(argb);
         byte[] rgba = new byte[64 * 64 * 4];
         for (int index = 0; index < argb.length; index++) {
             int pixel = argb[index];
@@ -146,6 +144,16 @@ final class JavaSkinPixels {
                 argb[(y + dy + row) * 64 + x + dx + (width - 1 - column)] = pixel;
             }
         }
+    }
+
+    /**
+     * The base layers made fully opaque, as Java's {@code SkinTextureDownloader} does to every skin:
+     * the head, the body and limbs, and the lower-half limbs. Only the outer layers keep alpha.
+     */
+    static void makeOpaqueWhereJavaDoes(int[] argb) {
+        opaque(argb, 0, 0, 32, 16);
+        opaque(argb, 0, 16, 64, 32);
+        opaque(argb, 16, 48, 48, 64);
     }
 
     /** Every pixel in the box made fully opaque. */
