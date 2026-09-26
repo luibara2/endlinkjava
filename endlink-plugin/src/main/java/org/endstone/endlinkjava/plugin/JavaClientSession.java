@@ -95,6 +95,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final Consumer<String> logger;
     private final Consumer<JavaClientSession> closeListener;
     private final Object lifecycleLock = new Object();
+    /** The signed skin this session lent {@link JavaProfileSkins}, and whose, until it closes. */
+    private List<ProfileProperty> registeredSkin;
+    private String registeredSkinOwner;
     private final Object outboundProtocolLock = new Object();
     private final Object runnerLifecycleLock = new Object();
     private final JavaProtocolState state = new JavaProtocolState();
@@ -679,11 +682,21 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             AuthenticatedProfile profile,
             ClientSettings settings
     ) throws JavaProtocolException {
+        // The player's own skin, twice over: signed, for the other Java players on this proxy to be
+        // shown, and as pixels, for the Bedrock ones - who were shown a generated plain skin.
+        List<ProfileProperty> properties = loginProfile(profile).properties();
+        String listedName = config.namePrefix() + profile.username();
+        JavaProfileSkins.register(listedName, properties);
+        synchronized (lifecycleLock) {
+            registeredSkin = properties;
+            registeredSkinOwner = listedName;
+        }
         FrontendOpenRequest request = new FrontendOpenRequest(
                 new AuthenticatedFrontendIdentity(profile.profileId(), profile.username()),
                 remoteAddress(),
                 virtualHost(handshake),
-                settings.locale()
+                settings.locale(),
+                JavaSkinPixels.fetch(properties).orElse(null)
         );
         FrontendOpenResult result = frontendAcceptor.open(request, new RelayFrontendTransport());
         if (result instanceof FrontendOpenResult.Rejected rejected) {
@@ -777,7 +790,12 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         ScheduledFuture<?> deadline;
         java.util.List<BedrockPacket> abandoned;
         TranslationPump pump;
+        List<ProfileProperty> skin;
+        String skinOwner;
         synchronized (lifecycleLock) {
+            skin = registeredSkin;
+            skinOwner = registeredSkinOwner;
+            registeredSkin = null;
             connection = frontendConnection;
             frontendConnection = null;
             deadline = deadlineTask;
@@ -789,6 +807,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
         for (BedrockPacket packet : abandoned) {
             ReferenceCountUtil.release(packet);
+        }
+        if (skin != null && skinOwner != null) {
+            JavaProfileSkins.unregister(skinOwner, skin);
         }
         if (pump != null) {
             // The pump's own thread releases what it holds when it notices the session closed, but

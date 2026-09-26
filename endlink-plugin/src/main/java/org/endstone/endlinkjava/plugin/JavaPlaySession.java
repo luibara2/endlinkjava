@@ -69,6 +69,8 @@ import org.cloudburstmc.protocol.bedrock.packet.ModalFormResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackResponsePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventorySlotPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MobArmorEquipmentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEffectPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerHotbarPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SyncWorldClocksPacket;
@@ -2942,10 +2944,33 @@ final class JavaPlaySession {
         }
         if (packet instanceof MobEquipmentPacket equipment) {
             if (equipment.getRuntimeEntityId() == bedrockRuntimeEntityId) {
-                // The backend telling this player what they are holding. Another entity's equipment
-                // is what other players see them carry, which is not translated yet.
+                // The backend telling this player what they are holding.
                 onBackendHeldSlot(equipment.getHotbarSlot());
+            } else {
+                // Another entity's hand, which is what other players see it carry.
+                onEntityEquipment(equipment.getRuntimeEntityId(), Map.of(
+                        equipment.getContainerId() == OFFHAND_CONTAINER
+                                ? Java776ClientboundEncoder.EQUIPMENT_OFF_HAND
+                                : Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND,
+                        Optional.ofNullable(equipment.getItem())));
             }
+            return;
+        }
+        if (packet instanceof MobArmorEquipmentPacket armour) {
+            if (armour.getRuntimeEntityId() != bedrockRuntimeEntityId) {
+                // The player's own armour is drawn from their own inventory, as on a Java server.
+                Map<Integer, Optional<ItemData>> worn = new java.util.LinkedHashMap<>();
+                worn.put(Java776ClientboundEncoder.EQUIPMENT_HEAD, Optional.ofNullable(armour.getHelmet()));
+                worn.put(Java776ClientboundEncoder.EQUIPMENT_CHEST, Optional.ofNullable(armour.getChestplate()));
+                worn.put(Java776ClientboundEncoder.EQUIPMENT_LEGS, Optional.ofNullable(armour.getLeggings()));
+                worn.put(Java776ClientboundEncoder.EQUIPMENT_FEET, Optional.ofNullable(armour.getBoots()));
+                worn.put(Java776ClientboundEncoder.EQUIPMENT_BODY, Optional.ofNullable(armour.getBody()));
+                onEntityEquipment(armour.getRuntimeEntityId(), worn);
+            }
+            return;
+        }
+        if (packet instanceof AnimatePacket animate) {
+            onBackendAnimate(animate);
             return;
         }
         if (packet instanceof SyncWorldClocksPacket sync) {
@@ -3517,6 +3542,134 @@ final class JavaPlaySession {
         }
     }
 
+    /** Bedrock's container id for the off hand, which is how an equipment packet names that hand. */
+    private static final int OFFHAND_CONTAINER = 119;
+
+    /**
+     * What another entity holds or wears changing - a player drawing a sword, a zombie in armour.
+     *
+     * <p>Every other body used to be drawn empty-handed and bare, because this was dropped: other
+     * players could not see each other's weapons or armour at all. Only the slots that changed are
+     * sent, and they are remembered so a body drawn again - a rejoin, a respawn - is drawn dressed.
+     */
+    private void onEntityEquipment(long runtimeEntityId, Map<Integer, Optional<ItemData>> slots) {
+        BedrockEntityTracker.Tracked tracked;
+        List<Integer> changed = new ArrayList<>(slots.size());
+        boolean ready;
+        synchronized (bedrockLock) {
+            tracked = entities.byRuntimeId(runtimeEntityId);
+            if (tracked == null) {
+                return;
+            }
+            for (Map.Entry<Integer, Optional<ItemData>> slot : slots.entrySet()) {
+                if (tracked.equip(slot.getKey(), slot.getValue().orElse(null))) {
+                    changed.add(slot.getKey());
+                }
+            }
+            ready = joined;
+        }
+        if (ready && !changed.isEmpty()) {
+            try {
+                sendEquipment(tracked, changed);
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver an entity's equipment: " + exception);
+            }
+        }
+    }
+
+    private static List<Integer> allEquipmentSlots() {
+        List<Integer> slots = new ArrayList<>(BedrockEntityTracker.EQUIPMENT_SLOTS);
+        for (int slot = 0; slot < BedrockEntityTracker.EQUIPMENT_SLOTS; slot++) {
+            slots.add(slot);
+        }
+        return slots;
+    }
+
+    /**
+     * Writes these slots of an entity's equipment. At a spawn only the slots holding something are
+     * worth a packet - a body is drawn empty to begin with - so an entity carrying nothing costs none.
+     */
+    private void sendEquipment(BedrockEntityTracker.Tracked tracked, List<Integer> slots) throws IOException {
+        boolean spawn = slots.size() == BedrockEntityTracker.EQUIPMENT_SLOTS;
+        List<Java776ClientboundEncoder.Equipment> equipment = new ArrayList<>(slots.size());
+        synchronized (bedrockLock) {
+            for (int slot : slots) {
+                ItemData item = tracked.equipment(slot);
+                if (item == null && spawn) {
+                    continue;
+                }
+                ItemStack stack = item == null ? null : inventory.translateForDisplay(item).orElse(null);
+                if (item != null && stack == null) {
+                    noteUntranslatedItem(item);
+                }
+                equipment.add(new Java776ClientboundEncoder.Equipment(slot, stack));
+            }
+        }
+        if (!equipment.isEmpty()) {
+            channel.write(encoder.setEquipment(tracked.entityId(), equipment));
+        }
+    }
+
+    /**
+     * Another entity swinging an arm or being struck critically.
+     *
+     * <p>A Java client draws another player's swing only when told - it has no other way to know -
+     * so every fight looked like two players standing still while their hearts went down. The
+     * player's own swing is the client's own, drawn when they click, and is not echoed back.
+     */
+    private void onBackendAnimate(AnimatePacket packet) {
+        if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId || packet.getAction() == null) {
+            return;
+        }
+        int action = switch (packet.getAction()) {
+            case SWING_ARM -> Java776ClientboundEncoder.ANIMATE_SWING_MAIN_HAND;
+            case WAKE_UP -> Java776ClientboundEncoder.ANIMATE_WAKE_UP;
+            case CRITICAL_HIT -> Java776ClientboundEncoder.ANIMATE_CRITICAL_HIT;
+            case MAGIC_CRITICAL_HIT -> Java776ClientboundEncoder.ANIMATE_MAGIC_CRITICAL_HIT;
+            default -> -1;
+        };
+        if (action < 0) {
+            return;
+        }
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = joined ? entities.byRuntimeId(packet.getRuntimeEntityId()) : null;
+        }
+        if (tracked == null) {
+            return;
+        }
+        try {
+            channel.write(encoder.animate(tracked.entityId(), action));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an animation: " + exception);
+        }
+    }
+
+    /**
+     * Another entity thrown: knocked back, launched, shot, falling.
+     *
+     * <p>Its positions arrive anyway, but only as often as the backend sends them, so without its
+     * velocity a mob that was hit slid to where it landed rather than flying there, and an arrow
+     * jumped along its arc. A Java client moves an entity by its velocity between positions, which
+     * is what makes a hit look like one.
+     */
+    private void onEntityVelocity(SetEntityMotionPacket motion) {
+        Vector3f velocity = motion.getMotion();
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = joined && velocity != null ? entities.byRuntimeId(motion.getRuntimeEntityId()) : null;
+        }
+        if (tracked == null || tracked.isBoxOnly()) {
+            return;
+        }
+        try {
+            channel.write(encoder.entityMotion(tracked.entityId(),
+                    clampVelocity(velocity.getX()), clampVelocity(velocity.getY()), clampVelocity(velocity.getZ())));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an entity's velocity: " + exception);
+        }
+    }
+
     /**
      * An effect given to, changed on, or taken from an entity.
      *
@@ -3858,6 +4011,9 @@ final class JavaPlaySession {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
             }
+            // A player spawns holding something, and this is the only time it is said until they
+            // change it: sendSpawn draws it.
+            tracked.equip(Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND, packet.getHand());
             listing = tabList.ensureListed(packet.getUuid(), packet.getUsername());
             if (profileNames.size() < BedrockEntityTracker.MAX_ENTITIES) {
                 // What a scoreboard line owned by this player has to be addressed to.
@@ -4330,6 +4486,8 @@ final class JavaPlaySession {
             // For the same reason: a name tag, a hologram's words and a mob's flags are what the
             // thing looks like, and a rejoin has to draw them again along with the body.
             sendAppearance(tracked, tracked.appearance());
+            // And what it holds and wears, which the backend said once and a new body has lost.
+            sendEquipment(tracked, allEquipmentSlots());
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }
@@ -5262,9 +5420,7 @@ final class JavaPlaySession {
      */
     private void onBackendVelocity(SetEntityMotionPacket motion) {
         if (motion.getRuntimeEntityId() != bedrockRuntimeEntityId) {
-            // Another entity's velocity. Their movement arrives as positions of its own, which is
-            // what is already translated, so this would only smooth it.
-            logUnhandled("backend velocity for another entity");
+            onEntityVelocity(motion);
             return;
         }
         Vector3f velocity = motion.getMotion();

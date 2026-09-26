@@ -856,7 +856,8 @@ public final class Java776Packets {
      * null for an entry that is drawn by its profile name alone - which is what lets a Bedrock
      * gamertag keep its spaces and its colours while the profile name beside it stays legal.
      */
-    public record TabListEntry(UUID playerId, String name, Java776Text displayName) {
+    public record TabListEntry(UUID playerId, String name, Java776Text displayName,
+                               List<ProfileProperty> properties) {
         /** {@code ByteBufCodecs.PLAYER_NAME} is a UTF string capped at sixteen characters. */
         public static final int MAX_NAME_CHARACTERS = 16;
 
@@ -870,10 +871,26 @@ public final class Java776Packets {
             if (name.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("name contains a control character");
             }
+            properties = List.copyOf(Objects.requireNonNull(properties, "properties"));
+            if (properties.size() > MAX_PROPERTIES) {
+                throw new IllegalArgumentException("more than " + MAX_PROPERTIES + " profile properties");
+            }
+        }
+
+        /** A profile carries a handful of properties; the only one that matters is its skin. */
+        public static final int MAX_PROPERTIES = 16;
+
+        public TabListEntry(UUID playerId, String name, Java776Text displayName) {
+            this(playerId, name, displayName, List.of());
         }
 
         public TabListEntry(UUID playerId, String name) {
             this(playerId, name, null);
+        }
+
+        /** The same entry wearing {@code skin}: a Java player's own signed {@code textures}. */
+        public TabListEntry withProperties(List<ProfileProperty> skin) {
+            return new TabListEntry(playerId, name, displayName, skin);
         }
     }
 

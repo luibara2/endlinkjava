@@ -791,9 +791,12 @@ public final class Java776ClientboundEncoder {
      * same declaration order. Every entry here is a listed addition with a display name:
      * {@code ADD_PLAYER | UPDATE_LISTED | UPDATE_DISPLAY_NAME}.
      *
-     * <p>Every profile is written with no properties at all, which is what makes the other edition's
-     * players render with the default skin. A Bedrock skin cannot become a Java one: Java wants a
-     * signed property naming a texture Mojang hosts, and Bedrock sends the skin as raw pixels.
+     * <p>A profile's properties are its skin. A Java client draws another player's skin only when
+     * Mojang signed the {@code textures} property naming it ({@code SkinManager} drops an unsigned
+     * one for anyone but the local player), so only a Java player's own property - which Mojang's
+     * session server handed over, signed, when they logged in - can be written here. A Bedrock
+     * player sends raw pixels that nobody has signed, and is written with none, which draws the
+     * default skin.
      */
     public byte[] playerInfoAdd(List<TabListEntry> entries) throws JavaProtocolException {
         Objects.requireNonNull(entries, "entries");
@@ -819,14 +822,151 @@ public final class Java776ClientboundEncoder {
             for (TabListEntry entry : copy) {
                 output.writeUuid(entry.playerId())
                         .writeString(entry.name(), TabListEntry.MAX_NAME_CHARACTERS)
-                        .writeVarInt(0)     // No profile properties, so no skin (see above).
-                        .writeBoolean(true) // Listed.
+                        .writeVarInt(entry.properties().size());
+                for (ProfileProperty property : entry.properties()) {
+                    output.writeString(property.name(), 64)
+                            .writeString(property.value(), 32_767)
+                            .writeBoolean(property.signature() != null);
+                    if (property.signature() != null) {
+                        output.writeString(property.signature(), MAX_PROPERTY_SIGNATURE);
+                    }
+                }
+                output.writeBoolean(true) // Listed.
                         .writeBoolean(entry.displayName() != null);
                 if (entry.displayName() != null) {
                     output.writeBytes(entry.displayName().toNbt());
                 }
             }
         });
+    }
+
+    /** {@code ByteBufCodecs.GAME_PROFILE_PROPERTIES} reads a signature of at most this many characters. */
+    private static final int MAX_PROPERTY_SIGNATURE = 1_024;
+
+    /**
+     * Set Equipment {@code 0x66}: what an entity holds and wears, which is what other players see of it.
+     *
+     * <p>A list of (slot, item) where the slot is {@code EquipmentSlot}'s ordinal and its top bit says
+     * another entry follows - so the last entry is the one without it. An empty slot is an item of
+     * count zero, which is how a sword put away is taken out of a hand.
+     */
+    public byte[] setEquipment(int entityId, List<Equipment> equipment) throws JavaProtocolException {
+        requireEntityId(entityId);
+        List<Equipment> copy = List.copyOf(Objects.requireNonNull(equipment, "equipment"));
+        if (copy.isEmpty() || copy.size() > EQUIPMENT_SLOTS) {
+            throw new IllegalArgumentException("equipment must name 1.." + EQUIPMENT_SLOTS + " slots");
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x66, output -> {
+            output.writeVarInt(entityId);
+            for (int index = 0; index < copy.size(); index++) {
+                Equipment entry = copy.get(index);
+                boolean more = index < copy.size() - 1;
+                output.writeByte(more ? entry.slot() | 0x80 : entry.slot());
+                writeItem(output, entry.item());
+            }
+        });
+    }
+
+    /** {@code EquipmentSlot}: main hand, off hand, feet, legs, chest, head, body, saddle. */
+    public static final int EQUIPMENT_MAIN_HAND = 0;
+    public static final int EQUIPMENT_OFF_HAND = 1;
+    public static final int EQUIPMENT_FEET = 2;
+    public static final int EQUIPMENT_LEGS = 3;
+    public static final int EQUIPMENT_CHEST = 4;
+    public static final int EQUIPMENT_HEAD = 5;
+    public static final int EQUIPMENT_BODY = 6;
+    public static final int EQUIPMENT_SLOTS = 8;
+
+    /** One slot of {@link #setEquipment}; a null item is the slot emptied. */
+    public record Equipment(int slot, ItemStack item) {
+        public Equipment {
+            if (slot < 0 || slot >= EQUIPMENT_SLOTS) {
+                throw new IllegalArgumentException("slot must be 0.." + (EQUIPMENT_SLOTS - 1));
+            }
+        }
+    }
+
+    /**
+     * Animate {@code 0x02}: an entity swinging an arm, waking, or struck critically. A VarInt entity
+     * and one unsigned byte of {@code ANIMATE_*}.
+     */
+    public byte[] animate(int entityId, int action) throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (action != ANIMATE_SWING_MAIN_HAND && action != ANIMATE_WAKE_UP
+                && action != ANIMATE_SWING_OFF_HAND && action != ANIMATE_CRITICAL_HIT
+                && action != ANIMATE_MAGIC_CRITICAL_HIT) {
+            throw new IllegalArgumentException("unknown animation " + action);
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x02, output -> output
+                .writeVarInt(entityId)
+                .writeByte(action));
+    }
+
+    /** {@code ClientboundAnimatePacket}'s own constants. One is not used: it has no animation. */
+    public static final int ANIMATE_SWING_MAIN_HAND = 0;
+    public static final int ANIMATE_WAKE_UP = 2;
+    public static final int ANIMATE_SWING_OFF_HAND = 3;
+    public static final int ANIMATE_CRITICAL_HIT = 4;
+    public static final int ANIMATE_MAGIC_CRITICAL_HIT = 5;
+
+    /**
+     * Set Entity Motion {@code 0x65}: an entity thrown - knocked back, launched, shot - in blocks a
+     * tick, which is the unit on both editions. A VarInt entity and the velocity as
+     * {@code Vec3.LP_STREAM_CODEC}; see {@link #writeLowPrecisionVector}.
+     */
+    public byte[] entityMotion(int entityId, double velocityX, double velocityY, double velocityZ)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x65, output -> {
+            output.writeVarInt(entityId);
+            writeLowPrecisionVector(output, velocityX, velocityY, velocityZ);
+        });
+    }
+
+    /**
+     * Java's low-precision vector, written the way the game's own {@code LpVec3.write} writes it.
+     *
+     * <p>A vector whose largest component is under {@code 3.05e-5} is one zero byte. Otherwise the
+     * scale is that component rounded up; its low two bits sit in bits 0-1, bit 2 says the rest of
+     * it follows as a VarInt, and each component, as a fraction of the scale mapped onto 0..32766,
+     * takes fifteen bits at 3, 18 and 33. The 48 bits go out as two bytes, low byte first, and then
+     * a big-endian int - the mirror of what {@code Java776ServerboundDecoder} reads.
+     */
+    static void writeLowPrecisionVector(JavaPacketWriter output, double x, double y, double z)
+            throws JavaProtocolException {
+        double sx = sanitizeLowPrecision(x);
+        double sy = sanitizeLowPrecision(y);
+        double sz = sanitizeLowPrecision(z);
+        double largest = Math.max(Math.abs(sx), Math.max(Math.abs(sy), Math.abs(sz)));
+        if (largest < LOW_PRECISION_ZERO) {
+            output.writeByte(0);
+            return;
+        }
+        long scale = (long) Math.ceil(largest);
+        boolean continued = (scale & 3L) != scale;
+        long word = (continued ? (scale & 3L) | 4L : scale)
+                | packLowPrecision(sx / scale) << 3
+                | packLowPrecision(sy / scale) << 18
+                | packLowPrecision(sz / scale) << 33;
+        output.writeByte((int) (word & 0xFF))
+                .writeByte((int) ((word >> 8) & 0xFF))
+                .writeInt((int) (word >> 16));
+        if (continued) {
+            output.writeVarInt((int) (scale >> 2));
+        }
+    }
+
+    /** Below this the game writes the vector as nothing: {@code LpVec3}'s own threshold. */
+    private static final double LOW_PRECISION_ZERO = 3.051944088384301E-5;
+    /** The game clamps each component to this before packing. */
+    private static final double LOW_PRECISION_LIMIT = 1.7179869183E10;
+
+    private static double sanitizeLowPrecision(double value) {
+        return Double.isNaN(value) ? 0.0 : Math.max(-LOW_PRECISION_LIMIT, Math.min(LOW_PRECISION_LIMIT, value));
+    }
+
+    private static long packLowPrecision(double fraction) {
+        return Math.round((fraction * 0.5 + 0.5) * 32_766.0);
     }
 
     /** Player Info Remove {@code 0x45}: a plain collection of the profiles that have left. */

@@ -249,6 +249,8 @@ public final class PluginTestMain {
                 this::educationBlocks);
         test("Bedrock effects reach Java as the same effect, and speed as Java's own modifier",
                 this::mobEffects);
+        test("a Java player's skin: signed for Java players, as pixels for Bedrock ones",
+                this::javaSkins);
         test("a block state hashes into the runtime id the backend sends for it",
                 this::bedrockBlockHash);
         test("the backend's own block declarations become the ids its chunks carry",
@@ -1487,6 +1489,62 @@ public final class PluginTestMain {
      * every state in Mojang's own 1.26.50 block list: its border walls and its allow and deny blocks
      * all arrived as air, and a Java player saw through the walls and walked into them.
      */
+    private void javaSkins() throws Exception {
+        // A legacy 64x32 skin grows the left limbs as mirrors of the right ones, as Java draws it.
+        int[] argb = new int[64 * 64];
+        argb[20 * 64 + 0] = 0xFF112233;   // right leg, outer side, top-left pixel
+        argb[20 * 64 + 40] = 0xFF445566;  // right arm, outer side, top-left pixel
+        argb[64 * 40] = 0xFFFFFFFF;       // lower half, which a legacy image does not have
+        JavaSkinPixels.expandLegacy(argb);
+        // {0,20 -> +24,+32, 4 wide, mirrored}: x 0 lands at 24 + 3.
+        equal(0xFF112233, argb[52 * 64 + 27], "the right leg's outside becomes the left leg's, mirrored");
+        // {40,20 -> +0,+32, 4 wide, mirrored}: x 40 lands at 40 + 3.
+        equal(0xFF445566, argb[52 * 64 + 43], "the right arm's outside becomes the left arm's, mirrored");
+        equal(0, argb[64 * 40], "what was below the legacy image is cleared first");
+
+        // A skin reaches Bedrock as straight RGBA, and a slim one says so.
+        java.awt.image.BufferedImage image =
+                new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(8, 8, 0xFF10_2030);
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", png);
+        org.endstone.proxy.frontend.FrontendSkin skin = JavaSkinPixels.decode(png.toByteArray(), true).orElseThrow();
+        byte[] rgba = skin.rgba();
+        int at = (8 * 64 + 8) * 4;
+        equal(0x10, rgba[at] & 0xFF, "red");
+        equal(0x20, rgba[at + 1] & 0xFF, "green");
+        equal(0x30, rgba[at + 2] & 0xFF, "blue");
+        equal(0xFF, rgba[at + 3] & 0xFF, "alpha");
+        check(skin.slim(), "a slim skin stays slim");
+        check(JavaSkinPixels.decode(new byte[] {1, 2, 3}, false).isEmpty(), "what is not a PNG is no skin");
+
+        // Signed skins are lent to the other Java sessions, and a reconnect is not undone by the old
+        // session's close.
+        String player = "_Alex" + System.nanoTime() % 1000;
+        List<org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty> first = List.of(
+                new org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty("textures", "a", "sig-a"));
+        List<org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty> second = List.of(
+                new org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty("textures", "b", "sig-b"));
+        JavaProfileSkins.register(player, first);
+        equal(first, JavaProfileSkins.of(player), "a joined Java player's skin is held");
+        JavaProfileSkins.register(player, second);
+        JavaProfileSkins.unregister(player, first);
+        equal(second, JavaProfileSkins.of(player), "the older session leaving keeps the newer skin");
+        JavaProfileSkins.unregister(player, second);
+        check(JavaProfileSkins.of(player).isEmpty(), "and the last one leaving takes it");
+        JavaProfileSkins.register(player, List.of(
+                new org.endstone.endlinkjava.protocol.latest.Java776Packets.ProfileProperty("textures", "c", null)));
+        check(JavaProfileSkins.of(player).isEmpty(), "an unsigned skin is never lent: no Java client would draw it");
+
+        JavaProfileSkins.register(player, first);
+        BedrockTabList roster = new BedrockTabList();
+        TabListEntry entry = roster.ensureListed(UUID.randomUUID(), player);
+        equal(first, entry.properties(), "the tab entry of a Java player carries their signed skin");
+        JavaProfileSkins.unregister(player, first);
+        check(new BedrockTabList().ensureListed(UUID.randomUUID(), "Steve").properties().isEmpty(),
+                "a Bedrock player's carries none");
+    }
+
     private void mobEffects() throws Exception {
         equal(0, BedrockMobEffects.javaId(1), "speed");
         equal(7, BedrockMobEffects.javaId(8), "jump boost");

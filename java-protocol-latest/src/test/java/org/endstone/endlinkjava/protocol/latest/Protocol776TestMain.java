@@ -112,6 +112,8 @@ public final class Protocol776TestMain {
         test("a 26.3 light mask is a byte array", this::lightUpdate777);
         test("26.3's punch, teleport acceptance and shifted player actions", this::serverbound777);
         test("a status ping names each release to its own client", this::status777);
+        test("equipment, swings and thrown entities, and a Java player's skin on the tab list",
+                this::bodyVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
     }
 
@@ -2571,6 +2573,82 @@ public final class Protocol776TestMain {
                 "a box on a negative entity");
         expectIllegalArgument(() -> encoder.interaction(7, 1F, 1000F, true),
                 "a box taller than any model a pack can carry");
+    }
+
+    private void bodyVectors() throws Exception {
+        // Equipment: entity 7, main hand emptied. One entry, so no continuation bit.
+        bytes(hex("66" + "07" + "00" + "00"),
+                encoder.setEquipment(7, List.of(new Java776ClientboundEncoder.Equipment(
+                        Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND, null))),
+                "set_equipment one empty hand");
+        // Two: the head with its continuation bit, then the chest without one.
+        bytes(hex("66" + "07" + "85" + "00" + "04" + "00"),
+                encoder.setEquipment(7, List.of(
+                        new Java776ClientboundEncoder.Equipment(Java776ClientboundEncoder.EQUIPMENT_HEAD, null),
+                        new Java776ClientboundEncoder.Equipment(Java776ClientboundEncoder.EQUIPMENT_CHEST, null))),
+                "set_equipment chains its slots with the top bit");
+        expectIllegalArgument(() -> new Java776ClientboundEncoder.Equipment(8, null), "a slot Java has not got");
+
+        bytes(hex("02" + "07" + "00"), encoder.animate(7, Java776ClientboundEncoder.ANIMATE_SWING_MAIN_HAND),
+                "animate swing");
+        bytes(hex("02" + "07" + "04"), encoder.animate(7, Java776ClientboundEncoder.ANIMATE_CRITICAL_HIT),
+                "animate critical hit");
+        expectIllegalArgument(() -> encoder.animate(7, 1), "animation 1, which the game never plays");
+
+        // A velocity too small to write is one zero byte, as in the game's own LpVec3.
+        bytes(hex("65" + "07" + "00"), encoder.entityMotion(7, 0.0, 1e-6, 0.0), "set_entity_motion at rest");
+        // A knockback, and a vector big enough that its scale spills into a VarInt: each read back
+        // the way the decoder reads a Java client's own, to within the quantisation of 1/32766.
+        for (double[] vector : new double[][] {{0.4, 0.36, -0.2}, {-12.5, 3.0, 7.25}, {0.0, -0.0784, 0.0}}) {
+            JavaPacketWriter written = new JavaPacketWriter(16);
+            Java776ClientboundEncoder.writeLowPrecisionVector(written, vector[0], vector[1], vector[2]);
+            double[] read = readLowPrecision(new JavaPacketReader(written.toByteArray()));
+            double scale = Math.ceil(Math.max(Math.abs(vector[0]), Math.max(Math.abs(vector[1]), Math.abs(vector[2]))));
+            for (int axis = 0; axis < 3; axis++) {
+                check(Math.abs(read[axis] - vector[axis]) <= scale * 2.0 / 32766.0,
+                        "component " + axis + " of " + Arrays.toString(vector) + " came back as " + read[axis]);
+            }
+        }
+
+        // A Java player's signed skin rides on their tab entry.
+        UUID player = new UUID(5L, 6L);
+        byte[] skinned = encoder.playerInfoAdd(List.of(new TabListEntry(player, "Alex", null,
+                List.of(new ProfileProperty("textures", "dmFsdWU=", "c2lnbmF0dXJl")))));
+        JavaPacketReader info = new JavaPacketReader(skinned);
+        equal(0x46, info.readVarInt(), "player_info_update");
+        equal(0x29, info.readUnsignedByte(), "action set");
+        equal(1, info.readVarInt(), "one entry");
+        equal(player, info.readUuid(), "uuid");
+        equal("Alex", info.readString(16), "name");
+        equal(1, info.readVarInt(), "one property");
+        equal("textures", info.readString(64), "property name");
+        equal("dmFsdWU=", info.readString(32_767), "property value");
+        check(info.readBoolean(), "signed");
+        equal("c2lnbmF0dXJl", info.readString(1_024), "signature");
+        check(info.readBoolean(), "listed");
+        check(!info.readBoolean(), "no display name");
+        info.requireFullyRead();
+    }
+
+    /** The game's own reading of a low-precision vector, as the serverbound decoder does it. */
+    private static double[] readLowPrecision(JavaPacketReader input) throws Exception {
+        int first = input.readUnsignedByte();
+        if (first == 0) {
+            return new double[] {0, 0, 0};
+        }
+        long packed = ((long) input.readUnsignedByte() << 8) | first;
+        packed |= (input.readInt() & 0xFFFFFFFFL) << 16;
+        long scale = first & 3;
+        if ((first & 4) != 0) {
+            scale |= (input.readVarInt() & 0xFFFFFFFFL) << 2;
+        }
+        input.requireFullyRead();
+        double[] out = new double[3];
+        for (int axis = 0; axis < 3; axis++) {
+            long bits = (packed >>> (3 + 15 * axis)) & 0x7FFF;
+            out[axis] = (Math.min(bits, 32766) * 2.0 / 32766.0 - 1.0) * scale;
+        }
+        return out;
     }
 
     private void attributeVectors() throws Exception {

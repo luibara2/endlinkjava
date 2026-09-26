@@ -125,9 +125,10 @@ final class BedrockTabList {
         String raw = bedrockName == null ? "" : bedrockName;
         String name = profileName(playerId, raw);
         String drawn = raw.strip();
-        return drawn.isEmpty() || drawn.equals(name)
-                ? new TabListEntry(playerId, name)
-                : new TabListEntry(playerId, name, BedrockChatText.convert(drawn, null));
+        // A Java player elsewhere on this proxy is drawn in their own signed skin; see JavaProfileSkins.
+        return new TabListEntry(playerId, name,
+                drawn.isEmpty() || drawn.equals(name) ? null : BedrockChatText.convert(drawn, null),
+                JavaProfileSkins.of(raw));
     }
 
     /**

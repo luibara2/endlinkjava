@@ -28,6 +28,9 @@ import java.util.UUID;
  * own terms and converted once, on the way in.
  */
 final class BedrockEntityTracker {
+    /** Java's equipment slots: hands, feet, legs, chest, head, body and saddle. */
+    static final int EQUIPMENT_SLOTS = 8;
+
     /**
      * How many of the other edition's entities may be drawn at once. A hub plaza runs to dozens; the
      * cap is what stops a backend that never removes anything from growing this without limit.
@@ -85,6 +88,15 @@ final class BedrockEntityTracker {
         private float pitch;
         private float headYaw;
         private boolean onGround;
+        /**
+         * What it holds and wears, by Java's {@code EquipmentSlot} ordinal, as the backend last said.
+         *
+         * <p>Kept as the Bedrock item rather than the Java one so a rejoin translates it again, and
+         * held at all because the backend says it once - at the spawn, or when it changes - while a
+         * Java client that joins later, or respawns, has to be told again.
+         */
+        private final org.cloudburstmc.protocol.bedrock.data.inventory.ItemData[] equipment =
+                new org.cloudburstmc.protocol.bedrock.data.inventory.ItemData[EQUIPMENT_SLOTS];
 
         private Tracked(int entityId, long runtimeEntityId, UUID entityUuid, int entityType,
                 String javaIdentifier) {
@@ -97,6 +109,22 @@ final class BedrockEntityTracker {
 
         int entityId() {
             return entityId;
+        }
+
+        /** What is in one equipment slot, or null for nothing. */
+        org.cloudburstmc.protocol.bedrock.data.inventory.ItemData equipment(int slot) {
+            return equipment[slot];
+        }
+
+        /** Puts an item in a slot, and answers whether that changed anything. */
+        boolean equip(int slot, org.cloudburstmc.protocol.bedrock.data.inventory.ItemData item) {
+            org.cloudburstmc.protocol.bedrock.data.inventory.ItemData held =
+                    item == null || item.isNull() ? null : item;
+            if (java.util.Objects.equals(equipment[slot], held)) {
+                return false;
+            }
+            equipment[slot] = held;
+            return true;
         }
 
         /** The clickable box drawn beside this entity, or -1 for one that has none. */
