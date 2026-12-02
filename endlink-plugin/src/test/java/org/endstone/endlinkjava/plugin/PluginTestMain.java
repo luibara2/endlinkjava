@@ -3189,16 +3189,10 @@ public final class PluginTestMain {
                 .isEmpty(), "a player already listed under the same name is not added twice");
         equal(3, roster.snapshot().size(), "and the roster still holds three");
 
-        BedrockTabList.Update renamed = roster.apply(
-                playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")));
-        check(renamed.added().isEmpty() && renamed.removed().isEmpty(), "a rename adds and removes nobody");
-        equal(1, renamed.updated().size(), "but the renamed player is answered as an update");
-        TabListEntry redrawn = renamed.updated().get(0);
-        equal(gamertag, redrawn.playerId(), "for the same player");
-        equal("Cool_Guy_42", redrawn.name(), "whose profile name stays the listed one");
-        check(redrawn.displayName() != null, "and whose real name is still drawn");
         check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
-                .isEmpty(), "renaming to the same name again changes nothing");
+                .isEmpty(), "a re-sent list entry carrying a name tag does not change the tab entry");
+        TabListEntry plain = roster.showPlainName(gamertag, "Cool Guy 42");
+        check(plain == null, "and the plain gamertag is already what the entry draws");
 
         UUID arriving = UUID.randomUUID();
         BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));

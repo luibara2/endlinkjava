@@ -76,22 +76,13 @@ final class BedrockTabList {
                 }
                 continue;
             }
-            TabListEntry translated = translate(playerId, entry.getName());
             TabListEntry existing = listed.get(playerId);
             if (existing != null) {
-                // Already listed. A backend that re-sends an entry is saying the name changed - a
-                // plugin renaming a player rewrites the list entry - so a different name is an
-                // update and the same one is not.
-                if (!sameName(existing, translated)) {
-                    // Only the drawn name changes: the profile name is the identity the client
-                    // knows the player's body by, and a name tag must not rewrite it.
-                    translated = new TabListEntry(playerId, existing.name(),
-                            translated.displayName(), existing.properties());
-                    listed.put(playerId, translated);
-                    updated.add(translated);
-                }
+                // Already listed: the tab list draws the plain gamertag, and a re-sent entry
+                // carries the name tag, which belongs above the head, not in the list.
                 continue;
             }
+            TabListEntry translated = translate(playerId, entry.getName());
             if (listed.size() >= MAX_ENTRIES) {
                 // Beyond what this session will carry. Nothing new.
                 continue;
@@ -165,6 +156,33 @@ final class BedrockTabList {
     /** The entry this player is listed under, or null when they are not listed. */
     TabListEntry listed(UUID playerId) {
         return listed.get(playerId);
+    }
+
+    /**
+     * Draws the plain gamertag in the tab list, and answers the corrected entry - or null when
+     * the entry already draws that.
+     *
+     * <p>The list entry's own name can be the backend's name tag rather than the gamertag, and
+     * the spawn packet carries the real username, so when the body arrives the list is put back
+     * on the plain name, which is what the other edition's pause menu shows too. Only the drawn
+     * name changes; the profile name is the identity the client knows the body by.
+     */
+    TabListEntry showPlainName(UUID playerId, String gamertag) {
+        TabListEntry existing = listed.get(playerId);
+        if (existing == null || gamertag == null) {
+            return null;
+        }
+        String drawn = gamertag.strip();
+        Java776Text display = drawn.isEmpty() || drawn.equals(existing.name())
+                ? null : BedrockChatText.convert(drawn, null);
+        if (java.util.Arrays.equals(nbt(existing.displayName()), nbt(display))) {
+            return null;
+        }
+        TabListEntry corrected = new TabListEntry(playerId, existing.name(), display,
+                existing.properties());
+        listed.put(playerId, corrected);
+        rawNames.put(playerId, gamertag);
+        return corrected;
     }
 
     /** Whether two translations draw the same name: the profile name is kept, so only the drawn one counts. */
