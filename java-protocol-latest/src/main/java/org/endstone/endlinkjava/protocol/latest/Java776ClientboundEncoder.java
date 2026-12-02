@@ -1006,6 +1006,95 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    /** Set Player Team {@code 0x6D} methods. */
+    private static final int TEAM_CREATE = 0;
+    private static final int TEAM_REMOVE = 1;
+    private static final int TEAM_UPDATE = 2;
+    private static final int TEAM_ADD_PLAYERS = 3;
+    private static final int TEAM_REMOVE_PLAYERS = 4;
+
+    /** {@code String(16)} caps a team name, and the member list a Java team may name at once. */
+    private static final int MAX_TEAM_NAME_CHARACTERS = 16;
+    private static final int MAX_TEAM_PLAYERS = 64;
+
+    /**
+     * Set Player Team {@code 0x6D}, creating a team: its rules, its prefix and suffix, and the
+     * players in it.
+     *
+     * <p>A Java client draws a player's name tag as the team's prefix, the player's profile name
+     * and the team's suffix - the display name from the tab list is not drawn above a player's
+     * head - so this is what carries a backend's name tag over the head. The member list names
+     * profile names, not uuids.
+     */
+    public byte[] createTeam(String teamName, Java776Text prefix, Java776Text suffix,
+            List<String> players) throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_CREATE, prefix, suffix, players);
+    }
+
+    /** Set Player Team {@code 0x6D}, updating a team's prefix and suffix. */
+    public byte[] updateTeam(String teamName, Java776Text prefix, Java776Text suffix)
+            throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_UPDATE, prefix, suffix, null);
+    }
+
+    /** Set Player Team {@code 0x6D}, removing a team altogether. */
+    public byte[] removeTeam(String teamName) throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_REMOVE, null, null, null);
+    }
+
+    /** Set Player Team {@code 0x6D}, adding players to a team by profile name. */
+    public byte[] teamAddPlayers(String teamName, List<String> players) throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_ADD_PLAYERS, null, null, players);
+    }
+
+    /** Set Player Team {@code 0x6D}, taking players out of a team by profile name. */
+    public byte[] teamRemovePlayers(String teamName, List<String> players) throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_REMOVE_PLAYERS, null, null, players);
+    }
+
+    private byte[] teamPacket(String teamName, int method, Java776Text prefix, Java776Text suffix,
+            List<String> players) throws JavaProtocolException {
+        Objects.requireNonNull(teamName, "teamName");
+        if (teamName.isEmpty() || teamName.length() > MAX_TEAM_NAME_CHARACTERS) {
+            throw new IllegalArgumentException(
+                    "teamName is empty or longer than " + MAX_TEAM_NAME_CHARACTERS + " characters");
+        }
+        List<String> members = players == null ? null : List.copyOf(players);
+        if (members != null) {
+            if (members.isEmpty() || members.size() > MAX_TEAM_PLAYERS) {
+                throw new IllegalArgumentException(
+                        "players must name 1.." + MAX_TEAM_PLAYERS + " members");
+            }
+            for (String member : members) {
+                Objects.requireNonNull(member, "member");
+                if (member.isEmpty() || member.length() > MAX_TEAM_NAME_CHARACTERS) {
+                    throw new IllegalArgumentException("a member name is empty or too long");
+                }
+            }
+        }
+        byte[] prefixNbt = prefix == null ? null : prefix.toNbt();
+        byte[] suffixNbt = suffix == null ? null : suffix.toNbt();
+        byte[] displayNbt = Java776Text.literal("").toNbt();
+        return packet(JavaConnectionPhase.PLAY, 0x6D, output -> {
+            output.writeString(teamName, MAX_TEAM_NAME_CHARACTERS).writeByte(method);
+            if (method == TEAM_CREATE || method == TEAM_UPDATE) {
+                output.writeByte(0)                              // friendly flags: none
+                        .writeString("always", 32_767)            // name tag visibility
+                        .writeString("never", 32_767)             // collision rule
+                        .writeVarInt(-1)                          // no team colour
+                        .writeBytes(displayNbt)
+                        .writeBytes(prefixNbt)
+                        .writeBytes(suffixNbt);
+            }
+            if (method == TEAM_CREATE || method == TEAM_ADD_PLAYERS || method == TEAM_REMOVE_PLAYERS) {
+                output.writeVarInt(members.size());
+                for (String member : members) {
+                    output.writeString(member, MAX_TEAM_NAME_CHARACTERS);
+                }
+            }
+        });
+    }
+
     /** Player Info Remove {@code 0x45}: a plain collection of the profiles that have left. */
     public byte[] playerInfoRemove(List<UUID> playerIds) throws JavaProtocolException {
         Objects.requireNonNull(playerIds, "playerIds");

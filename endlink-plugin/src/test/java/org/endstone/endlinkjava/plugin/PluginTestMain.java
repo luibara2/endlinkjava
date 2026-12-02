@@ -34,6 +34,7 @@ import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
 import org.cloudburstmc.protocol.bedrock.data.BlockPropertyData;
 import org.cloudburstmc.protocol.bedrock.data.GameRuleData;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
+import org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
@@ -293,6 +294,8 @@ public final class PluginTestMain {
         test("a Bedrock player list becomes a Java tab list", this::bedrockTabList);
         test("a whole view of columns is not asked for in one burst", this::subChunkRequestBurst);
         test("tab list changes relay to the Java client", this::tabListRelay);
+        test("a renamed player is redrawn in the tab list and above their head",
+                this::playerNameTagRelay);
         test("a Bedrock scoreboard becomes a Java one, in the order Java needs it",
                 this::bedrockScoreboard);
         test("the scoreboard relays to the Java client", this::scoreboardRelay);
@@ -3736,6 +3739,55 @@ public final class PluginTestMain {
             equal(1, removal.readVarInt(), "one departure");
             equal(listed, removal.readUuid(), "the player who left");
             removal.requireFullyRead();
+        }
+    }
+
+    private void playerNameTagRelay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+
+            UUID other = UUID.randomUUID();
+            acceptor.transport.get().sendToFrontend(
+                    playerList(PlayerListPacket.Action.ADD, Map.of(other, "Caseoh10tons")));
+            JavaPacketReader listed = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x46, listed.readVarInt(), "the player is listed");
+
+            AddPlayerPacket add = new AddPlayerPacket();
+            add.setUuid(other);
+            add.setUsername("Caseoh10tons");
+            add.setRuntimeEntityId(77L);
+            add.setUniqueEntityId(78L);
+            add.setPosition(Vector3f.from(1.5F, 65.62F, -2.25F));
+            add.setRotation(Vector3f.from(0F, 90F, 0F));
+            acceptor.transport.get().sendToFrontend(add);
+            readUntil(client, 0x01);
+
+            SetEntityDataPacket tag = new SetEntityDataPacket();
+            tag.setRuntimeEntityId(77L);
+            EntityDataMap metadata = new EntityDataMap();
+            metadata.putType(EntityDataTypes.NAME, "§7[VIP]§r §eCaseoh10tons§r\n§7Money: §a$37,630");
+            tag.setMetadata(metadata);
+            acceptor.transport.get().sendToFrontend(tag);
+
+            JavaPacketReader redrawn = new JavaPacketReader(readUntil(client, 0x46));
+            equal(0x20, redrawn.readUnsignedByte(), "the tab entry is redrawn as a display-name update");
+            equal(1, redrawn.readVarInt(), "one entry");
+            equal(other, redrawn.readUuid(), "the renamed player");
+            check(redrawn.readBoolean(), "with a drawn name");
+
+            JavaPacketReader team = new JavaPacketReader(readUntil(client, 0x6D));
+            equal("ve_" + other.toString().substring(0, 8), team.readString(16),
+                    "their own scoreboard team carries the tag above the head");
+            equal(0, team.readUnsignedByte(), "created");
+            team.readUnsignedByte();
+            equal("always", team.readString(32_767), "the tag is always shown");
+            equal("never", team.readString(32_767), "no collision rule");
+            equal(-1, team.readVarInt(), "no team colour");
         }
     }
 

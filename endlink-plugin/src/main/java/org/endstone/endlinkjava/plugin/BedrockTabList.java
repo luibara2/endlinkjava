@@ -36,6 +36,9 @@ final class BedrockTabList {
 
     private final Map<UUID, TabListEntry> listed = new LinkedHashMap<>();
 
+    /** The name the backend itself gave each listed player, section codes and all. */
+    private final Map<UUID, String> rawNames = new LinkedHashMap<>();
+
     /** What one Bedrock list packet changed, in the three shapes Java is told about it. */
     record Update(List<TabListEntry> added, List<TabListEntry> updated, List<UUID> removed) {
         static final Update NOTHING = new Update(List.of(), List.of(), List.of());
@@ -68,6 +71,7 @@ final class BedrockTabList {
             UUID playerId = entry.getUuid();
             if (action == PlayerListPacket.Action.REMOVE) {
                 if (listed.remove(playerId) != null) {
+                    rawNames.remove(playerId);
                     removed.add(playerId);
                 }
                 continue;
@@ -81,6 +85,7 @@ final class BedrockTabList {
                 if (!sameName(existing, translated)) {
                     translated = translated.withProperties(existing.properties());
                     listed.put(playerId, translated);
+                    rawNames.put(playerId, entry.getName());
                     updated.add(translated);
                 }
                 continue;
@@ -90,6 +95,7 @@ final class BedrockTabList {
                 continue;
             }
             listed.put(playerId, translated);
+            rawNames.put(playerId, entry.getName());
             added.add(translated);
         }
         if (added.isEmpty() && updated.isEmpty() && removed.isEmpty()) {
@@ -126,6 +132,7 @@ final class BedrockTabList {
         }
         TabListEntry entry = translate(playerId, bedrockName);
         listed.put(playerId, entry);
+        rawNames.put(playerId, bedrockName);
         return entry;
     }
 
@@ -161,8 +168,19 @@ final class BedrockTabList {
         if (sameName(existing, translated)) {
             return null;
         }
+        // The raw name stays the list entry's own: a name tag is the entity's, not the list's.
         listed.put(playerId, translated);
         return translated;
+    }
+
+    /** The name the backend itself gave this player, or null when they are not listed. */
+    String rawName(UUID playerId) {
+        return rawNames.get(playerId);
+    }
+
+    /** The entry this player is listed under, or null when they are not listed. */
+    TabListEntry listed(UUID playerId) {
+        return listed.get(playerId);
     }
 
     /** Whether this player is listed, and so still worth a skin arriving late. */
@@ -236,7 +254,7 @@ final class BedrockTabList {
     }
 
     /** The text without the colour and formatting codes Bedrock writes into a name. */
-    private static String withoutSectionCodes(String text) {
+    static String withoutSectionCodes(String text) {
         if (text.indexOf('§') < 0) {
             return text;
         }

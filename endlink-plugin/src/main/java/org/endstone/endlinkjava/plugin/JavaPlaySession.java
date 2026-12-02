@@ -578,6 +578,19 @@ final class JavaPlaySession {
     private final BedrockTabList tabList = new BedrockTabList();
     private final BedrockEntityTracker entities = new BedrockEntityTracker(JAVA_ENTITY_ID);
     /**
+     * The scoreboard team each listed player is put in to draw their backend name tag above their
+     * head, guarded by {@link #bedrockLock}.
+     *
+     * <p>A Java client draws a player's name tag as team prefix + profile name + team suffix - the
+     * tab list's display name is not drawn above a player's head, and neither is the entity's own
+     * custom name - so a backend name tag only reaches the head through a team.
+     */
+    private final Map<UUID, PlayerTeam> playerTeams = new java.util.HashMap<>();
+
+    /** The team a listed player is in, and the profile name they are known by. */
+    private record PlayerTeam(String team, String profileName) {
+    }
+    /**
      * The scoreboard, guarded by {@link #bedrockLock} like the tab list it borrows names from.
      *
      * <p>A line whose scorer is a real player is owned by that player's Java profile name, so the
@@ -1150,6 +1163,16 @@ final class JavaPlaySession {
         flushQueuedMessages();
         sendTabListAdditions(roster);
         sendTrackedEntities(tracked);
+        synchronized (bedrockLock) {
+            // A player whose name tag was learned before the client was ready gets their team here.
+            for (BedrockEntityTracker.Tracked one : tracked) {
+                TabListEntry entry = one.entityType() == playerEntityType
+                        ? tabList.listed(one.entityUuid()) : null;
+                if (entry != null && one.appearance().hasName()) {
+                    syncPlayerTeam(entry.playerId(), entry.name(), one.appearance().name());
+                }
+            }
+        }
         // All of these arrive from the backend before the Java client is ready to be told, so
         // what was learned in the meantime is delivered here rather than lost. What was never
         // said is not sent: an empty inventory and hotbar slot zero are what the client already
@@ -3891,12 +3914,18 @@ final class JavaPlaySession {
         try {
             if (!update.removed().isEmpty()) {
                 channel.write(encoder.playerInfoRemove(update.removed()));
+                for (UUID playerId : update.removed()) {
+                    clearPlayerTeam(playerId);
+                }
             }
             if (!update.added().isEmpty()) {
                 channel.write(encoder.playerInfoAdd(update.added()));
             }
             if (!update.updated().isEmpty()) {
                 channel.write(encoder.playerInfoUpdateDisplayNames(update.updated()));
+                for (TabListEntry entry : update.updated()) {
+                    syncPlayerTeam(entry.playerId(), entry.name(), tabList.rawName(entry.playerId()));
+                }
             }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not forward a tab list change: " + exception);
@@ -4903,14 +4932,16 @@ final class JavaPlaySession {
             }
         }
         if (renamed != null) {
-            // A Java client draws a player's name tag from their tab list entry, not from the
-            // entity's own name, so a backend renaming a player in the world - a plugin setting a
-            // custom name tag - is answered here or the Java player keeps seeing the old name.
+            // A Java client draws a player's name tag from their tab list entry and their
+            // scoreboard team, not from the entity's own name, so a backend renaming a player in
+            // the world - a plugin setting a custom name tag - is answered in both places or the
+            // Java player keeps seeing the old name.
             try {
                 channel.write(encoder.playerInfoUpdateDisplayNames(List.of(renamed)));
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not deliver a renamed player: " + exception);
             }
+            syncPlayerTeam(renamed.playerId(), renamed.name(), update.name());
         }
         if (hasProperties) {
             sendParts(tracked, false);
@@ -5321,6 +5352,71 @@ final class JavaPlaySession {
             channel.write(encoder.playerInfoAdd(entries));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver the tab list: " + exception);
+        }
+    }
+
+    /**
+     * Puts a listed player in their own scoreboard team, with their backend name tag as the
+     * team's prefix and suffix, so the Java client draws that tag above the player's head.
+     *
+     * <p>A Java client draws a player's head tag as team prefix + profile name + suffix: neither
+     * the tab list display name nor the entity's custom name is drawn for a player. The backend's
+     * tag is split on its own line breaks - the first line becomes the prefix with the player's
+     * own gamertag taken out of it, so the profile name the client appends is not drawn twice -
+     * and any remaining lines become the suffix, which is what the tab list keeps in full.
+     */
+    private void syncPlayerTeam(UUID playerId, String profileName, String nametag) {
+        String gamertag = BedrockTabList.withoutSectionCodes(tabList.rawName(playerId)).strip();
+        if (gamertag.equals(BedrockTabList.withoutSectionCodes(nametag).strip())) {
+            // The tag is the plain gamertag: the head already draws that, so no team is needed.
+            clearPlayerTeam(playerId);
+            return;
+        }
+        String team = "ve_" + playerId.toString().substring(0, 8);
+        String[] lines = nametag.split("\n", -1);
+        String prefixRaw = lines[0];
+        if (!gamertag.isEmpty()) {
+            int at = prefixRaw.indexOf(gamertag);
+            if (at >= 0) {
+                prefixRaw = prefixRaw.substring(0, at) + prefixRaw.substring(at + gamertag.length());
+            }
+        }
+        String suffixRaw = String.join(" ", java.util.Arrays.asList(lines).subList(1, lines.length));
+        Java776Text prefix = BedrockChatText.convert(prefixRaw, null);
+        Java776Text suffix = BedrockChatText.convert(suffixRaw, null);
+        try {
+            PlayerTeam existing;
+            synchronized (bedrockLock) {
+                existing = playerTeams.get(playerId);
+                if (existing == null) {
+                    playerTeams.put(playerId, new PlayerTeam(team, profileName));
+                }
+            }
+            if (existing == null) {
+                channel.write(encoder.createTeam(team, prefix, suffix, List.of(profileName)));
+            } else {
+                channel.write(encoder.updateTeam(team, prefix, suffix));
+                channel.write(encoder.teamAddPlayers(team, List.of(profileName)));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a player's name tag team: " + exception);
+        }
+    }
+
+    /** Takes a player who has left out of their name tag team, and drops the team. */
+    private void clearPlayerTeam(UUID playerId) {
+        PlayerTeam existing;
+        synchronized (bedrockLock) {
+            existing = playerTeams.remove(playerId);
+        }
+        if (existing == null) {
+            return;
+        }
+        try {
+            channel.write(encoder.teamRemovePlayers(existing.team(), List.of(existing.profileName())));
+            channel.write(encoder.removeTeam(existing.team()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not remove a player's name tag team: " + exception);
         }
     }
 
