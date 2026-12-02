@@ -4944,7 +4944,6 @@ final class JavaPlaySession {
         }
         BedrockEntityTracker.Tracked tracked;
         BedrockEntityAppearance appearance;
-        TabListEntry renamed;
         TabListEntry renamedProfile;
         synchronized (bedrockLock) {
             if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
@@ -4961,10 +4960,9 @@ final class JavaPlaySession {
                 return;
             }
             appearance = tracked.updateAppearance(update);
-            renamed = update.nameSet() && tabList.isListed(tracked.entityUuid())
-                    ? tabList.rename(tracked.entityUuid(), update.name())
+            renamedProfile = update.nameSet() && tabList.isListed(tracked.entityUuid())
+                    ? tabList.listed(tracked.entityUuid())
                     : null;
-            renamedProfile = renamed == null ? null : tabList.listed(tracked.entityUuid());
             if (hasProperties) {
                 tracked.properties().putAll(
                         entityProperties.read(tracked.backendIdentifier(), changed));
@@ -4973,19 +4971,12 @@ final class JavaPlaySession {
                 return;
             }
         }
-        if (renamed != null) {
-            // A Java client draws a player's name tag from their tab list entry and their
-            // scoreboard team, not from the entity's own name, so a backend renaming a player in
-            // the world - a plugin setting a custom name tag - is answered in both places or the
-            // Java player keeps seeing the old name.
-            try {
-                channel.write(encoder.playerInfoUpdateDisplayNames(List.of(renamed)));
-            } catch (IOException | RuntimeException exception) {
-                safeLog("Could not deliver a renamed player: " + exception);
-            }
-            // The team names profiles, and the profile name is the tab list entry's - the
-            // renamed entry's own name is derived from the tag and does not match it.
-            syncPlayerTeam(renamed.playerId(), renamedProfile.name(), update.name());
+        if (renamedProfile != null) {
+            // A Java client draws a player's head tag from their scoreboard team, not from the
+            // entity's own name, so a backend name tag - a plugin setting a custom tag - is
+            // answered with the team. The tab list is left on the plain gamertag, which is what
+            // the other edition's own pause menu shows too.
+            syncPlayerTeam(renamedProfile.playerId(), renamedProfile.name(), update.name());
         }
         if (hasProperties) {
             sendParts(tracked, false);

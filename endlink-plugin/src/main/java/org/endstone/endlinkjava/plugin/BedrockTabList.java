@@ -152,31 +152,12 @@ final class BedrockTabList {
         return worn;
     }
 
-    /**
-     * Renames a listed player from their in-game name tag, and answers their new entry - or null
-     * for a player not listed, or one whose tag did not change.
-     *
-     * <p>A Java client draws a player's name tag from their tab list entry, not from the entity's
-     * own name, so a backend that renames a player in the world - a plugin setting a custom name
-     * tag - has to be answered here for the Java player to see it at all.
-     */
-    TabListEntry rename(UUID playerId, String bedrockName) {
-        TabListEntry existing = listed.get(playerId);
-        if (existing == null) {
-            return null;
-        }
-        TabListEntry translated = translate(playerId, bedrockName);
-        if (sameName(existing, translated)) {
-            return null;
-        }
-        // Only the drawn name changes; the profile name stays the listed one.
-        translated = new TabListEntry(playerId, existing.name(),
-                translated.displayName(), existing.properties());
-        listed.put(playerId, translated);
-        return translated;
+    /** Whether this player is listed, and so still worth a skin arriving late. */
+    boolean isListed(UUID playerId) {
+        return listed.containsKey(playerId);
     }
 
-    /** The name the backend itself gave this player, or null when they are not listed. */
+    /** The name the backend itself gave this player first, or null when they are not listed. */
     String rawName(UUID playerId) {
         return rawNames.get(playerId);
     }
@@ -184,11 +165,6 @@ final class BedrockTabList {
     /** The entry this player is listed under, or null when they are not listed. */
     TabListEntry listed(UUID playerId) {
         return listed.get(playerId);
-    }
-
-    /** Whether this player is listed, and so still worth a skin arriving late. */
-    boolean isListed(UUID playerId) {
-        return listed.containsKey(playerId);
     }
 
     /** Whether two translations draw the same name: the profile name is kept, so only the drawn one counts. */

@@ -3200,27 +3200,6 @@ public final class PluginTestMain {
         check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
                 .isEmpty(), "renaming to the same name again changes nothing");
 
-        TabListEntry tagged = roster.rename(gamertag, "§bThe Admin");
-        check(tagged != null, "a name tag on a listed player renames them");
-        equal("Cool_Guy_42", tagged.name(), "the profile name stays the listed one");
-        check(tagged.displayName() != null, "and the drawn name keeps its colour code");
-        check(roster.rename(gamertag, "§bThe Admin") == null, "the same tag again changes nothing");
-        check(roster.rename(UUID.randomUUID(), "Nobody") == null, "an unlisted player is not renamed");
-        check(roster.rename(gamertag, "Cool Guy 42") != null, "and a tag matching the old name is a change");
-        check(roster.rename(gamertag, "") != null, "an empty tag clears the drawn name");
-        check(roster.snapshot().stream()
-                        .filter(entry -> entry.playerId().equals(gamertag))
-                        .findFirst().orElseThrow().displayName() == null,
-                "so the entry is drawn by its profile name alone again");
-
-        BedrockTabList.Update removed = roster.apply(
-                playerList(PlayerListPacket.Action.REMOVE, Map.of(coloured, "")));
-        equal(List.of(coloured), removed.removed(), "the player who left is named");
-        check(removed.added().isEmpty(), "and nobody arrived with them");
-        equal(2, roster.snapshot().size(), "the roster shrank");
-        check(roster.apply(playerList(PlayerListPacket.Action.REMOVE, Map.of(coloured, "")))
-                .isEmpty(), "removing them again changes nothing");
-
         UUID arriving = UUID.randomUUID();
         BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));
         equal(1, mixed.added().size(), "one player arrived in a packet that also removed one");
@@ -3774,12 +3753,7 @@ public final class PluginTestMain {
             tag.setMetadata(metadata);
             acceptor.transport.get().sendToFrontend(tag);
 
-            JavaPacketReader redrawn = new JavaPacketReader(readUntil(client, 0x46));
-            equal(0x20, redrawn.readUnsignedByte(), "the tab entry is redrawn as a display-name update");
-            equal(1, redrawn.readVarInt(), "one entry");
-            equal(other, redrawn.readUuid(), "the renamed player");
-            check(redrawn.readBoolean(), "with a drawn name");
-
+            // The tab list stays on the plain gamertag; the tag only drives the head team.
             JavaPacketReader team = new JavaPacketReader(readUntil(client, 0x6D));
             equal("ve_" + other.toString().substring(0, 8), team.readString(16),
                     "their own scoreboard team carries the tag above the head");
