@@ -225,8 +225,9 @@ final class BedrockBlockEntities {
             }
             lines.add(rest);
             // Bedrock's face is one string, so the codes in force at an explicit newline carry to
-            // the next line too - not only across the automatic wraps above.
-            carried = activeFormatCodes(hard);
+            // the next line too - not only across the automatic wraps above. Accumulated over the
+            // carried prefix as well, so a colour survives several plain lines in a row.
+            carried = activeFormatCodes(carried + hard);
         }
         return lines.toArray(new String[0]);
     }

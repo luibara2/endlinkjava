@@ -9425,6 +9425,13 @@ public final class PluginTestMain {
         check(acrossNewline.length == 2 && acrossNewline[1].startsWith("§6"),
                 "a colour must carry across an explicit newline too: " + acrossNewline[1]);
 
+        String[] column = BedrockBlockEntities.wrapSignText("§6100m money\n1b money\n50b money\n100b money");
+        check(column.length == 4, "four explicit lines stay four lines");
+        for (int index = 1; index < column.length; index++) {
+            check(column[index].startsWith("§6"),
+                    "the colour must carry to every line after a newline: " + column[index]);
+        }
+
         String[] resetAcrossNewline = BedrockBlockEntities.wrapSignText("§cRed\n§rPlain");
         check(resetAcrossNewline[1].endsWith("Plain")
                         && resetAcrossNewline[1].substring(0, resetAcrossNewline[1].length() - 5).contains("§r"),
