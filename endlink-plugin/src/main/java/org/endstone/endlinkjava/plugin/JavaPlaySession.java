@@ -81,6 +81,7 @@ import org.cloudburstmc.protocol.bedrock.packet.TakeItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataType;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
@@ -586,6 +587,12 @@ final class JavaPlaySession {
      * custom name - so a backend name tag only reaches the head through a team.
      */
     private final Map<UUID, PlayerTeam> playerTeams = new java.util.HashMap<>();
+
+    /**
+     * Name tags that arrived before their body did, by runtime entity id, guarded by
+     * {@link #bedrockLock}. An idle player's tag is sent once, at the spawn, and never again.
+     */
+    private final Map<Long, String> pendingNames = new java.util.HashMap<>();
 
     /** The team a listed player is in, and the profile name they are known by. */
     private record PlayerTeam(String team, String profileName) {
@@ -4183,6 +4190,19 @@ final class JavaPlaySession {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
             }
+            // The spawn carries the entity's data with it, name tag included - and an idle
+            // player's tag never changes, so no later packet ever repeats it. A tag that arrived
+            // before the body is waiting in pendingNames and is folded in here too.
+            BedrockEntityAppearance spawnAppearance = BedrockEntityAppearance.read(packet.getMetadata());
+            String pendingName = pendingNames.remove(packet.getRuntimeEntityId());
+            if (pendingName != null && !spawnAppearance.nameSet()) {
+                EntityDataMap withName = new EntityDataMap();
+                withName.putType(EntityDataTypes.NAME, pendingName);
+                spawnAppearance = BedrockEntityAppearance.read(withName);
+            }
+            if (!spawnAppearance.isNothing()) {
+                tracked.updateAppearance(spawnAppearance);
+            }
             // A player spawns holding something, and this is the only time it is said until they
             // change it: sendSpawn draws it.
             tracked.equip(Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND, packet.getHand());
@@ -4202,6 +4222,12 @@ final class JavaPlaySession {
             sendTabListAdditions(List.of(listing));
         }
         sendSpawn(tracked);
+        synchronized (bedrockLock) {
+            TabListEntry entry = tabList.listed(tracked.entityUuid());
+            if (entry != null && tracked.appearance().hasName()) {
+                syncPlayerTeam(entry.playerId(), entry.name(), tracked.appearance().name());
+            }
+        }
     }
 
     /**
@@ -4928,6 +4954,10 @@ final class JavaPlaySession {
             }
             tracked = entities.byRuntimeId(packet.getRuntimeEntityId());
             if (tracked == null) {
+                // The body has not arrived yet; hold the name so the spawn can fold it in.
+                if (update.nameSet()) {
+                    pendingNames.put(packet.getRuntimeEntityId(), update.name());
+                }
                 return;
             }
             appearance = tracked.updateAppearance(update);
@@ -5395,7 +5425,11 @@ final class JavaPlaySession {
                 prefixRaw = prefixRaw.substring(0, at) + prefixRaw.substring(at + gamertag.length());
             }
         }
-        String suffixRaw = String.join(" ", java.util.Arrays.asList(lines).subList(1, lines.length));
+        // A space before the suffix: the client puts the profile name between prefix and suffix
+        // with nothing around it, so the tag's own break has to come with its space.
+        String suffixRaw = lines.length > 1
+                ? " " + String.join(" ", java.util.Arrays.asList(lines).subList(1, lines.length))
+                : "";
         Java776Text prefix = BedrockChatText.convert(prefixRaw, null);
         Java776Text suffix = BedrockChatText.convert(suffixRaw, null);
         try {
