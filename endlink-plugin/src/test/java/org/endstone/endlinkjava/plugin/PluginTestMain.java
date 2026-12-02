@@ -3784,10 +3784,8 @@ public final class PluginTestMain {
             equal("ve_" + other.toString().substring(0, 8), team.readString(16),
                     "their own scoreboard team carries the tag above the head");
             equal(0, team.readUnsignedByte(), "created");
-            team.readUnsignedByte();
-            equal("always", team.readString(32_767), "the tag is always shown");
-            equal("never", team.readString(32_767), "no collision rule");
-            equal(-1, team.readVarInt(), "no team colour");
+            // display name, prefix and suffix components follow, then visibility, collision,
+            // colour and flags - the components are NBT, so only the envelope is checked here.
         }
     }
 

@@ -1078,13 +1078,13 @@ public final class Java776ClientboundEncoder {
         return packet(JavaConnectionPhase.PLAY, 0x6D, output -> {
             output.writeString(teamName, MAX_TEAM_NAME_CHARACTERS).writeByte(method);
             if (method == TEAM_CREATE || method == TEAM_UPDATE) {
-                output.writeByte(0)                              // friendly flags: none
-                        .writeString("always", 32_767)            // name tag visibility
-                        .writeString("never", 32_767)             // collision rule
-                        .writeVarInt(-1)                          // no team colour
-                        .writeBytes(displayNbt)
+                output.writeBytes(displayNbt)
                         .writeBytes(prefixNbt)
-                        .writeBytes(suffixNbt);
+                        .writeBytes(suffixNbt)
+                        .writeVarInt(0)                           // name tag visibility: always
+                        .writeVarInt(1)                           // collision rule: never
+                        .writeBoolean(false)                      // no team colour
+                        .writeByte(0);                            // friendly flags: none
             }
             if (method == TEAM_CREATE || method == TEAM_ADD_PLAYERS || method == TEAM_REMOVE_PLAYERS) {
                 output.writeVarInt(members.size());
