@@ -4909,6 +4909,7 @@ final class JavaPlaySession {
         BedrockEntityTracker.Tracked tracked;
         BedrockEntityAppearance appearance;
         TabListEntry renamed;
+        TabListEntry renamedProfile;
         synchronized (bedrockLock) {
             if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 // The player's own. Their name tag is their tab list entry and their flags are their
@@ -4923,6 +4924,7 @@ final class JavaPlaySession {
             renamed = update.nameSet() && tabList.isListed(tracked.entityUuid())
                     ? tabList.rename(tracked.entityUuid(), update.name())
                     : null;
+            renamedProfile = renamed == null ? null : tabList.listed(tracked.entityUuid());
             if (hasProperties) {
                 tracked.properties().putAll(
                         entityProperties.read(tracked.backendIdentifier(), changed));
@@ -4941,7 +4943,9 @@ final class JavaPlaySession {
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not deliver a renamed player: " + exception);
             }
-            syncPlayerTeam(renamed.playerId(), renamed.name(), update.name());
+            // The team names profiles, and the profile name is the tab list entry's - the
+            // renamed entry's own name is derived from the tag and does not match it.
+            syncPlayerTeam(renamed.playerId(), renamedProfile.name(), update.name());
         }
         if (hasProperties) {
             sendParts(tracked, false);
