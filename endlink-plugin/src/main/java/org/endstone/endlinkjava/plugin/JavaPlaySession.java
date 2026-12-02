@@ -3923,8 +3923,18 @@ final class JavaPlaySession {
             }
             if (!update.updated().isEmpty()) {
                 channel.write(encoder.playerInfoUpdateDisplayNames(update.updated()));
+                // The new name comes off the packet, not off the stored one: the stored raw name
+                // is the gamertag, kept for making the profile name, and the entry that just
+                // arrived carries the name the backend is drawing now.
+                Map<UUID, String> redrawn = new java.util.HashMap<>();
+                for (PlayerListPacket.Entry source : packet.getEntries()) {
+                    if (source != null && source.getUuid() != null
+                            && source.getAction() != PlayerListPacket.Action.REMOVE) {
+                        redrawn.put(source.getUuid(), source.getName());
+                    }
+                }
                 for (TabListEntry entry : update.updated()) {
-                    syncPlayerTeam(entry.playerId(), entry.name(), tabList.rawName(entry.playerId()));
+                    syncPlayerTeam(entry.playerId(), entry.name(), redrawn.get(entry.playerId()));
                 }
             }
         } catch (IOException | RuntimeException exception) {

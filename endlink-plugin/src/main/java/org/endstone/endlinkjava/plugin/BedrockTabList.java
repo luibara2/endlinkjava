@@ -85,7 +85,8 @@ final class BedrockTabList {
                 if (!sameName(existing, translated)) {
                     translated = translated.withProperties(existing.properties());
                     listed.put(playerId, translated);
-                    rawNames.put(playerId, entry.getName());
+                    // rawNames keeps the first-seen name: that is the gamertag, and a later
+                    // list entry carries the name tag, which is not what a profile is made from.
                     updated.add(translated);
                 }
                 continue;
