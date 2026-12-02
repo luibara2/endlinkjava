@@ -9420,6 +9420,15 @@ public final class PluginTestMain {
             }
         }
         check(sawReset, "a §r mid-line must survive the wrap, so the tail after it is plain");
+
+        String[] acrossNewline = BedrockBlockEntities.wrapSignText("§6Premium kit\n+ 2x sell");
+        check(acrossNewline.length == 2 && acrossNewline[1].startsWith("§6"),
+                "a colour must carry across an explicit newline too: " + acrossNewline[1]);
+
+        String[] resetAcrossNewline = BedrockBlockEntities.wrapSignText("§cRed\n§rPlain");
+        check(resetAcrossNewline[1].endsWith("Plain")
+                        && resetAcrossNewline[1].substring(0, resetAcrossNewline[1].length() - 5).contains("§r"),
+                "§r before a newline must reach the next line so the tail is plain: " + resetAcrossNewline[1]);
     }
 
     private static void waitUntil(BooleanSupplier condition, Duration timeout, String detail) throws Exception {

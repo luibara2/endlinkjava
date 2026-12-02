@@ -211,8 +211,9 @@ final class BedrockBlockEntities {
     static String[] wrapSignText(String text) throws JavaProtocolException {
         Java776Font font = Java776Font.load();
         List<String> lines = new ArrayList<>();
+        String carried = "";
         for (String hard : text.split("\n", -1)) {
-            String rest = hard;
+            String rest = carried + hard;
             while (visibleWidth(rest, font) > SIGN_LINE_WIDTH_PX && rest.length() > 1) {
                 int cut = fittingPrefix(rest, font);
                 int space = rest.lastIndexOf(' ', cut);
@@ -223,6 +224,9 @@ final class BedrockBlockEntities {
                 rest = activeFormatCodes(rest.substring(0, cut)) + rest.substring(cut).stripLeading();
             }
             lines.add(rest);
+            // Bedrock's face is one string, so the codes in force at an explicit newline carry to
+            // the next line too - not only across the automatic wraps above.
+            carried = activeFormatCodes(hard);
         }
         return lines.toArray(new String[0]);
     }
