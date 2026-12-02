@@ -6,6 +6,7 @@ package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.TabListEntry;
+import org.endstone.endlinkjava.protocol.latest.Java776Text;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -35,21 +36,26 @@ final class BedrockTabList {
 
     private final Map<UUID, TabListEntry> listed = new LinkedHashMap<>();
 
-    /** What one Bedrock list packet changed, in the two shapes Java is told about it. */
-    record Update(List<TabListEntry> added, List<UUID> removed) {
-        static final Update NOTHING = new Update(List.of(), List.of());
+    /** What one Bedrock list packet changed, in the three shapes Java is told about it. */
+    record Update(List<TabListEntry> added, List<TabListEntry> updated, List<UUID> removed) {
+        static final Update NOTHING = new Update(List.of(), List.of(), List.of());
+
+        Update(List<TabListEntry> added, List<UUID> removed) {
+            this(added, List.of(), removed);
+        }
 
         boolean isEmpty() {
-            return added.isEmpty() && removed.isEmpty();
+            return added.isEmpty() && updated.isEmpty() && removed.isEmpty();
         }
     }
 
-    /** Applies one backend list packet and answers with what actually changed. */
+    /** Applies one backend list packet and answers with what actually changed: arrivals, renames, departures. */
     Update apply(PlayerListPacket packet) {
         if (packet.getEntries() == null) {
             return Update.NOTHING;
         }
         List<TabListEntry> added = new ArrayList<>();
+        List<TabListEntry> updated = new ArrayList<>();
         List<UUID> removed = new ArrayList<>();
         for (PlayerListPacket.Entry entry : packet.getEntries()) {
             if (entry == null || entry.getUuid() == null) {
@@ -66,18 +72,30 @@ final class BedrockTabList {
                 }
                 continue;
             }
-            if (listed.containsKey(playerId) || listed.size() >= MAX_ENTRIES) {
-                // Already listed, or beyond what this session will carry. Either way, nothing new.
+            TabListEntry translated = translate(playerId, entry.getName());
+            TabListEntry existing = listed.get(playerId);
+            if (existing != null) {
+                // Already listed. A backend that re-sends an entry is saying the name changed - a
+                // plugin renaming a player rewrites the list entry - so a different name is an
+                // update and the same one is not.
+                if (!sameName(existing, translated)) {
+                    translated = translated.withProperties(existing.properties());
+                    listed.put(playerId, translated);
+                    updated.add(translated);
+                }
                 continue;
             }
-            TabListEntry translated = translate(playerId, entry.getName());
+            if (listed.size() >= MAX_ENTRIES) {
+                // Beyond what this session will carry. Nothing new.
+                continue;
+            }
             listed.put(playerId, translated);
             added.add(translated);
         }
-        if (added.isEmpty() && removed.isEmpty()) {
+        if (added.isEmpty() && updated.isEmpty() && removed.isEmpty()) {
             return Update.NOTHING;
         }
-        return new Update(List.copyOf(added), List.copyOf(removed));
+        return new Update(List.copyOf(added), List.copyOf(updated), List.copyOf(removed));
     }
 
     /**
@@ -125,9 +143,49 @@ final class BedrockTabList {
         return worn;
     }
 
+    /**
+     * Renames a listed player from their in-game name tag, and answers their new entry - or null
+     * for a player not listed, or one whose tag did not change.
+     *
+     * <p>A Java client draws a player's name tag from their tab list entry, not from the entity's
+     * own name, so a backend that renames a player in the world - a plugin setting a custom name
+     * tag - has to be answered here for the Java player to see it at all.
+     */
+    TabListEntry rename(UUID playerId, String bedrockName) {
+        TabListEntry existing = listed.get(playerId);
+        if (existing == null) {
+            return null;
+        }
+        TabListEntry translated = translate(playerId, bedrockName)
+                .withProperties(existing.properties());
+        if (sameName(existing, translated)) {
+            return null;
+        }
+        listed.put(playerId, translated);
+        return translated;
+    }
+
     /** Whether this player is listed, and so still worth a skin arriving late. */
     boolean isListed(UUID playerId) {
         return listed.containsKey(playerId);
+    }
+
+    /** Whether two translations draw the same name: same profile name and same display name. */
+    private static boolean sameName(TabListEntry one, TabListEntry two) {
+        return one.name().equals(two.name())
+                && java.util.Arrays.equals(nbt(one.displayName()), nbt(two.displayName()));
+    }
+
+    /** The drawn name as the bytes the wire carries, so two equal names compare equal. */
+    private static byte[] nbt(Java776Text displayName) {
+        if (displayName == null) {
+            return null;
+        }
+        try {
+            return displayName.toNbt();
+        } catch (java.io.IOException exception) {
+            throw new IllegalStateException("a drawn name cannot be serialised", exception);
+        }
     }
 
     /** Everything listed, for a client that has only just joined. */

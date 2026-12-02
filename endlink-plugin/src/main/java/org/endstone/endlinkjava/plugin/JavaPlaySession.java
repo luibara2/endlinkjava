@@ -3895,6 +3895,9 @@ final class JavaPlaySession {
             if (!update.added().isEmpty()) {
                 channel.write(encoder.playerInfoAdd(update.added()));
             }
+            if (!update.updated().isEmpty()) {
+                channel.write(encoder.playerInfoUpdateDisplayNames(update.updated()));
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not forward a tab list change: " + exception);
         }
@@ -3949,7 +3952,7 @@ final class JavaPlaySession {
                 }
             });
         }
-        return new BedrockTabList.Update(List.copyOf(added), update.removed());
+        return new BedrockTabList.Update(List.copyOf(added), update.updated(), update.removed());
     }
 
     /** The XUID of each listed Bedrock player, which a later skin change does not carry. */
@@ -4876,6 +4879,7 @@ final class JavaPlaySession {
         }
         BedrockEntityTracker.Tracked tracked;
         BedrockEntityAppearance appearance;
+        TabListEntry renamed;
         synchronized (bedrockLock) {
             if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 // The player's own. Their name tag is their tab list entry and their flags are their
@@ -4887,12 +4891,25 @@ final class JavaPlaySession {
                 return;
             }
             appearance = tracked.updateAppearance(update);
+            renamed = update.nameSet() && tabList.isListed(tracked.entityUuid())
+                    ? tabList.rename(tracked.entityUuid(), update.name())
+                    : null;
             if (hasProperties) {
                 tracked.properties().putAll(
                         entityProperties.read(tracked.backendIdentifier(), changed));
             }
             if (!joined) {
                 return;
+            }
+        }
+        if (renamed != null) {
+            // A Java client draws a player's name tag from their tab list entry, not from the
+            // entity's own name, so a backend renaming a player in the world - a plugin setting a
+            // custom name tag - is answered here or the Java player keeps seeing the old name.
+            try {
+                channel.write(encoder.playerInfoUpdateDisplayNames(List.of(renamed)));
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver a renamed player: " + exception);
             }
         }
         if (hasProperties) {

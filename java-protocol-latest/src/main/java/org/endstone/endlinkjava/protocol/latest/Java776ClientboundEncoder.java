@@ -969,6 +969,43 @@ public final class Java776ClientboundEncoder {
         return Math.round((fraction * 0.5 + 0.5) * 32_766.0);
     }
 
+    /**
+     * Player Info Update {@code 0x46}, display names only: what a tab-list entry draws when only
+     * the drawn name changed - a backend renaming a player rewrites the entry, and the profile
+     * name beside it stays whatever it already was.
+     *
+     * <p>Each entry is the uuid and then, because only {@code PLAYER_INFO_UPDATE_DISPLAY_NAME}
+     * is set, the optional display name: a boolean and, when present, the chat component as NBT.
+     */
+    public byte[] playerInfoUpdateDisplayNames(List<TabListEntry> entries) throws JavaProtocolException {
+        Objects.requireNonNull(entries, "entries");
+        List<TabListEntry> copy = List.copyOf(entries);
+        if (copy.isEmpty()) {
+            throw new IllegalArgumentException("entries cannot be empty");
+        }
+        if (copy.size() > MAX_TAB_LIST_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "entries cannot exceed " + MAX_TAB_LIST_ENTRIES + " players");
+        }
+        Set<UUID> unique = new HashSet<>();
+        for (TabListEntry entry : copy) {
+            if (!unique.add(entry.playerId())) {
+                throw new IllegalArgumentException("entries list " + entry.playerId() + " twice");
+            }
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x46, output -> {
+            output.writeByte(PLAYER_INFO_UPDATE_DISPLAY_NAME)
+                    .writeVarInt(copy.size());
+            for (TabListEntry entry : copy) {
+                output.writeUuid(entry.playerId())
+                        .writeBoolean(entry.displayName() != null);
+                if (entry.displayName() != null) {
+                    output.writeBytes(entry.displayName().toNbt());
+                }
+            }
+        });
+    }
+
     /** Player Info Remove {@code 0x45}: a plain collection of the profiles that have left. */
     public byte[] playerInfoRemove(List<UUID> playerIds) throws JavaProtocolException {
         Objects.requireNonNull(playerIds, "playerIds");

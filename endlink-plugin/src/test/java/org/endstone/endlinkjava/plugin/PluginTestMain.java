@@ -3183,8 +3183,32 @@ public final class PluginTestMain {
                 "a name with nothing legal in it falls back to the head of its own uuid");
 
         check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "Cool Guy 42")))
-                .isEmpty(), "a player already listed is not added twice");
+                .isEmpty(), "a player already listed under the same name is not added twice");
         equal(3, roster.snapshot().size(), "and the roster still holds three");
+
+        BedrockTabList.Update renamed = roster.apply(
+                playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")));
+        check(renamed.added().isEmpty() && renamed.removed().isEmpty(), "a rename adds and removes nobody");
+        equal(1, renamed.updated().size(), "but the renamed player is answered as an update");
+        TabListEntry redrawn = renamed.updated().get(0);
+        equal(gamertag, redrawn.playerId(), "for the same player");
+        equal("Cool_Guy_42_VIP", redrawn.name(), "whose profile name is still legal and underscored");
+        check(redrawn.displayName() != null, "and whose real name is still drawn");
+        check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
+                .isEmpty(), "renaming to the same name again changes nothing");
+
+        TabListEntry tagged = roster.rename(gamertag, "§bThe Admin");
+        check(tagged != null, "a name tag on a listed player renames them");
+        equal("The_Admin", tagged.name(), "the profile name stays legal");
+        check(tagged.displayName() != null, "and the drawn name keeps its colour code");
+        check(roster.rename(gamertag, "§bThe Admin") == null, "the same tag again changes nothing");
+        check(roster.rename(UUID.randomUUID(), "Nobody") == null, "an unlisted player is not renamed");
+        check(roster.rename(gamertag, "Cool Guy 42") != null, "and a tag matching the old name is a change");
+        check(roster.rename(gamertag, "") != null, "an empty tag clears the drawn name");
+        check(roster.snapshot().stream()
+                        .filter(entry -> entry.playerId().equals(gamertag))
+                        .findFirst().orElseThrow().displayName() == null,
+                "so the entry is drawn by its profile name alone again");
 
         BedrockTabList.Update removed = roster.apply(
                 playerList(PlayerListPacket.Action.REMOVE, Map.of(coloured, "")));
