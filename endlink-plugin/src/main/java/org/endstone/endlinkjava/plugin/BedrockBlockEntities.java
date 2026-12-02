@@ -7,6 +7,7 @@ package org.endstone.endlinkjava.plugin;
 import org.cloudburstmc.nbt.NbtMap;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.Java776Font;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.ArrayList;
@@ -175,7 +176,7 @@ final class BedrockBlockEntities {
     }
 
     private static JavaNbt signFace(NbtMap face) throws JavaProtocolException {
-        String[] written = face.getString("Text", "").split("\n", -1);
+        String[] written = wrapSignText(face.getString("Text", ""));
         List<String> messages = new ArrayList<>(SIGN_LINES);
         for (int index = 0; index < SIGN_LINES; index++) {
             messages.add(index < written.length ? written[index] : "");
@@ -185,5 +186,55 @@ final class BedrockBlockEntities {
                 .putString("color", SIGN_COLOURS.getOrDefault(
                         face.getInt("SignTextColor", 0) & 0xFFFFFF, "black"))
                 .putByte("has_glowing_text", face.getBoolean("IgnoreLighting", false) ? 1 : 0);
+    }
+
+    /**
+     * The width of one sign line, in font pixels - the face width Bedrock wraps at.
+     *
+     * <p>Bedrock wraps a sign's text itself when the player never pressed enter; Java draws each
+     * stored line as-is and never wraps, so a Bedrock-wrapped line has to be broken here or the
+     * Java client shows it as one long line running off the sign.
+     */
+    private static final int SIGN_LINE_WIDTH_PX = 90;
+
+    /**
+     * Splits a sign face's text the way Bedrock lays it out: explicit newlines are hard breaks, and
+     * each of those is then word-wrapped at {@link #SIGN_LINE_WIDTH_PX} so a line the player typed
+     * without an enter still starts a new row, as it does on Bedrock.
+     */
+    static String[] wrapSignText(String text) throws JavaProtocolException {
+        Java776Font font = Java776Font.load();
+        List<String> lines = new ArrayList<>();
+        for (String hard : text.split("\n", -1)) {
+            String rest = hard;
+            while (rest.length() > 1 && font.width(rest, false) > SIGN_LINE_WIDTH_PX) {
+                int cut = fittingPrefix(rest, font);
+                int space = rest.lastIndexOf(' ', cut);
+                if (space > 0) {
+                    cut = space + 1;
+                }
+                lines.add(rest.substring(0, cut).stripTrailing());
+                rest = rest.substring(cut).stripLeading();
+            }
+            lines.add(rest);
+        }
+        return lines.toArray(new String[0]);
+    }
+
+    /** The longest prefix of {@code text} that still fits a sign line, at least one character. */
+    private static int fittingPrefix(String text, Java776Font font) {
+        int cut = 0;
+        int width = 0;
+        for (int index = 0; index < text.length(); ) {
+            int codepoint = text.codePointAt(index);
+            int advance = font.width(new String(Character.toChars(codepoint)), false);
+            if (width + advance > SIGN_LINE_WIDTH_PX) {
+                break;
+            }
+            width += advance;
+            index += Character.charCount(codepoint);
+            cut = index;
+        }
+        return Math.max(cut, 1);
     }
 }

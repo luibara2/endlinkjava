@@ -57,12 +57,12 @@ public final class Java776TextRows {
      * How many rows can be drawn, counting the one on the baseline.
      *
      * <p>Each row above the first costs a font in the pack, and the pack is generated rather than
-     * written by hand, so this is a size rather than a limit anything is fighting. It is set where
-     * it is because a name tag is laid out through here too, and floating text of six or seven rows
-     * is ordinary on a Bedrock server in a way that a message above the hotbar never is. Rows past
-     * this are folded onto the last rather than dropped.
+     * written by hand, so this is a size rather than a limit anything is fighting. A name tag is
+     * laid out through here too, and a Bedrock hologram of ten rows or more is ordinary, so this
+     * matches the fallback path's cap in {@code JavaPlaySession#MAX_NAME_LINES}. Rows past this
+     * are folded onto the last rather than dropped.
      */
-    public static final int MAX_ROWS = 8;
+    public static final int MAX_ROWS = 16;
 
     /** How far apart two rows of text sit, in pixels: the height of a line of the default font. */
     public static final int LINE_HEIGHT = 9;

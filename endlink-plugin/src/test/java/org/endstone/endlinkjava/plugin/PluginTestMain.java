@@ -20,6 +20,12 @@ import org.cloudburstmc.protocol.bedrock.packet.UpdatePlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ClientboundMatchmakingStatePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ClientboundPlayAudioContentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ClientboundUpdateSoundDataPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetPassengerOfBlockPacket;
+import org.cloudburstmc.protocol.bedrock.data.sound.SetVolumeSoundData;
+import org.cloudburstmc.protocol.bedrock.data.sound.StopSoundData;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
 import org.cloudburstmc.protocol.bedrock.data.Ability;
 import org.cloudburstmc.protocol.bedrock.data.AbilityLayer;
@@ -221,6 +227,8 @@ public final class PluginTestMain {
     private void runAll() throws Exception {
         test("default configuration is materialized and bounded", this::defaultConfig);
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
+        test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);
+        test("sign text wraps at the sign width like Bedrock", this::signWrap);
         test("status and ping round trip over a real socket", this::statusRoundTrip);
         test("absolute handshake deadline defeats slow trickle", this::slowHandshakeDeadline);
         test("per-address connection admission rejects socket floods", this::perAddressConnectionBound);
@@ -9342,6 +9350,57 @@ public final class PluginTestMain {
         if (!condition) {
             throw new AssertionError(detail);
         }
+    }
+
+    private void upgradeTranslator() {
+        LegacyClientTo2225Translator translator = LegacyClientTo2225Translator.INSTANCE;
+        check(translator.translateClientbound(new ClientboundMatchmakingStatePacket(), null) == null,
+                "ClientboundMatchmakingStatePacket must be dropped");
+        check(translator.translateClientbound(new ClientboundPlayAudioContentPacket(), null) == null,
+                "ClientboundPlayAudioContentPacket must be dropped");
+        check(translator.translateClientbound(new SetPassengerOfBlockPacket(), null) == null,
+                "SetPassengerOfBlockPacket must be dropped clientbound");
+
+        ClientboundUpdateSoundDataPacket sound = new ClientboundUpdateSoundDataPacket();
+        sound.setServerSoundHandle(42L);
+        StopSoundData stop = new StopSoundData();
+        sound.setEvent(stop);
+        check(translator.translateClientbound(sound, null) == sound, "sound packet must pass through as itself");
+        check(sound.getEvent() == null, "event must be cleared after the split");
+        check(sound.getStop() == stop, "stop event must land in the stop field");
+
+        ClientboundUpdateSoundDataPacket volumePacket = new ClientboundUpdateSoundDataPacket();
+        SetVolumeSoundData volume = new SetVolumeSoundData(0.5f);
+        volumePacket.setEvent(volume);
+        translator.translateClientbound(volumePacket, null);
+        check(volumePacket.getEvent() == null && volumePacket.getVolume() == volume,
+                "volume event must land in the volume field");
+
+        MovePlayerPacket other = new MovePlayerPacket();
+        check(translator.translateClientbound(other, null) == other, "other clientbound packets must pass through");
+        check(translator.translateServerbound(other, null) == other, "other serverbound packets must pass through");
+    }
+
+    private void signWrap() throws Exception {
+        String[] shortLine = BedrockBlockEntities.wrapSignText("Hello");
+        check(shortLine.length == 1 && shortLine[0].equals("Hello"), "a line that fits must stay one line");
+
+        String[] explicit = BedrockBlockEntities.wrapSignText("one\ntwo");
+        check(explicit.length == 2 && explicit[0].equals("one") && explicit[1].equals("two"),
+                "an explicit newline must stay a hard break");
+
+        String longLine = "You can also buy it if you want to support the server";
+        String[] wrapped = BedrockBlockEntities.wrapSignText(longLine);
+        check(wrapped.length > 1, "a line past the sign width must wrap");
+        StringBuilder rejoined = new StringBuilder();
+        for (String line : wrapped) {
+            check(line.length() <= 20, "no wrapped line may run past the sign face: " + line);
+            if (rejoined.length() > 0) {
+                rejoined.append(' ');
+            }
+            rejoined.append(line);
+        }
+        check(rejoined.toString().equals(longLine), "wrapping must not lose or add text");
     }
 
     private static void waitUntil(BooleanSupplier condition, Duration timeout, String detail) throws Exception {

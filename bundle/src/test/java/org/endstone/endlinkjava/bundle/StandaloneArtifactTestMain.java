@@ -79,7 +79,13 @@ public final class StandaloneArtifactTestMain {
                                 messages.add((String) methodArguments[0]);
                                 yield null;
                             }
-                            case "addProtocolUpgrade", "addTrustedListener" ->
+                            case "addProtocolUpgrade" -> {
+                                // The 2193->2225 upgrade edge that lets the Java frontend's 2169
+                                // reach 26.6x backends; registered by the plugin, recorded here.
+                                messages.add("protocol-upgrade:" + methodArguments[0] + "->" + methodArguments[1]);
+                                yield null;
+                            }
+                            case "addTrustedListener" ->
                                     throw new AssertionError("standalone plugin used a legacy Endlink extension path");
                             case "toString" -> "ArtifactPluginContext";
                             case "hashCode" -> System.identityHashCode(proxy);
