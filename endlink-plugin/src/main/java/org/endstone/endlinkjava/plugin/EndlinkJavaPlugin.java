@@ -60,6 +60,15 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         boolean enabled = false;
         try {
             config = EndlinkJavaConfig.load(context.dataFolder());
+            // The Java frontend presents as 2169 (CANONICAL_BEDROCK); the proxy's own graph reaches
+            // 2193 through its 2169->2193 upgrade edge, and this edge completes the chain to 2225,
+            // so Java players can join 1.26.60-1.26.66 backends. Owned by the addon on purpose:
+            // without it the proxy is a plain Bedrock proxy and has no way up to 2225 at all.
+            context.addProtocolUpgrade(
+                    CanonicalProtocol.V1_26_50,
+                    CanonicalProtocol.V1_26_60,
+                    LegacyClientTo2225Translator.INSTANCE
+            );
             if (!config.captureDirectory().isBlank()) {
                 java.nio.file.Path captures = context.dataFolder().resolve(config.captureDirectory());
                 org.endstone.endlinkjava.transport.JavaPacketStream.captureTo(captures);

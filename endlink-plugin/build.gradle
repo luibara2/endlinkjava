@@ -86,12 +86,20 @@ def pluginTest = tasks.register("pluginTest", JavaExec) {
     mainClass = "org.endstone.endlinkjava.plugin.PluginTestMain"
 }
 
+def translatorTest = tasks.register("translatorTest", JavaExec) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Runs the 2193->2225 upgrade translator checks."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = "org.endstone.endlinkjava.plugin.LegacyClientTo2225TranslatorTestMain"
+}
+
 tasks.named("test") {
     failOnNoDiscoveredTests = false
 }
 
 tasks.named("check") {
-    dependsOn(pluginTest)
+    dependsOn(pluginTest, translatorTest)
 }
 
 tasks.named("jar") {

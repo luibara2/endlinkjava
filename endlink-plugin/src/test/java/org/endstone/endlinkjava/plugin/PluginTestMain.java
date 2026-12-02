@@ -1099,6 +1099,12 @@ public final class PluginTestMain {
         EndlinkJavaPlugin plugin = new EndlinkJavaPlugin();
         try {
             plugin.onEnable(new TestPluginContext(directory, log));
+            // The Java frontend presents as 2169; the 2193->2225 upgrade edge completes the chain
+            // to 26.6x backends, so it must be registered exactly once and nowhere else.
+            check(log.stream().filter(line -> line.startsWith("protocol-upgrade:")).count() == 1,
+                    "EndlinkJava must register exactly one protocol upgrade, got " + log);
+            check(log.contains("protocol-upgrade:2193->2225"),
+                    "EndlinkJava must register the 2193->2225 upgrade edge for 26.6x backends");
             PluginRuntime runtime = () -> descriptor -> {
                 equal("java", descriptor.id(), "registered frontend id");
                 // Not cosmetic: this prefix reaches the backend inside the forged login's display
@@ -9508,7 +9514,7 @@ public final class PluginTestMain {
                 CanonicalProtocol newer,
                 PacketTranslator translator
         ) {
-            throw new AssertionError("EndlinkJava must not register a Bedrock protocol upgrade");
+            messages.add("protocol-upgrade:" + older.protocolVersion() + "->" + newer.protocolVersion());
         }
 
         @Override
