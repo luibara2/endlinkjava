@@ -83,10 +83,11 @@ final class BedrockTabList {
                 // plugin renaming a player rewrites the list entry - so a different name is an
                 // update and the same one is not.
                 if (!sameName(existing, translated)) {
-                    translated = translated.withProperties(existing.properties());
+                    // Only the drawn name changes: the profile name is the identity the client
+                    // knows the player's body by, and a name tag must not rewrite it.
+                    translated = new TabListEntry(playerId, existing.name(),
+                            translated.displayName(), existing.properties());
                     listed.put(playerId, translated);
-                    // rawNames keeps the first-seen name: that is the gamertag, and a later
-                    // list entry carries the name tag, which is not what a profile is made from.
                     updated.add(translated);
                 }
                 continue;
@@ -164,12 +165,13 @@ final class BedrockTabList {
         if (existing == null) {
             return null;
         }
-        TabListEntry translated = translate(playerId, bedrockName)
-                .withProperties(existing.properties());
+        TabListEntry translated = translate(playerId, bedrockName);
         if (sameName(existing, translated)) {
             return null;
         }
-        // The raw name stays the list entry's own: a name tag is the entity's, not the list's.
+        // Only the drawn name changes; the profile name stays the listed one.
+        translated = new TabListEntry(playerId, existing.name(),
+                translated.displayName(), existing.properties());
         listed.put(playerId, translated);
         return translated;
     }
@@ -189,10 +191,9 @@ final class BedrockTabList {
         return listed.containsKey(playerId);
     }
 
-    /** Whether two translations draw the same name: same profile name and same display name. */
+    /** Whether two translations draw the same name: the profile name is kept, so only the drawn one counts. */
     private static boolean sameName(TabListEntry one, TabListEntry two) {
-        return one.name().equals(two.name())
-                && java.util.Arrays.equals(nbt(one.displayName()), nbt(two.displayName()));
+        return java.util.Arrays.equals(nbt(one.displayName()), nbt(two.displayName()));
     }
 
     /** The drawn name as the bytes the wire carries, so two equal names compare equal. */

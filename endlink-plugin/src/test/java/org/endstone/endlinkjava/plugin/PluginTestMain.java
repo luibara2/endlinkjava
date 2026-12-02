@@ -3195,14 +3195,14 @@ public final class PluginTestMain {
         equal(1, renamed.updated().size(), "but the renamed player is answered as an update");
         TabListEntry redrawn = renamed.updated().get(0);
         equal(gamertag, redrawn.playerId(), "for the same player");
-        equal("Cool_Guy_42_VIP", redrawn.name(), "whose profile name is still legal and underscored");
+        equal("Cool_Guy_42", redrawn.name(), "whose profile name stays the listed one");
         check(redrawn.displayName() != null, "and whose real name is still drawn");
         check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
                 .isEmpty(), "renaming to the same name again changes nothing");
 
         TabListEntry tagged = roster.rename(gamertag, "§bThe Admin");
         check(tagged != null, "a name tag on a listed player renames them");
-        equal("The_Admin", tagged.name(), "the profile name stays legal");
+        equal("Cool_Guy_42", tagged.name(), "the profile name stays the listed one");
         check(tagged.displayName() != null, "and the drawn name keeps its colour code");
         check(roster.rename(gamertag, "§bThe Admin") == null, "the same tag again changes nothing");
         check(roster.rename(UUID.randomUUID(), "Nobody") == null, "an unlisted player is not renamed");
