@@ -201,24 +201,45 @@ final class BedrockBlockEntities {
      * Splits a sign face's text the way Bedrock lays it out: explicit newlines are hard breaks, and
      * each of those is then word-wrapped at {@link #SIGN_LINE_WIDTH_PX} so a line the player typed
      * without an enter still starts a new row, as it does on Bedrock.
+     *
+     * <p><b>Formatting survives the wrap.</b> Bedrock keeps one string, so a {@code §} colour or
+     * style code stays in force across its automatic line breaks until a {@code §r} or another code
+     * changes it. Java draws each sign line as its own component, so a continuation line has to
+     * re-open with the codes that were active where the break happened, or the wrapped part loses
+     * its colour and style - which is what a one-line red sign wrapping to three looked like.
      */
     static String[] wrapSignText(String text) throws JavaProtocolException {
         Java776Font font = Java776Font.load();
         List<String> lines = new ArrayList<>();
         for (String hard : text.split("\n", -1)) {
             String rest = hard;
-            while (rest.length() > 1 && font.width(rest, false) > SIGN_LINE_WIDTH_PX) {
+            while (visibleWidth(rest, font) > SIGN_LINE_WIDTH_PX && rest.length() > 1) {
                 int cut = fittingPrefix(rest, font);
                 int space = rest.lastIndexOf(' ', cut);
                 if (space > 0) {
                     cut = space + 1;
                 }
                 lines.add(rest.substring(0, cut).stripTrailing());
-                rest = rest.substring(cut).stripLeading();
+                rest = activeFormatCodes(rest.substring(0, cut)) + rest.substring(cut).stripLeading();
             }
             lines.add(rest);
         }
         return lines.toArray(new String[0]);
+    }
+
+    /** The width of {@code text} as drawn, ignoring {@code §} formatting codes, which draw nothing. */
+    private static int visibleWidth(String text, Java776Font font) {
+        int width = 0;
+        for (int index = 0; index < text.length(); ) {
+            if (text.charAt(index) == '§' && index + 1 < text.length()) {
+                index += 2;
+                continue;
+            }
+            int codepoint = text.codePointAt(index);
+            width += font.width(new String(Character.toChars(codepoint)), false);
+            index += Character.charCount(codepoint);
+        }
+        return width;
     }
 
     /** The longest prefix of {@code text} that still fits a sign line, at least one character. */
@@ -226,6 +247,11 @@ final class BedrockBlockEntities {
         int cut = 0;
         int width = 0;
         for (int index = 0; index < text.length(); ) {
+            if (text.charAt(index) == '§' && index + 1 < text.length()) {
+                cut = index + 2;
+                index += 2;
+                continue;
+            }
             int codepoint = text.codePointAt(index);
             int advance = font.width(new String(Character.toChars(codepoint)), false);
             if (width + advance > SIGN_LINE_WIDTH_PX) {
@@ -236,5 +262,33 @@ final class BedrockBlockEntities {
             cut = index;
         }
         return Math.max(cut, 1);
+    }
+
+    /**
+     * The {@code §} codes in force at the end of {@code text}: the last colour, plus every style
+     * code still set, with {@code §r} clearing all of them - the same state Bedrock's renderer is in
+     * at that point, which the next sign line must re-open with.
+     */
+    private static String activeFormatCodes(String text) {
+        StringBuilder active = new StringBuilder();
+        char colour = 0;
+        for (int index = 0; index + 1 < text.length(); index++) {
+            if (text.charAt(index) != '§') {
+                continue;
+            }
+            char code = Character.toLowerCase(text.charAt(index + 1));
+            index++;
+            if (code == 'r') {
+                active.setLength(0);
+                colour = 0;
+            } else if ((code >= '0' && code <= '9') || (code >= 'a' && code <= 'f')) {
+                colour = code;
+            } else if (code >= 'k' && code <= 'o') {
+                if (active.indexOf("§" + code) < 0) {
+                    active.append('§').append(code);
+                }
+            }
+        }
+        return (colour == 0 ? "" : "§" + colour) + active;
     }
 }

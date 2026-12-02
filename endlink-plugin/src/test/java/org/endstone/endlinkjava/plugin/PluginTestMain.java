@@ -9401,6 +9401,25 @@ public final class PluginTestMain {
             rejoined.append(line);
         }
         check(rejoined.toString().equals(longLine), "wrapping must not lose or add text");
+
+        String coloured = "§cPlease read all the rules in the menu today please";
+        String[] colouredWrapped = BedrockBlockEntities.wrapSignText(coloured);
+        check(colouredWrapped.length > 1, "a coloured line past the sign width must wrap");
+        for (int index = 1; index < colouredWrapped.length; index++) {
+            check(colouredWrapped[index].startsWith("§c"),
+                    "a wrapped continuation must re-open with the active colour: " + colouredWrapped[index]);
+        }
+
+        String reset = "§c§lBold red long enough to wrap onto a second line here §rplain tail of the sign";
+        String[] resetWrapped = BedrockBlockEntities.wrapSignText(reset);
+        boolean sawReset = false;
+        for (String line : resetWrapped) {
+            int resetAt = line.indexOf("§r");
+            if (resetAt >= 0 && line.substring(resetAt).contains("plain")) {
+                sawReset = true;
+            }
+        }
+        check(sawReset, "a §r mid-line must survive the wrap, so the tail after it is plain");
     }
 
     private static void waitUntil(BooleanSupplier condition, Duration timeout, String detail) throws Exception {
