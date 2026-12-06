@@ -82,6 +82,7 @@ public final class Protocol776TestMain {
                 this::takeItemEntityVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
         test("light spreads across a chunk seam from a hole beyond it", this::lightSpreadsAcrossTheSeam);
+        test("light comes in from a diagonal neighbour", this::lightComesInFromTheCorner);
         test("a dialog is written inline and answers by name", this::dialogVector);
         test("titles and the action bar are the game's own bytes", this::titleVectors);
         test("what an entity looks like is written as the game reads it",
@@ -1453,6 +1454,35 @@ public final class Protocol776TestMain {
                 "light that came in through a hole ten blocks beyond the seam reaches the wall");
         equal(4, skyLevel(lit, position | 1),
                 "and goes on fading one level a block inside the column");
+    }
+
+    private void lightComesInFromTheCorner() throws Exception {
+        int stone = 5;
+        int[] roofed = new int[Java776Chunk.SECTION_BLOCKS];
+        for (int offset = 15 * 256; offset < Java776Chunk.SECTION_BLOCKS; offset++) {
+            roofed[offset] = stone;
+        }
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0, List.of(new Java776Chunk.Dense(roofed, 4)));
+        Java776ChunkEncoder encoder776 =
+                new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load());
+        Java776Neighbourhood openOnlyToTheNorthWest = new Java776Neighbourhood() {
+            @Override
+            public int at(int x, int y, int z) {
+                if (x >= 0 && x < 16 && z >= 0 && z < 16) {
+                    return Java776Neighbourhood.NOTHING;
+                }
+                return y == 15 && !(x < 0 && z < 0) ? stone : 0;
+            }
+
+            @Override
+            public boolean knows(int x, int z) {
+                return true;
+            }
+        };
+        byte[] lit = skySection(encoder776.levelChunkWithLight(column, openOnlyToTheNorthWest));
+        equal(13, skyLevel(lit, 14 << 8),
+                "sky beside the corner of the column lights the corner under the roof");
     }
 
     /** One position's sky level, which is a nibble: a byte of this array holds two of them. */

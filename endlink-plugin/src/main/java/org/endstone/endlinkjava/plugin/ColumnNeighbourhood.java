@@ -97,6 +97,9 @@ final class ColumnNeighbourhood implements Java776Neighbourhood {
      */
     @Override
     public boolean knows(int x, int z) {
+        if ((x < 0 || x >= WIDTH) && (z < 0 || z >= WIDTH)) {
+            return false;
+        }
         if (x < 0) {
             return west != null;
         }

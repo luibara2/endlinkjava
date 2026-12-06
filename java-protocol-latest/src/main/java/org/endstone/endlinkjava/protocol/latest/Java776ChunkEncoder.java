@@ -369,19 +369,17 @@ public final class Java776ChunkEncoder {
                         y * plane + (z + LIGHT_REACH) * WINDOW + LIGHT_REACH, 16);
             }
         }
-        for (int side = 0; side < 4; side++) {
-            for (int along = 0; along < 16; along++) {
-                for (int out = 1; out <= LIGHT_REACH; out++) {
-                    int x = side == 0 ? -out : side == 1 ? 15 + out : along;
-                    int z = side == 2 ? -out : side == 3 ? 15 + out : along;
-                    if (!around.knows(x, z)) {
-                        continue;
-                    }
-                    int strip = (z + LIGHT_REACH) * WINDOW + x + LIGHT_REACH;
-                    for (int y = 0; y < height; y++) {
-                        int state = around.at(x, y, z);
-                        window[y * plane + strip] = state == Java776Neighbourhood.NOTHING ? 0 : state;
-                    }
+        for (int wz = 0; wz < WINDOW; wz++) {
+            for (int wx = 0; wx < WINDOW; wx++) {
+                int x = wx - LIGHT_REACH;
+                int z = wz - LIGHT_REACH;
+                if ((x >= 0 && x < 16 && z >= 0 && z < 16) || !around.knows(x, z)) {
+                    continue;
+                }
+                int strip = wz * WINDOW + wx;
+                for (int y = 0; y < height; y++) {
+                    int state = around.at(x, y, z);
+                    window[y * plane + strip] = state == Java776Neighbourhood.NOTHING ? 0 : state;
                 }
             }
         }

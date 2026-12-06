@@ -482,8 +482,15 @@ final class JavaPlaySession {
     private final Channel channel;
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
-    /** How many already-sent columns are kept so a late neighbour can still settle their seams. */
-    private static final int REMEMBERED_COLUMNS = 96;
+    private static final int REMEMBERED_COLUMNS = (2 * (VIEW_DISTANCE + 2) + 1) * (2 * (VIEW_DISTANCE + 2) + 1);
+    private static final int SENT_COLUMN_KEEP_RADIUS = VIEW_DISTANCE + 2;
+    private static final long LIGHT_SETTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final long LIGHT_SETTLE_LATEST_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
+    private static final int LIGHT_SETTLES_PER_PACKET = 4;
+    private final java.util.LinkedHashSet<Long> lightDirty = new java.util.LinkedHashSet<>();
+    private long lastColumnArrivedAt;
+    private long lightDirtySince;
+    private BedrockDimension lightDimension;
 
     private final Java776ChunkEncoder chunkEncoder;
     private final Java776Connections joints;
@@ -1581,7 +1588,8 @@ final class JavaPlaySession {
             channel.write(encoder.chunkBatchStart());
             // Lit against whatever is already beside it, so a wall with a sunlit street on the
             // other side of a chunk boundary is not simply black.
-            channel.write(chunkEncoder.levelChunkWithLight(column, around));
+            channel.write(chunkEncoder.levelChunkWithLight(
+                    column, lightAround(chunkX, chunkZ, decoded)));
             channel.write(encoder.chunkBatchFinished(1));
             lightAndEncodeNanos += System.nanoTime() - stagedAt;
             if (hasAnyBlock(decoded)) {
@@ -1626,6 +1634,12 @@ final class JavaPlaySession {
     private void settleSeams(
             int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
             int[][] bedrockDecoded) {
+        long centre;
+        synchronized (positionLock) {
+            centre = centreChunk;
+        }
+        int centreX = centre == Long.MIN_VALUE ? chunkX : columnX(centre);
+        int centreZ = centre == Long.MIN_VALUE ? chunkZ : columnZ(centre);
         synchronized (sentColumns) {
             SentColumn own = new SentColumn(decoded, bedrockDecoded);
             sentColumns.put(columnKey(chunkX, chunkZ), own);
@@ -1649,33 +1663,82 @@ final class JavaPlaySession {
                 // in a view at once, so doing it per neighbour lit each column up to four times
                 // over and made a backend switch cost seconds this side does not have. Noted here
                 // and done once, below, against every neighbour it will ever have.
-                neighbour.lightUnsettled = true;
-                if (neighbour.settled == (1 << Java776Connections.SIDES) - 1) {
-                    // Every seam this one has is settled, so nothing in it can change again.
-                    settleLightIfUnsettled(neighbourX, neighbourZ, bedrockDimension, neighbour);
-                    sentColumns.remove(neighbourKey);
+            }
+            lightDimension = bedrockDimension;
+            long now = System.nanoTime();
+            lastColumnArrivedAt = now;
+            lightDirty.remove(columnKey(chunkX, chunkZ));
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    long key = columnKey(chunkX + dx, chunkZ + dz);
+                    if ((dx != 0 || dz != 0) && sentColumns.containsKey(key)) {
+                        if (lightDirty.isEmpty()) {
+                            lightDirtySince = now;
+                        }
+                        lightDirty.add(key);
+                    }
                 }
             }
-            while (sentColumns.size() > REMEMBERED_COLUMNS) {
-                long oldestKey = sentColumns.keySet().iterator().next();
-                SentColumn oldest = sentColumns.remove(oldestKey);
-                // A column at the edge of the view never gets its fourth neighbour, so this is where
-                // its light is finally owed. Forgetting it still owing one is a dark seam that
-                // nothing later would correct.
-                settleLightIfUnsettled(columnX(oldestKey), columnZ(oldestKey), bedrockDimension,
-                        oldest);
-            }
+            forgetDistantSentColumns(centreX, centreZ);
         }
     }
 
-    /** Lights a column again if a neighbour has arrived since it was last lit. */
-    private void settleLightIfUnsettled(
-            int chunkX, int chunkZ, BedrockDimension bedrockDimension, SentColumn column) {
-        if (column == null || !column.lightUnsettled) {
-            return;
+    private void forgetDistantSentColumns(int centreX, int centreZ) {
+        java.util.Iterator<Long> keys = sentColumns.keySet().iterator();
+        while (keys.hasNext()) {
+            long key = keys.next();
+            if (Math.max(Math.abs(columnX(key) - centreX), Math.abs(columnZ(key) - centreZ))
+                    > SENT_COLUMN_KEEP_RADIUS) {
+                keys.remove();
+                lightDirty.remove(key);
+            }
         }
-        column.lightUnsettled = false;
-        settleLight(chunkX, chunkZ, bedrockDimension, column.sections);
+        while (sentColumns.size() > REMEMBERED_COLUMNS) {
+            long oldestKey = sentColumns.keySet().iterator().next();
+            sentColumns.remove(oldestKey);
+            lightDirty.remove(oldestKey);
+        }
+    }
+
+    private LightNeighbourhood lightAround(int chunkX, int chunkZ, int[][] own) {
+        int[][][] columns = new int[9][][];
+        synchronized (sentColumns) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    columns[LightNeighbourhood.slot(dx, dz)] = dx == 0 && dz == 0
+                            ? own
+                            : sectionsOf(chunkX + dx, chunkZ + dz);
+                }
+            }
+        }
+        return new LightNeighbourhood(columns);
+    }
+
+    private void settleDirtyLight() {
+        synchronized (sentColumns) {
+            if (lightDirty.isEmpty() || lightDimension == null) {
+                return;
+            }
+            long now = System.nanoTime();
+            if (now - lastColumnArrivedAt < LIGHT_SETTLE_NANOS
+                    && now - lightDirtySince < LIGHT_SETTLE_LATEST_NANOS) {
+                return;
+            }
+            java.util.Iterator<Long> keys = lightDirty.iterator();
+            for (int settled = 0; settled < LIGHT_SETTLES_PER_PACKET && keys.hasNext(); settled++) {
+                long key = keys.next();
+                keys.remove();
+                SentColumn column = sentColumns.get(key);
+                if (column != null) {
+                    long stagedAt = System.nanoTime();
+                    settleLight(columnX(key), columnZ(key), lightDimension, column.sections);
+                    lightAndEncodeNanos += System.nanoTime() - stagedAt;
+                }
+            }
+            if (!lightDirty.isEmpty()) {
+                lightDirtySince = Math.min(lightDirtySince, now);
+            }
+        }
     }
 
     /** Resolves one edge of an already-sent column again, and sends whatever moved. */
@@ -1733,8 +1796,7 @@ final class JavaPlaySession {
             }
             Column column = new Column(
                     chunkX, chunkZ, bedrockDimension.minimumY(), encoded, List.of());
-            channel.write(chunkEncoder.lightUpdate(
-                    column, neighbourhood(chunkX, chunkZ, sections)));
+            channel.write(chunkEncoder.lightUpdate(column, lightAround(chunkX, chunkZ, sections)));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not settle a chunk's light: " + exception);
         }
@@ -1765,8 +1827,6 @@ final class JavaPlaySession {
         private final int[][] bedrockSections;
         /** One bit per side whose seam has been settled against a delivered neighbour. */
         private int settled;
-        /** Whether a neighbour has arrived since this column was last lit. */
-        private boolean lightUnsettled;
 
         private SentColumn(int[][] sections, int[][] bedrockSections) {
             this.sections = sections;
@@ -2740,6 +2800,7 @@ final class JavaPlaySession {
         long startedAt = System.nanoTime();
         try {
             handleBedrockPacket(packet);
+            settleDirtyLight();
         } finally {
             noteBedrockPacketCost(packet, System.nanoTime() - startedAt);
         }
@@ -5558,6 +5619,7 @@ final class JavaPlaySession {
         }
         synchronized (sentColumns) {
             sentColumns.clear();
+            lightDirty.clear();
         }
         synchronized (blockUpdatesSent) {
             blockUpdatesSent.clear();
