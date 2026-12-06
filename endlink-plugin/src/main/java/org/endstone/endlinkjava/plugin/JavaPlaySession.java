@@ -5759,6 +5759,11 @@ final class JavaPlaySession {
      * @param atTick        the tick the backend is answering about, or null for a reposition that is
      *                      about now rather than about a moment that has passed
      */
+    private static float angleApart(float a, float b) {
+        float difference = Math.abs(a - b) % 360f;
+        return difference > 180f ? 360f - difference : difference;
+    }
+
     private void applyBackendPosition(
             double newX,
             double newY,
@@ -5816,9 +5821,10 @@ final class JavaPlaySession {
                 // the right thing to measure that against.
                 apart = Math.sqrt(square(newX - x) + square(newY - y) + square(newZ - z));
             }
-            if (apart < REPOSITION_DEADBAND) {
-                // A reposition that does not move the player is not one, whatever the backend calls
-                // it, and obeying it costs a hard teleport and an acknowledgment for nothing.
+            boolean turns = unconditional
+                    && ((yawDegrees != null && angleApart(yawDegrees, yaw) > 0.5f)
+                    || (pitchDegrees != null && Math.abs(pitchDegrees - pitch) > 0.5f));
+            if (apart < REPOSITION_DEADBAND && !turns) {
                 return;
             }
             if (!unconditional) {
