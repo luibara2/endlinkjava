@@ -776,6 +776,11 @@ public final class GenerateJavaPackFromBedrock {
             String source = path.startsWith("textures/") ? path : "textures/" + path;
             Path file = packFiles.get(source + ".png");
             if (file == null) {
+                String vanilla = vanillaBlockTexture(source);
+                if (vanilla != null) {
+                    javaTextureOf.put(bedrockName, vanilla);
+                    return vanilla;
+                }
                 note("no texture file for " + bedrockName + " (" + source + ".png)");
                 javaTextureOf.put(bedrockName, "minecraft:block/stone");
                 return "minecraft:block/stone";
@@ -790,6 +795,52 @@ public final class GenerateJavaPackFromBedrock {
                 throw new IllegalStateException("Could not read " + file, exception);
             }
             return reference;
+        }
+
+        private Set<String> vanillaBlockTextures;
+
+        private static final Map<String, String> VANILLA_TEXTURE_RENAMES = Map.ofEntries(
+                Map.entry("farmland_wet", "farmland_moist"),
+                Map.entry("farmland_dry", "farmland"),
+                Map.entry("grass_top", "grass_block_top"),
+                Map.entry("grass_side_carried", "grass_block_side"),
+                Map.entry("mushroom_red", "red_mushroom"),
+                Map.entry("mushroom_brown", "brown_mushroom"),
+                Map.entry("reeds", "sugar_cane"),
+                Map.entry("carrots_stage_0", "carrots_stage0"),
+                Map.entry("potatoes_stage_0", "potatoes_stage0"));
+
+        private String vanillaBlockTexture(String source) {
+            String prefix = "textures/blocks/";
+            if (!source.startsWith(prefix) || options.clientJar() == null) {
+                return null;
+            }
+            if (vanillaBlockTextures == null) {
+                vanillaBlockTextures = new HashSet<>();
+                String folder = "assets/minecraft/textures/block/";
+                try (ZipFile jar = new ZipFile(options.clientJar().toFile())) {
+                    jar.stream().map(java.util.zip.ZipEntry::getName)
+                            .filter(entry -> entry.startsWith(folder) && entry.endsWith(".png"))
+                            .forEach(entry -> vanillaBlockTextures.add(
+                                    entry.substring(folder.length(), entry.length() - 4)));
+                } catch (IOException exception) {
+                    throw new IllegalStateException("Could not read " + options.clientJar(), exception);
+                }
+            }
+            String name = source.substring(prefix.length());
+            List<String> candidates = new ArrayList<>();
+            candidates.add(name);
+            String renamed = VANILLA_TEXTURE_RENAMES.get(name);
+            if (renamed != null) {
+                candidates.add(renamed);
+            }
+            candidates.add(name.replace("_stage_", "_stage"));
+            for (String candidate : candidates) {
+                if (vanillaBlockTextures.contains(candidate)) {
+                    return "minecraft:block/" + candidate;
+                }
+            }
+            return null;
         }
 
         private static String sanitise(String name) {

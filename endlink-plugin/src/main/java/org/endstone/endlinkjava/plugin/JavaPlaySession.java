@@ -9899,6 +9899,10 @@ final class JavaPlaySession {
                     break;
                 }
                 drawn.add(entityId);
+                logOnce("first block display " + display.model(),
+                        "first drew block model " + display.model() + " at "
+                                + (int) Math.floor(blockX) + " " + (int) Math.floor(blockY) + " "
+                                + (int) Math.floor(blockZ));
             }
         }
         if (!drawn.isEmpty()) {
