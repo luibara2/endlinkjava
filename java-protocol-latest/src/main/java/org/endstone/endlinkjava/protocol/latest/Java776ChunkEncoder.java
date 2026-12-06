@@ -327,8 +327,9 @@ public final class Java776ChunkEncoder {
         // (CHUNK-016).
         int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
-        byte[] sky = skyLight(states, height, around);
-        byte[] block = blockLight(states, height);
+        int[] window = lightWindow(states, height, around);
+        byte[] sky = centre(skyLight(window, height), height);
+        byte[] block = centre(blockLight(window, height), height);
 
         long[] mask = new long[(lightSections + 63) / 64];
         for (int index = 0; index < lightSections; index++) {
@@ -354,132 +355,120 @@ public final class Java776ChunkEncoder {
         }
     }
 
-    /**
-     * One sky-light level per block in the column, indexed {@code (y * 256 + (z << 4) + x)} with y
-     * measured from the bottom of the column.
-     *
-     * <p>Direct sunlight alone is not enough. It lights the top of every block that can see the sky
-     * and leaves everything else at zero, which puts a hard edge under every overhang and turns the
-     * face of every building black. Sky light therefore spreads sideways from where it lands, losing
-     * what each block it enters takes out of it.
-     */
-    private byte[] skyLight(int[] states, int height, Java776Neighbourhood around) {
-        byte[] sky = new byte[states.length];
-        IntQueue queue = new IntQueue(states.length);
+    private static final int LIGHT_REACH = 14;
+    private static final int WINDOW = 16 + 2 * LIGHT_REACH;
+    private static final int UNKNOWN = -1;
 
-        // Sunlight falls straight down a strip until something takes light out of it, losing nothing
-        // on the way. A pane of glass, a flower and a sign are all transparent to it, which is why
-        // this is not the same question as whether the block is air.
-        for (int strip = 0; strip < HEIGHTMAP_COLUMNS; strip++) {
-            for (int y = height - 1; y >= 0; y--) {
-                int at = y * HEIGHTMAP_COLUMNS + strip;
-                if (!light.passesSunlight(states[at])) {
-                    break;
-                }
-                sky[at] = MAX_LIGHT;
-                queue.add(at);
+    private int[] lightWindow(int[] states, int height, Java776Neighbourhood around) {
+        int plane = WINDOW * WINDOW;
+        int[] window = new int[height * plane];
+        Arrays.fill(window, UNKNOWN);
+        for (int y = 0; y < height; y++) {
+            for (int z = 0; z < 16; z++) {
+                System.arraycopy(states, y * HEIGHTMAP_COLUMNS + (z << 4), window,
+                        y * plane + (z + LIGHT_REACH) * WINDOW + LIGHT_REACH, 16);
             }
         }
-        seedFromNeighbours(states, sky, queue, height, around);
-        return spread(states, sky, queue, height);
-    }
-
-    /**
-     * Lets sunlight in through the column's four walls, from the columns beyond them.
-     *
-     * <p>Sunlight landing in the street lights the face of the building beside it, and when the two
-     * are in different columns a column lit alone leaves that face black - a whole wall in shadow
-     * with its edges on a chunk boundary, which is what this exists to stop.
-     *
-     * <p>What is read from outside is only how far sunlight falls straight down the strip beyond each
-     * wall. That is the light that is really there in the open, and it is the part a wall is lit by.
-     * Light that reached the neighbouring strip by spreading sideways within its own column is not
-     * modelled and would need that column's whole walk; what it would add is a little more light deep
-     * under an overhang, and its absence is dimness rather than blackness.
-     */
-    private void seedFromNeighbours(
-            int[] states, byte[] sky, IntQueue queue, int height, Java776Neighbourhood around) {
         for (int side = 0; side < 4; side++) {
             for (int along = 0; along < 16; along++) {
-                // The strip just outside this wall, and the column's own blocks against it.
-                int outsideX = side == 0 ? -1 : side == 1 ? 16 : along;
-                int outsideZ = side == 2 ? -1 : side == 3 ? 16 : along;
-                int insideX = side == 0 ? 0 : side == 1 ? 15 : along;
-                int insideZ = side == 2 ? 0 : side == 3 ? 15 : along;
-                if (!around.knows(outsideX, outsideZ)) {
-                    // That column has not arrived. Its wall is settled when it does.
-                    continue;
-                }
-                for (int y = height - 1; y >= 0; y--) {
-                    int beyond = around.at(outsideX, y, outsideZ);
-                    // Nothing there is open sky, which is where the light is coming from; only
-                    // something that really stops the sun ends the strip.
-                    if (beyond != Java776Neighbourhood.NOTHING && !light.passesSunlight(beyond)) {
-                        // Once something outside stops the sun, everything below it is in shadow as
-                        // far as this can see, and there is nothing left to let in.
-                        break;
-                    }
-                    int at = y * HEIGHTMAP_COLUMNS + (insideZ << 4) + insideX;
-                    int reduced = MAX_LIGHT - Math.max(1, light.dampening(states[at]));
-                    if (reduced <= sky[at]) {
+                for (int out = 1; out <= LIGHT_REACH; out++) {
+                    int x = side == 0 ? -out : side == 1 ? 15 + out : along;
+                    int z = side == 2 ? -out : side == 3 ? 15 + out : along;
+                    if (!around.knows(x, z)) {
                         continue;
                     }
-                    sky[at] = (byte) reduced;
-                    queue.add(at);
+                    int strip = (z + LIGHT_REACH) * WINDOW + x + LIGHT_REACH;
+                    for (int y = 0; y < height; y++) {
+                        int state = around.at(x, y, z);
+                        window[y * plane + strip] = state == Java776Neighbourhood.NOTHING ? 0 : state;
+                    }
                 }
             }
         }
+        return window;
     }
 
-    /**
-     * One block-light level per block in the column.
-     *
-     * <p>Torches, lanterns, glowstone and lava are the only reason an enclosed room is not black,
-     * and they are the whole of it: sky light does not reach inside a building.
-     */
-    private byte[] blockLight(int[] states, int height) {
-        byte[] block = new byte[states.length];
+    private int dampening(int state) {
+        return state < 0 ? MAX_LIGHT : light.dampening(state);
+    }
+
+    private byte[] skyLight(int[] window, int height) {
+        int plane = WINDOW * WINDOW;
+        byte[] sky = new byte[window.length];
+        int[] blocker = new int[plane];
+        for (int strip = 0; strip < plane; strip++) {
+            int y = height - 1;
+            while (y >= 0 && dampening(window[y * plane + strip]) == 0) {
+                sky[y * plane + strip] = MAX_LIGHT;
+                y--;
+            }
+            blocker[strip] = y;
+        }
         IntQueue queue = new IntQueue(1_024);
-        for (int at = 0; at < states.length; at++) {
-            int emission = light.emission(states[at]);
+        for (int wz = 0; wz < WINDOW; wz++) {
+            for (int wx = 0; wx < WINDOW; wx++) {
+                int strip = wz * WINDOW + wx;
+                int reach = blocker[strip] + 1;
+                if (wx > 0) {
+                    reach = Math.max(reach, blocker[strip - 1]);
+                }
+                if (wx < WINDOW - 1) {
+                    reach = Math.max(reach, blocker[strip + 1]);
+                }
+                if (wz > 0) {
+                    reach = Math.max(reach, blocker[strip - WINDOW]);
+                }
+                if (wz < WINDOW - 1) {
+                    reach = Math.max(reach, blocker[strip + WINDOW]);
+                }
+                int top = Math.min(reach, height - 1);
+                for (int y = blocker[strip] + 1; y <= top; y++) {
+                    queue.add(y * plane + strip);
+                }
+            }
+        }
+        return spread(window, sky, queue, height);
+    }
+
+    private byte[] blockLight(int[] window, int height) {
+        byte[] block = new byte[window.length];
+        IntQueue queue = new IntQueue(1_024);
+        for (int at = 0; at < window.length; at++) {
+            int state = window[at];
+            if (state < 0) {
+                continue;
+            }
+            int emission = light.emission(state);
             if (emission > 0) {
                 block[at] = (byte) emission;
                 queue.add(at);
             }
         }
-        return spread(states, block, queue, height);
+        return spread(window, block, queue, height);
     }
 
-    /**
-     * Spreads what is already lit outwards, one block at a time, until nothing gets brighter.
-     *
-     * <p>A block takes its own dampening out of whatever enters it, and never less than one, which
-     * is what makes light fade with distance at all. A position joins the queue only when it gets
-     * brighter, and no position can get brighter more than fifteen times, so the walk terminates -
-     * but a dim source reached before a bright one does put the same position in twice, which is why
-     * the queue grows rather than being sized to the column.
-     */
-    private byte[] spread(int[] states, byte[] levels, IntQueue queue, int height) {
+    private byte[] spread(int[] window, byte[] levels, IntQueue queue, int height) {
+        int plane = WINDOW * WINDOW;
         for (int head = 0; head < queue.size(); head++) {
             int at = queue.get(head);
             int level = levels[at];
             if (level <= 1) {
                 continue;
             }
-            int strip = at % HEIGHTMAP_COLUMNS;
-            int y = at / HEIGHTMAP_COLUMNS;
-            int x = strip & 15;
-            int z = strip >> 4;
+            int strip = at % plane;
+            int y = at / plane;
+            int wx = strip % WINDOW;
+            int wz = strip / WINDOW;
             for (int side = 0; side < 6; side++) {
-                int nextX = x + (side == 0 ? -1 : side == 1 ? 1 : 0);
-                int nextZ = z + (side == 2 ? -1 : side == 3 ? 1 : 0);
+                int nextX = wx + (side == 0 ? -1 : side == 1 ? 1 : 0);
+                int nextZ = wz + (side == 2 ? -1 : side == 3 ? 1 : 0);
                 int nextY = y + (side == 4 ? -1 : side == 5 ? 1 : 0);
-                if (nextX < 0 || nextX > 15 || nextZ < 0 || nextZ > 15
+                if (nextX < 0 || nextX >= WINDOW || nextZ < 0 || nextZ >= WINDOW
                         || nextY < 0 || nextY >= height) {
                     continue;
                 }
-                int next = nextY * HEIGHTMAP_COLUMNS + (nextZ << 4) + nextX;
-                int reduced = level - Math.max(1, light.dampening(states[next]));
+                int next = nextY * plane + nextZ * WINDOW + nextX;
+                int reduced = level - Math.max(1, dampening(window[next]));
                 if (reduced <= levels[next]) {
                     continue;
                 }
@@ -488,6 +477,18 @@ public final class Java776ChunkEncoder {
             }
         }
         return levels;
+    }
+
+    private static byte[] centre(byte[] levels, int height) {
+        int plane = WINDOW * WINDOW;
+        byte[] out = new byte[height * HEIGHTMAP_COLUMNS];
+        for (int y = 0; y < height; y++) {
+            for (int z = 0; z < 16; z++) {
+                System.arraycopy(levels, y * plane + (z + LIGHT_REACH) * WINDOW + LIGHT_REACH, out,
+                        y * HEIGHTMAP_COLUMNS + (z << 4), 16);
+            }
+        }
+        return out;
     }
 
     /** A growable list of positions still to spread light from, without boxing each one. */

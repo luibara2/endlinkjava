@@ -81,6 +81,7 @@ public final class Protocol776TestMain {
         test("picking a stack up names the stack, the taker and how many",
                 this::takeItemEntityVector);
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
+        test("light spreads across a chunk seam from a hole beyond it", this::lightSpreadsAcrossTheSeam);
         test("a dialog is written inline and answers by name", this::dialogVector);
         test("titles and the action bar are the game's own bytes", this::titleVectors);
         test("what an entity looks like is written as the game reads it",
@@ -1420,6 +1421,38 @@ public final class Protocol776TestMain {
             check(skyLevel(beside, position) >= skyLevel(alone, position),
                     "and no position anywhere in the column is darker than it was");
         }
+    }
+
+    private void lightSpreadsAcrossTheSeam() throws Exception {
+        int stone = 5;
+        int[] roofed = new int[Java776Chunk.SECTION_BLOCKS];
+        for (int offset = 15 * 256; offset < Java776Chunk.SECTION_BLOCKS; offset++) {
+            roofed[offset] = stone;
+        }
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0, List.of(new Java776Chunk.Dense(roofed, 4)));
+        Java776ChunkEncoder encoder776 =
+                new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load());
+        Java776Neighbourhood holeInTheWestRoof = new Java776Neighbourhood() {
+            @Override
+            public int at(int x, int y, int z) {
+                if (x >= 0) {
+                    return Java776Neighbourhood.NOTHING;
+                }
+                return y == 15 && x != -10 ? stone : 0;
+            }
+
+            @Override
+            public boolean knows(int x, int z) {
+                return x < 0;
+            }
+        };
+        byte[] lit = skySection(encoder776.levelChunkWithLight(column, holeInTheWestRoof));
+        int position = (14 << 8) | (8 << 4);
+        equal(5, skyLevel(lit, position),
+                "light that came in through a hole ten blocks beyond the seam reaches the wall");
+        equal(4, skyLevel(lit, position | 1),
+                "and goes on fading one level a block inside the column");
     }
 
     /** One position's sky level, which is a nibble: a byte of this array holds two of them. */

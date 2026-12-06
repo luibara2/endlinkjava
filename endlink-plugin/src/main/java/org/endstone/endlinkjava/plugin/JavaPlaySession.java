@@ -1170,6 +1170,7 @@ final class JavaPlaySession {
         flushQueuedMessages();
         sendTabListAdditions(roster);
         sendTrackedEntities(tracked);
+        drawBlockDisplaysMissedBeforeJoin();
         synchronized (bedrockLock) {
             // A player whose name tag was learned before the client was ready gets their team here.
             for (BedrockEntityTracker.Tracked one : tracked) {
@@ -9794,10 +9795,46 @@ final class JavaPlaySession {
                     }
                 }
                 bedrockColumns.remove(furthest);
-                forgetColumnBlockDisplays(furthest);
+            }
+        }
+        forgetDistantBlockDisplays(centreX, centreZ);
+    }
+
+    private void drawBlockDisplaysMissedBeforeJoin() {
+        List<Map.Entry<Long, int[][]>> kept;
+        synchronized (bedrockColumns) {
+            kept = new ArrayList<>(bedrockColumns.entrySet());
+        }
+        for (Map.Entry<Long, int[][]> column : kept) {
+            boolean drawn;
+            synchronized (blockDisplays) {
+                drawn = blockDisplays.containsKey(column.getKey());
+            }
+            if (!drawn) {
+                long key = column.getKey();
+                drawColumnBlockDisplays(key, (int) (key >> 32), (int) key, column.getValue());
             }
         }
     }
+
+    private void forgetDistantBlockDisplays(int centreX, int centreZ) {
+        List<Long> distant = new ArrayList<>();
+        synchronized (blockDisplays) {
+            for (Long key : blockDisplays.keySet()) {
+                int keyX = (int) (key >> 32);
+                int keyZ = (int) (long) key;
+                if (Math.max(Math.abs(keyX - centreX), Math.abs(keyZ - centreZ))
+                        > BLOCK_DISPLAY_KEEP_RADIUS) {
+                    distant.add(key);
+                }
+            }
+        }
+        for (Long key : distant) {
+            forgetColumnBlockDisplays(key);
+        }
+    }
+
+    private static final int BLOCK_DISPLAY_KEEP_RADIUS = VIEW_DISTANCE + 2;
 
     /**
      * Draws every one of the backend's own blocks in one column as a display.
@@ -9920,7 +9957,7 @@ final class JavaPlaySession {
      * <p>A furnished hub runs to a couple of hundred over the whole world, so this is a bound on a
      * backend that fills a column with them rather than a limit anything real meets.
      */
-    private static final int MAX_BLOCK_DISPLAYS_PER_COLUMN = 512;
+    private static final int MAX_BLOCK_DISPLAYS_PER_COLUMN = 8192;
 
     /**
      * The backend's own id for the block at a position, or zero when nothing here knows it.
