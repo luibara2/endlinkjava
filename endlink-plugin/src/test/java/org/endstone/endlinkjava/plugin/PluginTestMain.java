@@ -386,6 +386,7 @@ public final class PluginTestMain {
                 this::bedrockMovementInput);
         test("the keys a Java client is holding become the input the backend simulates from",
                 this::bedrockMovementInputFromKeys);
+        test("a teleport does not wait behind a view of columns", this::teleportOvertakesColumns);
         test("the backend's corrections and launches reach the Java client",
                 this::backendMovementCorrections);
         test("the sprint a Java client states beats the sprint key it is holding",
@@ -4198,6 +4199,87 @@ public final class PluginTestMain {
      * and nothing corrected the Java one, and the plate that launched the Bedrock body left the Java
      * one standing on it.
      */
+    private void teleportOvertakesColumns() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
+
+            int columns = 30;
+            byte[] sections = solidSections(8);
+            for (int index = 0; index < columns; index++) {
+                LevelChunkPacket column = new LevelChunkPacket();
+                column.setChunkX(index % 6 - 3);
+                column.setChunkZ(index / 6 - 2);
+                column.setSubChunksLength(8);
+                column.setData(Unpooled.wrappedBuffer(sections));
+                acceptor.transport.get().sendToFrontend(column);
+            }
+            MovePlayerPacket teleport = new MovePlayerPacket();
+            teleport.setRuntimeEntityId(42L);
+            teleport.setMode(MovePlayerPacket.Mode.TELEPORT);
+            teleport.setPosition(Vector3f.from(20.5F, 65.62F, 20.5F));
+            teleport.setRotation(Vector3f.from(0F, 0F, 0F));
+            acceptor.transport.get().sendToFrontend(teleport);
+
+            int before = 0;
+            int after = 0;
+            boolean moved = false;
+            while (before + after < columns || !moved) {
+                int packetId = new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt();
+                if (packetId == 0x48) {
+                    moved = true;
+                } else if (packetId == 0x2d && moved) {
+                    after++;
+                } else if (packetId == 0x2d) {
+                    before++;
+                }
+            }
+            check(before < columns / 2, "the teleport went out ahead of the columns, after " + before);
+            equal(columns, before + after, "and every column still arrived");
+        }
+    }
+
+    private static byte[] solidSections(int count) throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        int solid = -1;
+        for (int index = 1; index < mapping.size() && solid < 0; index++) {
+            int state = mapping.javaStateForPaletteIndex(index);
+            if (state != BedrockBlockMapping.UNMAPPED && state != 0) {
+                solid = index;
+            }
+        }
+        ByteBuf out = Unpooled.buffer();
+        for (int section = 0; section < count; section++) {
+            out.writeByte(8).writeByte(1).writeByte((1 << 1) | 1);
+            out.writeZero(4096 / 32 * 4);
+            out.writeByte(1 << 1);
+            int value = solid << 1;
+            while ((value & ~0x7f) != 0) {
+                out.writeByte((value & 0x7f) | 0x80);
+                value >>>= 7;
+            }
+            out.writeByte(value);
+        }
+        byte[] bytes = new byte[out.readableBytes()];
+        out.readBytes(bytes);
+        out.release();
+        return bytes;
+    }
+
     private void backendMovementCorrections() throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());

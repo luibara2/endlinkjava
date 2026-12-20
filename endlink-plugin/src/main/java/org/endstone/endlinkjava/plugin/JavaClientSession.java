@@ -485,6 +485,15 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         translateNow(play, packet);
     }
 
+    private boolean buildColumn(JavaPlaySession play) {
+        try {
+            return !closed.get() && play.buildQueuedColumn();
+        } catch (RuntimeException exception) {
+            safeLog("Dropped one column the Java relay could not build: " + concise(exception));
+            return true;
+        }
+    }
+
     /** Translates one owned backend packet on the calling thread and always releases it afterwards. */
     private void translateNow(JavaPlaySession play, BedrockPacket packet) {
         try {
@@ -574,11 +583,20 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         /** Translates what is queued, in the order it was queued, until the session ends. */
         private void drain() {
             try {
+                play.deferColumns();
                 while (!closed.get()) {
-                    BedrockPacket packet =
-                            inbound.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    BedrockPacket packet = inbound.poll();
+                    if (packet == null) {
+                        if (buildColumn(play)) {
+                            continue;
+                        }
+                        packet = inbound.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    }
                     if (packet != null) {
                         translateNow(play, packet);
+                        if (play.columnOverdue()) {
+                            buildColumn(play);
+                        }
                     }
                 }
             } catch (InterruptedException interrupted) {

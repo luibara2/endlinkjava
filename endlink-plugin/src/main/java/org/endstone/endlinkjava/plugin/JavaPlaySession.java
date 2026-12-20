@@ -572,6 +572,16 @@ final class JavaPlaySession {
     private final String namePrefix;
 
     private final BedrockClientHandshake handshake;
+    private static final long COLUMN_OVERDUE_NANOS = 40_000_000L;
+
+    private record QueuedColumn(int chunkX, int chunkZ, BedrockDimension dimension, int[][] decoded,
+            int[][] bedrockDecoded, List<NbtMap> blockEntities) {
+    }
+
+    private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
+    private volatile boolean columnsDeferred;
+    private long columnBuiltAt;
+
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
     private final BedrockTabList tabList = new BedrockTabList();
@@ -1596,8 +1606,76 @@ final class JavaPlaySession {
         }
     }
 
+    void deferColumns() {
+        columnsDeferred = true;
+    }
+
+    boolean buildQueuedColumn() {
+        if (!buildNearestColumn()) {
+            return false;
+        }
+        settleDirtyLight();
+        return true;
+    }
+
+    boolean columnOverdue() {
+        return System.nanoTime() - columnBuiltAt >= COLUMN_OVERDUE_NANOS;
+    }
+
+    private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
+            int[][] bedrockDecoded, List<NbtMap> bedrockBlockEntities) {
+        synchronized (queuedColumns) {
+            queuedColumns.put(columnKey(chunkX, chunkZ), new QueuedColumn(chunkX, chunkZ,
+                    bedrockDimension, decoded, bedrockDecoded, bedrockBlockEntities));
+        }
+    }
+
+    private boolean buildNearestColumn() {
+        long centre;
+        synchronized (positionLock) {
+            centre = centreChunk;
+        }
+        QueuedColumn next = null;
+        synchronized (queuedColumns) {
+            int best = Integer.MAX_VALUE;
+            for (QueuedColumn column : queuedColumns.values()) {
+                int distance = centre == Long.MIN_VALUE ? 0 : Math.max(
+                        Math.abs(column.chunkX() - columnX(centre)),
+                        Math.abs(column.chunkZ() - columnZ(centre)));
+                if (distance < best) {
+                    best = distance;
+                    next = column;
+                }
+            }
+            if (next != null) {
+                queuedColumns.remove(columnKey(next.chunkX(), next.chunkZ()));
+            }
+        }
+        if (next == null) {
+            return false;
+        }
+        encodeColumn(next);
+        return true;
+    }
+
+    private void buildColumnNow(int chunkX, int chunkZ) {
+        QueuedColumn queued;
+        synchronized (queuedColumns) {
+            queued = queuedColumns.remove(columnKey(chunkX, chunkZ));
+        }
+        if (queued != null) {
+            encodeColumn(queued);
+        }
+    }
+
+    private void encodeColumn(QueuedColumn column) {
+        columnBuiltAt = System.nanoTime();
+        encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded(),
+                column.bedrockDecoded(), column.blockEntities());
+    }
+
     /** Encodes one assembled column and hands it to the Java client. */
-    private void sendColumn(
+    private void encodeColumn(
             int chunkX,
             int chunkZ,
             BedrockDimension bedrockDimension,
@@ -1783,6 +1861,10 @@ final class JavaPlaySession {
             distant = JavaChunkView.beyond(sentColumns.keySet(), centreX, centreZ, reach);
         }
         unloadColumns(distant);
+        synchronized (queuedColumns) {
+            queuedColumns.keySet().removeAll(
+                    JavaChunkView.beyond(queuedColumns.keySet(), centreX, centreZ, reach));
+        }
         synchronized (pendingColumns) {
             pendingColumns.keySet().removeAll(
                     JavaChunkView.beyond(pendingColumns.keySet(), centreX, centreZ, reach));
@@ -3093,6 +3175,11 @@ final class JavaPlaySession {
         long startedAt = System.nanoTime();
         try {
             handleBedrockPacket(packet);
+            if (!columnsDeferred) {
+                while (buildNearestColumn()) {
+                    continue;
+                }
+            }
             settleDirtyLight();
         } finally {
             noteBedrockPacketCost(packet, System.nanoTime() - startedAt);
@@ -6072,6 +6159,9 @@ final class JavaPlaySession {
         synchronized (pendingColumns) {
             pendingColumns.clear();
             deferredColumns.clear();
+        }
+        synchronized (queuedColumns) {
+            queuedColumns.clear();
         }
         liveBlockEntities.clear();
         pistons.clear();
@@ -9806,6 +9896,7 @@ final class JavaPlaySession {
      * themselves wherever a neighbour changed.
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
+        buildColumnNow(chunkOf(x), chunkOf(z));
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
         if (state == BedrockBlockMapping.UNMAPPED) {
             state = educationState(runtimeId);
@@ -9947,6 +10038,7 @@ final class JavaPlaySession {
         if (at == null || data == null) {
             return;
         }
+        buildColumnNow(chunkOf(at.getX()), chunkOf(at.getZ()));
         NbtMap tag = data.toBuilder()
                 .putInt("x", at.getX())
                 .putInt("y", at.getY())
@@ -10069,6 +10161,7 @@ final class JavaPlaySession {
         if (at == null) {
             return;
         }
+        buildColumnNow(chunkOf(at.getX()), chunkOf(at.getZ()));
         int state = javaStateAt(at.getX(), at.getY(), at.getZ());
         if (liveBlockEntities.isNoteBlock(state)) {
             if (BedrockLiveBlockEntities.javaInstrument(packet.getEventType()).isPresent()) {
