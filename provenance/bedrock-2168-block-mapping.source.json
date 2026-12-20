@@ -66,7 +66,7 @@
   "generation": {
     "method": "deterministic-generator",
     "tool": "tools/GenerateBedrockBlockMapping.java",
-    "tool_revision": "generator:bedrock-2168-block-mapping-v4",
+    "tool_revision": "generator:bedrock-2168-block-mapping-v5",
     "command": "java tools/GenerateBedrockBlockMapping.java --bedrock-palette <block_palette.nbt> --java-to-bedrock <blocks.nbt> --blocks-report <generated/reports/blocks.json> --output endlink-plugin/src/main/resources/org/endstone/endlinkjava/plugin/bedrock-2168-blocks.txt",
     "environment": "JDK 21 single-file source launch; both third-party inputs verified against their pinned SHA-256 before any value is read",
     "steps": [
@@ -78,12 +78,12 @@
       "Emit one line per Bedrock palette entry, in palette order, carrying only the network id and the Java state id; a Bedrock state with no Java counterpart emits -1.",
       "Discard every identifier, state name, version field and input file structure.",
       "Give Bedrock's invisible bedrock the Java barrier, the one stand-in by name, so a Java client is told there is something solid where the server has one.",
-      "Draw a Bedrock state no Java state resolved to as another state of the same block that did: the one agreeing with it about the most properties, lowest palette id among equals. Such a state is nearly always the same block carrying a property Java has no idea about - a leaf's update bit, a stem's growth beyond Java's, a hanging sign's Bedrock-only facings - and Java has no state for it and never will, but it has one for the block. A block with no resolved state at all keeps nothing, because there is nothing of it to keep: every chemistry element, the education blocks, the deprecated ones. This lifts the palette from 66% to 94%."
+      "Draw a Bedrock state no Java state resolved to as another state of the same block that did: the one agreeing with it about the most properties, then the smallest total difference in its numbered properties (ignoring facing_direction on stems and hanging signs, where it is unused while growing or ceiling hung), lowest palette id among equals. Such a state is nearly always the same block carrying a property Java has no idea about - a leaf's update bit, a stem's growth beyond Java's, a hanging sign's Bedrock-only facings - and Java has no state for it and never will, but it has one for the block. A block with no resolved state at all keeps nothing, because there is nothing of it to keep: every chemistry element, the education blocks, the deprecated ones. This lifts the palette from 66% to 94%."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "c4bf3065d469ee4eb92c2e3b5f49bec0dd4ef24420cc65c4bb1736b6ac1e3f88",
+    "sha256": "7acf2785beb554d0632c0c59a58db843db768363b53e32b64b921d5788eb40e0",
     "size_bytes": 321311
   },
   "review": {
