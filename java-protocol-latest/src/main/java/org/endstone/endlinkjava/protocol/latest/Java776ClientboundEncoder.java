@@ -3439,6 +3439,12 @@ public final class Java776ClientboundEncoder {
         record Map(int id) implements ItemExtra {
         }
 
+        record Equippable(int slot, String asset) implements ItemExtra {
+        }
+
+        record Glint() implements ItemExtra {
+        }
+
         record Potion(int potionId) implements ItemExtra {
         }
 
@@ -3456,9 +3462,26 @@ public final class Java776ClientboundEncoder {
         }
     }
 
+    private static final int GLINT_COMPONENT = 21;
+    private static final int EQUIPPABLE_COMPONENT = 32;
+
+    private static void writeSound(JavaPacketWriter output, String name) throws JavaProtocolException {
+        output.writeVarInt(0).writeString(name, MAX_IDENTIFIER_CHARACTERS).writeBoolean(false);
+    }
+
     private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
         if (extra instanceof ItemExtra.Map map) {
             output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
+        } else if (extra instanceof ItemExtra.Equippable worn) {
+            output.writeVarInt(component(EQUIPPABLE_COMPONENT)).writeVarInt(worn.slot());
+            writeSound(output, "minecraft:item.armor.equip_generic");
+            output.writeBoolean(true).writeString(worn.asset(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeBoolean(false).writeBoolean(false)
+                    .writeBoolean(true).writeBoolean(true).writeBoolean(true)
+                    .writeBoolean(false).writeBoolean(false);
+            writeSound(output, "minecraft:item.shears.snip");
+        } else if (extra instanceof ItemExtra.Glint) {
+            output.writeVarInt(component(GLINT_COMPONENT)).writeBoolean(true);
         } else if (extra instanceof ItemExtra.Potion potion) {
             output.writeVarInt(component(POTION_CONTENTS_COMPONENT))
                     .writeBoolean(true)

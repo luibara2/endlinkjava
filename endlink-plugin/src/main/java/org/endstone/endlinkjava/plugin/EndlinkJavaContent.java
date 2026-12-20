@@ -152,6 +152,7 @@ final class EndlinkJavaContent {
     private final Map<String, Appearance> blocks;
     private final Map<String, Appearance> items;
     private final Map<String, String> itemModels;
+    private final Map<String, String> extras;
     private final Map<String, EntityAppearance> entities;
     private final Map<String, String> entityModels;
     private final Map<String, Float> entityScales;
@@ -172,6 +173,7 @@ final class EndlinkJavaContent {
             Map<String, Appearance> blocks,
             Map<String, Appearance> items,
             Map<String, String> itemModels,
+            Map<String, String> extras,
             Map<String, EntityAppearance> entities,
             Map<String, String> entityModels,
             Map<String, Float> entityScales,
@@ -190,6 +192,7 @@ final class EndlinkJavaContent {
         this.blocks = blocks;
         this.items = items;
         this.itemModels = itemModels;
+        this.extras = extras;
         this.entities = entities;
         this.entityModels = entityModels;
         this.entityScales = entityScales;
@@ -223,7 +226,7 @@ final class EndlinkJavaContent {
 
     /** Nothing configured: every placeholder is the default for its kind. */
     static EndlinkJavaContent empty() {
-        return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+        return new EndlinkJavaContent(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Rigs.NONE,
                 DEFAULT_BLOCK, DEFAULT_ITEM, DEFAULT_ENTITY, null, List.of());
     }
@@ -395,6 +398,7 @@ final class EndlinkJavaContent {
         Map<String, Appearance> blocks = new HashMap<>();
         Map<String, Appearance> items = new HashMap<>();
         Map<String, String> itemModels = new HashMap<>();
+        Map<String, String> extras = new HashMap<>();
         Map<String, EntityAppearance> entities = new HashMap<>();
         Map<String, String> entityModels = new HashMap<>();
         Map<String, Float> entityScales = new HashMap<>();
@@ -510,6 +514,11 @@ final class EndlinkJavaContent {
                     transformSizes.put(name.substring("entity-size.".length()), value);
                 } else if (name.startsWith("entity-text.")) {
                     textSlots.put(name.substring("entity-text.".length()), value);
+                } else if (name.startsWith("item-name.")) {
+                    extras.put(name, value);
+                } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
+                        || name.startsWith("block-seconds.")) {
+                    extras.put(name, value);
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
                 } else if (name.startsWith("entity.")) {
@@ -590,7 +599,8 @@ final class EndlinkJavaContent {
         Map<String, List<EntityPart>> frozenParts = new HashMap<>();
         entityParts.forEach((identifier, parts) -> frozenParts.put(identifier, List.copyOf(parts)));
         return new EndlinkJavaContent(
-                Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(entities),
+                Map.copyOf(blocks), Map.copyOf(items), Map.copyOf(itemModels), Map.copyOf(extras),
+                Map.copyOf(entities),
                 Map.copyOf(entityModels), Map.copyOf(entityScales), Map.copyOf(entityHitboxes),
                 Map.copyOf(blockModels), Map.copyOf(blockYaws),
                 Map.copyOf(frozenParts), Map.copyOf(entityTexts), Map.copyOf(entityTransforms),
@@ -999,6 +1009,31 @@ final class EndlinkJavaContent {
     /** The item model a pack supplies for one of the backend's items, or null for none. */
     String itemModel(String identifier) {
         return itemModels.get(identifier);
+    }
+
+    double blockSeconds(String identifier) {
+        String named = extras.get("block-seconds." + identifier);
+        if (named == null) {
+            return 0;
+        }
+        try {
+            double seconds = Double.parseDouble(named);
+            return seconds > 0 && seconds <= 600 ? seconds : 0;
+        } catch (NumberFormatException exception) {
+            return 0;
+        }
+    }
+
+    String itemName(String identifier) {
+        return extras.get("item-name." + identifier);
+    }
+
+    boolean itemGlint(String identifier) {
+        return "true".equals(extras.get("item-glint." + identifier));
+    }
+
+    String itemEquipment(String identifier) {
+        return extras.get("item-equipment." + identifier);
     }
 
     /** The item model a pack supplies for one of the backend's entities, or null for none. */

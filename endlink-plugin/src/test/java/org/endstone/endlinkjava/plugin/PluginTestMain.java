@@ -390,6 +390,8 @@ public final class PluginTestMain {
         test("a teleport does not wait behind a view of columns", this::teleportOvertakesColumns);
         test("a backend's latency probe is answered and a restated block costs nothing",
                 this::latencyProbeAndRestatedBlocks);
+        test("a block of the backend's own placed while playing is drawn", this::liveCustomBlockUpdate);
+
         test("the backend's corrections and launches reach the Java client",
                 this::backendMovementCorrections);
         test("the sprint a Java client states beats the sprint key it is holding",
@@ -2383,6 +2385,10 @@ public final class PluginTestMain {
                             "block.example:beam[example:facing=1] = 4321",
                             "item.example:coin = minecraft:gold_nugget",
                             "item-model.example:coin = example:coin",
+                            "item-name.example:coin = §6Coin",
+                            "item-equipment.example:hat = example:hat head",
+                            "item-glint.example:coin = true",
+                            "block-seconds.example:machine = 1.0",
                             "entity.example:hologram = text",
                             "entity.example:marker = hidden",
                             "entity.example:guard = minecraft:armor_stand",
@@ -2411,6 +2417,10 @@ public final class PluginTestMain {
             equal("minecraft:dirt", loaded.block("example:unnamed", null).value(),
                     "an unnamed block falls back to the operator's own default");
             equal("minecraft:gold_nugget", loaded.item("example:coin").value(), "an item likewise");
+            equal("§6Coin", loaded.itemName("example:coin"), "an item can be given a name");
+            equal("example:hat head", loaded.itemEquipment("example:hat"), "and an armour look");
+            check(loaded.itemGlint("example:coin"), "and a glint");
+            equal(1.0, loaded.blockSeconds("example:machine"), "and a block its break time");
             equal("example:coin", loaded.itemModel("example:coin"),
                     "and it names the model a pack supplies");
             equal(EndlinkJavaContent.EntityKind.TEXT, loaded.entity("example:hologram").kind(),
@@ -4317,6 +4327,45 @@ public final class PluginTestMain {
                 states.add(update.readVarInt());
             }
             check(states.size() <= 2, "the restatement was not sent twice: " + states);
+        }
+    }
+
+    private void liveCustomBlockUpdate() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            StartGamePacket start = new StartGamePacket();
+            start.setRuntimeEntityId(42L);
+            start.setBlockNetworkIdsHashed(true);
+            start.setPlayerPosition(org.cloudburstmc.math.vector.Vector3f.from(8.5F, 65.62F, 8.5F));
+            start.setRotation(org.cloudburstmc.math.vector.Vector2f.ZERO);
+            start.getBlockProperties().add(new BlockPropertyData("example:machine", NbtMap.EMPTY));
+            acceptor.transport.get().sendToFrontend(start);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            LevelChunkPacket column = new LevelChunkPacket();
+            column.setSubChunksLength(8);
+            column.setData(Unpooled.wrappedBuffer(solidSections(8)));
+            acceptor.transport.get().sendToFrontend(column);
+            readUntil(client, 0x2d);
+
+            UpdateSubChunkBlocksPacket placed = new UpdateSubChunkBlocksPacket();
+            placed.setPosition(Vector3i.ZERO);
+            placed.getStandardBlocks().add(new BlockChangeEntry(Vector3i.from(1, 2, 1),
+                    bedrockBlock(BedrockBlockHash.of("example:machine", Map.of())), 0, 0,
+                    BlockChangeEntry.MessageType.NONE));
+            acceptor.transport.get().sendToFrontend(placed);
+            JavaPacketReader update = new JavaPacketReader(readUntil(client, 0x08));
+            update.readLong();
+            check(update.readVarInt() > 0, "a backend's own block placed while playing is drawn");
         }
     }
 

@@ -537,7 +537,8 @@ final class JavaPlaySession {
      * <p>Keyed the same way {@link #bedrockColumns} is and emptied beside it, so the two cannot
      * disagree about which columns this side is holding.
      */
-    private final java.util.HashMap<Long, int[]> blockDisplays = new java.util.HashMap<>();
+    private final java.util.HashMap<Long, java.util.HashMap<Long, Integer>> blockDisplays =
+            new java.util.HashMap<>();
     /**
      * What each of the backend's block ids is drawn as, or null for one that is drawn as a state.
      *
@@ -700,6 +701,9 @@ final class JavaPlaySession {
     private final BedrockPistons pistons;
     private final Map<UUID, Integer> multiRecipes = new java.util.HashMap<>();
     private final BedrockItemFrames itemFrames;
+    private volatile Vector3i timedBreak;
+    private int timedBreakFace;
+    private long timedBreakAt;
     private volatile Vector3i emptyFrameBreak;
     private int emptyFrameFace;
     private long emptyFrameBreakAt;
@@ -2519,6 +2523,7 @@ final class JavaPlaySession {
             settleHeldAck();
             settlePistons();
             settleEmptyFrameBreak();
+            settleTimedBreak();
             worldEvents.tick();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
@@ -6183,6 +6188,7 @@ final class JavaPlaySession {
         pistons.clear();
         itemFrames.clear();
         emptyFrameBreak = null;
+        timedBreak = null;
         synchronized (sentColumns) {
             sentColumns.clear();
             lightDirty.clear();
@@ -7806,14 +7812,19 @@ final class JavaPlaySession {
         Vector3i block = Vector3i.from(action.blockX(), action.blockY(), action.blockZ());
         switch (action.action()) {
             case START_DESTROY_BLOCK -> {
+                startTimedBreak(block, action.face());
                 worldEvents.startBreaking(block);
                 handshake.queueBlockAction(PlayerActionType.START_BREAK, block, action.face());
             }
             case ABORT_DESTROY_BLOCK -> {
+                timedBreak = null;
                 worldEvents.stopBreaking(block, false);
                 handshake.queueBlockAction(PlayerActionType.ABORT_BREAK, block, action.face());
             }
             case STOP_DESTROY_BLOCK -> {
+                if (block.equals(timedBreak)) {
+                    return;
+                }
                 worldEvents.stopBreaking(block, true);
                 handshake.queueBlockAction(PlayerActionType.STOP_BREAK, block, action.face());
             }
@@ -9938,6 +9949,9 @@ final class JavaPlaySession {
         if (state == BedrockBlockMapping.UNMAPPED) {
             state = educationState(runtimeId);
         }
+        if (state == BedrockBlockMapping.UNMAPPED && customBlocks.byRuntimeId(runtimeId) != null) {
+            state = javaStateForCustomBlock(runtimeId);
+        }
         if (state != BedrockBlockMapping.UNMAPPED) {
             state = liveBlockEntities.adjust(x, y, z, state);
         }
@@ -9951,6 +9965,7 @@ final class JavaPlaySession {
         // Remembered whatever it translates to, and remembered even when it is the client's own
         // prediction being confirmed: what a use names has to be what is really there.
         rememberBlock(x, y, z, runtimeId);
+        redrawBlockDisplay(x, y, z, runtimeId);
         if (itemFrames.block(x, y, z, runtimeId, handshake.blockNetworkIdsHashed())) {
             state = airStateId;
         }
@@ -10182,6 +10197,30 @@ final class JavaPlaySession {
         if (at != null && System.nanoTime() - emptyFrameBreakAt >= 0) {
             emptyFrameBreak = null;
             handshake.queueBlockAction(PlayerActionType.STOP_BREAK, at, emptyFrameFace);
+        }
+    }
+
+    private void startTimedBreak(Vector3i block, int face) {
+        timedBreak = null;
+        if (abilities.gameType() == org.cloudburstmc.protocol.bedrock.data.GameType.CREATIVE) {
+            return;
+        }
+        BedrockCustomBlocks.CustomBlock custom =
+                customBlocks.byRuntimeId(bedrockIdAt(block.getX(), block.getY(), block.getZ()));
+        double seconds = custom == null ? 0 : content.blockSeconds(custom.identifier());
+        if (seconds > 0) {
+            timedBreak = block;
+            timedBreakFace = face;
+            timedBreakAt = System.nanoTime() + (long) (seconds * 1_000_000_000L);
+        }
+    }
+
+    private void settleTimedBreak() {
+        Vector3i at = timedBreak;
+        if (at != null && System.nanoTime() - timedBreakAt >= 0) {
+            timedBreak = null;
+            worldEvents.stopBreaking(at, true);
+            handshake.queueBlockAction(PlayerActionType.STOP_BREAK, at, timedBreakFace);
         }
     }
 
@@ -11371,7 +11410,7 @@ final class JavaPlaySession {
             return;
         }
         forgetColumnBlockDisplays(key);
-        List<Integer> drawn = new ArrayList<>();
+        java.util.HashMap<Long, Integer> drawn = new java.util.HashMap<>();
         int carrier = displayCarrierItemId();
         for (int index = 0; index < sections.length; index++) {
             int[] blocks = sections[index];
@@ -11390,46 +11429,82 @@ final class JavaPlaySession {
                                     + " keeps its shape but not its model");
                     break;
                 }
-                int entityId;
-                synchronized (bedrockLock) {
-                    entityId = entities.allocateEntityId();
-                }
-                if (entityId < 0) {
-                    break;
-                }
-                // The reader turns Bedrock own x-major order into Java own as it decodes, so
-                // this is indexed the way ColumnNeighbourhood.index writes it: y, then z, then x.
                 double blockX = (chunkX << 4) + (offset & 15) + 0.5;
                 double blockZ = (chunkZ << 4) + ((offset >> 4) & 15) + 0.5;
                 double blockY = bedrockDimension.minimumY() + (index << 4) + ((offset >> 8) & 15)
                         + 0.5;
-                try {
-                    channel.write(encoder.addEntity(entityId,
-                            UUID.nameUUIDFromBytes(("endlinkjava:block:" + entityId)
-                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                            itemDisplayEntityType.getAsInt(),
-                            blockX, blockY, blockZ, 0F, 0F, 0F, 0));
-                    channel.write(encoder.itemDisplay(entityId, carrier, display.model(), 1.0F,
-                            blockDisplayTurn(display.yaw())));
-                } catch (IOException | RuntimeException exception) {
-                    safeLog("Could not draw one of the backend's blocks: " + exception);
+                int x = (int) Math.floor(blockX);
+                int y = (int) Math.floor(blockY);
+                int z = (int) Math.floor(blockZ);
+                Integer entityId = spawnBlockDisplay(carrier, display, x, y, z);
+                if (entityId == null) {
                     break;
                 }
-                drawn.add(entityId);
+                drawn.put(blockDisplayKey(x, y, z), entityId);
                 logOnce("first block display " + display.model(),
                         "first drew block model " + display.model() + " at "
-                                + (int) Math.floor(blockX) + " " + (int) Math.floor(blockY) + " "
-                                + (int) Math.floor(blockZ));
+                                + x + " " + y + " " + z);
             }
         }
         if (!drawn.isEmpty()) {
-            int[] ids = new int[drawn.size()];
-            for (int at = 0; at < ids.length; at++) {
-                ids[at] = drawn.get(at);
-            }
             synchronized (blockDisplays) {
-                blockDisplays.put(key, ids);
+                blockDisplays.put(key, drawn);
             }
+        }
+    }
+
+    private static long blockDisplayKey(int x, int y, int z) {
+        return ((long) y << 8) | ((z & 15) << 4) | (x & 15);
+    }
+
+    private Integer spawnBlockDisplay(int carrier, BlockDisplay display, int x, int y, int z) {
+        int entityId;
+        synchronized (bedrockLock) {
+            entityId = entities.allocateEntityId();
+        }
+        if (entityId < 0) {
+            return null;
+        }
+        try {
+            channel.write(encoder.addEntity(entityId,
+                    UUID.nameUUIDFromBytes(("endlinkjava:block:" + entityId)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    itemDisplayEntityType.getAsInt(),
+                    x + 0.5, y + 0.5, z + 0.5, 0F, 0F, 0F, 0));
+            channel.write(encoder.itemDisplay(entityId, carrier, display.model(), 1.0F,
+                    blockDisplayTurn(display.yaw())));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw one of the backend's blocks: " + exception);
+            return null;
+        }
+        return entityId;
+    }
+
+    private void redrawBlockDisplay(int x, int y, int z, int runtimeId) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null || !joined || content.blockModelCount() == 0
+                || itemDisplayEntityType.isEmpty()) {
+            return;
+        }
+        long column = columnKey(chunkOf(x), chunkOf(z));
+        long at = blockDisplayKey(x, y, z);
+        Integer previous;
+        synchronized (blockDisplays) {
+            java.util.HashMap<Long, Integer> drawn = blockDisplays.get(column);
+            previous = drawn == null ? null : drawn.remove(at);
+        }
+        BlockDisplay display = blockDisplayFor(runtimeId);
+        if (display != null) {
+            Integer entityId = spawnBlockDisplay(displayCarrierItemId(), display, x, y, z);
+            if (entityId != null) {
+                synchronized (blockDisplays) {
+                    blockDisplays.computeIfAbsent(column, ignored -> new java.util.HashMap<>())
+                            .put(at, entityId);
+                }
+            }
+        }
+        if (previous != null) {
+            removeBlockDisplays(List.of(previous));
         }
     }
 
@@ -11454,14 +11529,17 @@ final class JavaPlaySession {
 
     /** Takes one column's displays away, which is owed whenever the column itself goes. */
     private void forgetColumnBlockDisplays(long key) {
-        int[] ids;
+        java.util.HashMap<Long, Integer> drawn;
         synchronized (blockDisplays) {
-            ids = blockDisplays.remove(key);
+            drawn = blockDisplays.remove(key);
         }
-        if (ids == null || ids.length == 0) {
-            return;
+        if (drawn != null && !drawn.isEmpty()) {
+            removeBlockDisplays(List.copyOf(drawn.values()));
         }
-        List<Integer> gone = new ArrayList<>(ids.length);
+    }
+
+    private void removeBlockDisplays(List<Integer> ids) {
+        List<Integer> gone = new ArrayList<>(ids.size());
         for (int id : ids) {
             gone.add(id);
         }

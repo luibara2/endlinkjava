@@ -605,6 +605,11 @@ final class BedrockInventory implements JavaWindow {
             placeholders.add(backendIdentifier);
         }
         Java776Text name = BedrockItemText.displayName(item);
+        if (name == null && content.itemName(backendIdentifier) != null) {
+            name = BedrockItemText.styled(content.itemName(backendIdentifier));
+        }
+        List<org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment> enchanted =
+                enchantments(item);
         return Optional.of(new ItemStack(
                 placeholderId.getAsInt(),
                 count(item),
@@ -614,8 +619,25 @@ final class BedrockInventory implements JavaWindow {
                 name != null ? name : Java776Text.literal(backendIdentifier),
                 BedrockItemText.lore(item),
                 content.itemModel(backendIdentifier),
-                enchantments(item),
-                wear(item)));
+                enchanted,
+                wear(item),
+                extraOf(backendIdentifier)));
+    }
+
+    private org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra extraOf(
+            String identifier) {
+        String worn = content.itemEquipment(identifier);
+        if (worn != null) {
+            String[] parts = worn.split(" ");
+            int slot = parts.length < 2 ? 0 : java.util.List.of("feet", "legs", "chest", "head").indexOf(parts[1]) + 1;
+            if (slot > 0) {
+                return new org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra.Equippable(
+                        slot, parts[0]);
+            }
+        }
+        return content.itemGlint(identifier)
+                ? new org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra.Glint()
+                : null;
     }
 
     private static int count(ItemData item) {

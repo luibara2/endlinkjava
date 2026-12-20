@@ -145,7 +145,7 @@ final class BedrockItemText {
      * {@code tooltip_display} component rather than a style on the text, and a name that is right in
      * every way but the slant is not the thing standing between a player and their inventory.
      */
-    private static Java776Text styled(String text) {
+    static Java776Text styled(String text) {
         return BedrockChatText.convert(text, null);
     }
 }

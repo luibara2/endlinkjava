@@ -262,7 +262,8 @@ public final class GenerateJavaPackFromBedrock {
             List<String> hosts,
             List<String> wholeHosts,
             List<Path> extraGeometries,
-            boolean entities) {
+            boolean entities,
+            Map<String, String> cubeBlocks) {
 
         static Options parse(String[] arguments) {
             List<Path> resourcePacks = new ArrayList<>();
@@ -272,6 +273,7 @@ public final class GenerateJavaPackFromBedrock {
             List<String> wholeHosts = new ArrayList<>();
             List<Path> extraGeometries = new ArrayList<>();
             boolean entities = true;
+            Map<String, String> cubeBlocks = new LinkedHashMap<>();
             Path clientJar = null;
             Path blocksReport = null;
             Path reserved = null;
@@ -304,6 +306,14 @@ public final class GenerateJavaPackFromBedrock {
                     case "--host-all" -> wholeHosts.add(value);
                     case "--geometry" -> extraGeometries.add(Path.of(value));
                     case "--entities" -> entities = Boolean.parseBoolean(value);
+                    case "--cube-block" -> {
+                        int split = value.indexOf('=');
+                        if (split <= 0) {
+                            throw new IllegalArgumentException(
+                                    "--cube-block wants bedrockTexture=namespace:block, not " + value);
+                        }
+                        cubeBlocks.put(value.substring(0, split), value.substring(split + 1));
+                    }
                     case "--texture-alias" -> {
                         int split = value.indexOf('=');
                         if (split <= 0) {
@@ -342,7 +352,8 @@ public final class GenerateJavaPackFromBedrock {
                     hosts.isEmpty() ? DEFAULT_HOSTS : List.copyOf(hosts),
                     wholeHosts.isEmpty() ? DEFAULT_WHOLE_HOSTS : List.copyOf(wholeHosts),
                     List.copyOf(extraGeometries),
-                    entities);
+                    entities,
+                    Map.copyOf(cubeBlocks));
         }
 
         private static void require(boolean present, String flag) {
@@ -379,8 +390,11 @@ public final class GenerateJavaPackFromBedrock {
             readGeometries();
             readTerrainTextures();
             if (!options.behaviourPacks().isEmpty()) {
+                readBlockTextures();
                 convertBlocks();
+                convertItems();
             }
+            convertFonts();
             if (options.entities()) {
                 convertEntities();
             }
@@ -403,6 +417,7 @@ public final class GenerateJavaPackFromBedrock {
             List<BedrockBlock> blocks = readBehaviourBlocks();
             blocks.sort(Comparator.comparing(BedrockBlock::identifier));
             collisionState = defaultStateOf(javaBlocks, COLLISION_BLOCK);
+            this.javaBlocks = javaBlocks;
 
             int stateCount = 0;
             for (BedrockBlock block : blocks) {
@@ -419,6 +434,416 @@ public final class GenerateJavaPackFromBedrock {
             System.out.println("Wrote " + blockModelItems.size()
                     + " block models, each drawn by an item display rather than hung on a spare"
                     + " Java block state.");
+        }
+
+        private static final String CUBE_SHELL_BLOCK = "minecraft:glass";
+        private Map<String, JavaBlockStates.Block> javaBlocks = Map.of();
+        private final Map<String, Map<String, String>> blockTextures = new LinkedHashMap<>();
+
+        private void readBlockTextures() throws IOException {
+            for (Path pack : options.resourcePacks()) {
+                Path file = pack.resolve("blocks.json");
+                if (!Files.isRegularFile(file) || !(Json.parse(read(file)) instanceof Map<?, ?> entries)) {
+                    continue;
+                }
+                for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                    Object textures = Json.get(entry.getValue(), "textures");
+                    Map<String, String> faces = new LinkedHashMap<>();
+                    if (textures instanceof String single) {
+                        faces.put("*", single);
+                    } else if (textures instanceof Map<?, ?> named) {
+                        if (named.get("side") instanceof String side) {
+                            for (String face : List.of("north", "south", "east", "west")) {
+                                faces.put(face, side);
+                            }
+                        }
+                        for (String face : Geometry.FACES) {
+                            if (named.get(face) instanceof String own) {
+                                faces.put(face, own);
+                            }
+                        }
+                    }
+                    if (!faces.isEmpty()) {
+                        blockTextures.putIfAbsent(String.valueOf(entry.getKey()), faces);
+                    }
+                }
+            }
+        }
+
+        private void convertCube(BedrockBlock block, Map<String, Object> state,
+                Map<String, Object> components) {
+            Map<String, String> faces = facesOf(components);
+            if (faces.isEmpty()) {
+                faces = blockTextures.getOrDefault(block.identifier(), Map.of());
+            }
+            if (faces.isEmpty()) {
+                note(block.identifier() + " has neither a geometry nor a texture");
+                return;
+            }
+            String described = block.describe(state);
+            if (Json.get(components.get("minecraft:destructible_by_mining"), "seconds_to_destroy")
+                    instanceof Number seconds) {
+                String line = "block-seconds." + block.identifier() + " = " + seconds.doubleValue();
+                if (!mappingLines.contains(line)) {
+                    mappingLines.add(line);
+                }
+            }
+            Set<String> names = new LinkedHashSet<>(faces.values());
+            if (names.size() == 1) {
+                String texture = names.iterator().next();
+                String java = options.cubeBlocks().get(texture);
+                if (java == null && !terrainTextures.containsKey(texture)
+                        && javaBlocks.containsKey("minecraft:" + texture)) {
+                    java = "minecraft:" + texture;
+                }
+                if (java != null) {
+                    mappingLines.add("block." + described + " = " + defaultStateOf(javaBlocks, java));
+                    return;
+                }
+            }
+            String name = "cube_" + sanitise(block.identifier().replace(':', '_'));
+            if (!state.isEmpty()) {
+                name = name + "_" + sanitise(described.substring(block.identifier().length()));
+            }
+            StringBuilder text = new StringBuilder("{\n  \"parent\": \"minecraft:block/cube\",\n  \"textures\": {");
+            for (String face : Geometry.FACES) {
+                String texture = faces.getOrDefault(face, faces.getOrDefault("*", faces.values().iterator().next()));
+                text.append("\n    \"").append(face).append("\": ").append(Json.quote(javaTexture(texture))).append(',');
+            }
+            String particle = faces.getOrDefault("north", faces.values().iterator().next());
+            text.append("\n    \"particle\": ").append(Json.quote(javaTexture(particle))).append("\n  },\n  \"display\": {\"fixed\": {\"scale\": [1.002, 1.002, 1.002]}}\n}\n");
+            models.put(name, text.toString().getBytes(StandardCharsets.UTF_8));
+            output.put("assets/" + options.namespace() + "/items/" + name + ".json", itemDefinition(
+                    options.namespace() + ":block/" + name));
+            mappingLines.add("block." + described + " = "
+                    + (hasCollision(components) ? defaultStateOf(javaBlocks, CUBE_SHELL_BLOCK) : NO_COLLISION_BLOCK));
+            mappingLines.add("block-model." + described + " = " + options.namespace() + ":" + name);
+        }
+
+        private static byte[] itemDefinition(String model) {
+            return ("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n    \"model\": "
+                    + Json.quote(model) + "\n  }\n}\n").getBytes(StandardCharsets.UTF_8);
+        }
+
+        private record Item(String identifier, String icon, List<String> tags, String slot,
+                boolean handHeld, boolean foil, boolean digger, String name) {
+        }
+
+        private void convertItems() throws IOException {
+            Map<String, String> icons = new LinkedHashMap<>();
+            Map<String, String> words = new LinkedHashMap<>();
+            Map<String, Object> attachables = new LinkedHashMap<>();
+            List<Path> packs = new ArrayList<>(options.behaviourPacks());
+            packs.addAll(options.resourcePacks());
+            for (Path pack : options.resourcePacks()) {
+                Path table = pack.resolve("textures").resolve("item_texture.json");
+                if (Files.isRegularFile(table)
+                        && Json.get(Json.parse(read(table)), "texture_data") instanceof Map<?, ?> entries) {
+                    for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                        Object textures = Json.get(entry.getValue(), "textures");
+                        if (textures instanceof List<?> many && !many.isEmpty()) {
+                            textures = many.get(0);
+                        }
+                        if (textures instanceof String path) {
+                            icons.putIfAbsent(String.valueOf(entry.getKey()), path);
+                        }
+                    }
+                }
+                Path lang = pack.resolve("texts").resolve("en_US.lang");
+                if (Files.isRegularFile(lang)) {
+                    for (String line : read(lang).split("\\R")) {
+                        int split = line.indexOf('=');
+                        if (split > 0) {
+                            String value = line.substring(split + 1);
+                            int comment = value.indexOf('\t');
+                            words.putIfAbsent(line.substring(0, split).trim(),
+                                    comment < 0 ? value : value.substring(0, comment));
+                        }
+                    }
+                }
+                Path directory = pack.resolve("attachables");
+                if (Files.isDirectory(directory)) {
+                    try (Stream<Path> files = Files.walk(directory)) {
+                        for (Path file : files.filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                            Object description = Json.get(Json.get(Json.parse(read(file)),
+                                    "minecraft:attachable"), "description");
+                            if (Json.get(description, "identifier") instanceof String identifier) {
+                                attachables.putIfAbsent(identifier, description);
+                            }
+                        }
+                    }
+                }
+            }
+            Map<String, Item> items = new TreeMap<>();
+            for (Path pack : packs) {
+                Path directory = pack.resolve("items");
+                if (!Files.isDirectory(directory)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(directory)) {
+                    for (Path file : files.filter(path -> path.toString().endsWith(".json")).sorted().toList()) {
+                        Object item = Json.get(Json.parse(read(file)), "minecraft:item");
+                        if (item != null) {
+                            merge(items, readItem(item));
+                        }
+                    }
+                }
+            }
+            for (String identifier : attachables.keySet()) {
+                String local = identifier.substring(identifier.indexOf(':') + 1);
+                if (!items.containsKey(identifier) && !identifier.startsWith("minecraft:") && icons.containsKey(local)) {
+                    items.put(identifier, new Item(identifier, local, List.of(), "head", false, false, false, null));
+                }
+            }
+            for (Item item : items.values()) {
+                if (item.icon() == null) {
+                    note(item.identifier() + " names no icon");
+                    continue;
+                }
+                convertItem(item, icons, words, attachables.get(item.identifier()));
+            }
+        }
+
+        private static void merge(Map<String, Item> items, Item item) {
+            Item known = items.get(item.identifier());
+            if (known == null) {
+                items.put(item.identifier(), item);
+                return;
+            }
+            items.put(item.identifier(), new Item(known.identifier(),
+                    known.icon() != null ? known.icon() : item.icon(),
+                    known.tags().isEmpty() ? item.tags() : known.tags(),
+                    known.slot() != null ? known.slot() : item.slot(),
+                    known.handHeld() || item.handHeld(), known.foil() || item.foil(),
+                    known.digger() || item.digger(),
+                    known.name() != null ? known.name() : item.name()));
+        }
+
+        private static Item readItem(Object item) {
+            String identifier = String.valueOf(Json.get(Json.get(item, "description"), "identifier"));
+            Object components = Json.get(item, "components");
+            Object icon = Json.get(components, "minecraft:icon");
+            if (icon != null && !(icon instanceof String)) {
+                Object named = Json.get(icon, "texture");
+                icon = named != null ? named : Json.get(Json.get(icon, "textures"), "default");
+            }
+            List<String> tags = new ArrayList<>();
+            if (Json.get(Json.get(components, "minecraft:tags"), "tags") instanceof List<?> entries) {
+                entries.forEach(tag -> tags.add(String.valueOf(tag)));
+            }
+            String slot = null;
+            if (Json.get(Json.get(components, "minecraft:wearable"), "slot") instanceof String wearable) {
+                slot = switch (wearable) {
+                    case "slot.armor.head" -> "head";
+                    case "slot.armor.chest" -> "chest";
+                    case "slot.armor.legs" -> "legs";
+                    case "slot.armor.feet" -> "feet";
+                    default -> null;
+                };
+            }
+            Object name = Json.get(components, "minecraft:display_name");
+            if (name != null && !(name instanceof String)) {
+                name = Json.get(name, "value");
+            }
+            return new Item(identifier, icon instanceof String text ? text : null, tags, slot,
+                    Boolean.TRUE.equals(Json.get(components, "minecraft:hand_equipped")),
+                    Boolean.TRUE.equals(Json.get(components, "minecraft:foil")),
+                    Json.get(components, "minecraft:digger") != null,
+                    name instanceof String text ? text : null);
+        }
+
+        private void convertItem(Item item, Map<String, String> icons, Map<String, String> words,
+                Object attachable) throws IOException {
+            String local = item.identifier().substring(item.identifier().indexOf(':') + 1);
+            String base = "minecraft:paper";
+            if (item.tags().contains("minecraft:is_sword")) {
+                base = "minecraft:netherite_sword";
+            } else if (item.tags().contains("minecraft:is_pickaxe") || item.digger()) {
+                base = "minecraft:netherite_pickaxe";
+            }
+            String geometryName = null;
+            String wornTexture = null;
+            if (attachable != null) {
+                if (Json.get(Json.get(attachable, "geometry"), "default") instanceof String named) {
+                    geometryName = named;
+                }
+                if (Json.get(Json.get(attachable, "textures"), "default") instanceof String named) {
+                    wornTexture = named;
+                }
+            }
+            String model = "item_" + sanitise(item.identifier().replace(':', '_'));
+            boolean armour = geometryName != null && geometryName.startsWith("geometry.player.armor.");
+            boolean shaped = !armour && "head".equals(item.slot()) && geometryName != null
+                    && geometries.containsKey(geometryName) && wornTexture != null;
+            if (armour && item.slot() != null && wornTexture != null && packFiles.containsKey(wornTexture + ".png")) {
+                base = "minecraft:netherite_" + switch (item.slot()) {
+                    case "head" -> "helmet";
+                    case "chest" -> "chestplate";
+                    case "legs" -> "leggings";
+                    default -> "boots";
+                };
+                String layer = "legs".equals(item.slot()) ? "humanoid_leggings" : "humanoid";
+                String asset = sanitise(item.identifier().replace(':', '_'));
+                output.put("assets/" + options.namespace() + "/textures/entity/equipment/" + layer + "/" + asset + ".png",
+                        Files.readAllBytes(packFiles.get(wornTexture + ".png")));
+                output.put("assets/" + options.namespace() + "/equipment/" + asset + ".json",
+                        ("{\n  \"layers\": {\n    \"" + layer + "\": [{\"texture\": \"" + options.namespace() + ":"
+                                + asset + "\"}]\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
+                mappingLines.add("item-equipment." + item.identifier() + " = " + options.namespace() + ":" + asset
+                        + " " + item.slot());
+            }
+            String flat = itemTexture(item.icon(), icons);
+            String flatModel = "{\n  \"parent\": \"minecraft:item/" + (item.handHeld() ? "handheld" : "generated")
+                    + "\",\n  \"textures\": {\"layer0\": " + Json.quote(flat) + "}\n}\n";
+            output.put("assets/" + options.namespace() + "/models/item/" + model + ".json",
+                    flatModel.getBytes(StandardCharsets.UTF_8));
+            String flatReference = options.namespace() + ":item/" + model;
+            if (shaped) {
+                byte[] worn = Geometry.toJavaModel(geometries.get(geometryName), Map.of("*", wornTexture),
+                        new double[3], this::javaTexture, 1, HEAD_ORIGIN, false);
+                String text = new String(worn, StandardCharsets.UTF_8).stripTrailing();
+                text = text.substring(0, text.length() - 1).stripTrailing()
+                        + ",\n  \"display\": {\"head\": {\"scale\": [1.6, 1.6, 1.6]}}\n}\n";
+                output.put("assets/" + options.namespace() + "/models/item/" + model + "_worn.json",
+                        text.getBytes(StandardCharsets.UTF_8));
+                output.put("assets/" + options.namespace() + "/items/" + model + ".json",
+                        ("{\n  \"model\": {\n    \"type\": \"minecraft:select\",\n"
+                                + "    \"property\": \"minecraft:display_context\",\n"
+                                + "    \"cases\": [{\"when\": \"head\", \"model\": {\"type\": \"minecraft:model\", \"model\": \""
+                                + flatReference + "_worn\"}}],\n"
+                                + "    \"fallback\": {\"type\": \"minecraft:model\", \"model\": \"" + flatReference + "\"}\n  }\n}\n")
+                                .getBytes(StandardCharsets.UTF_8));
+            } else {
+                output.put("assets/" + options.namespace() + "/items/" + model + ".json",
+                        itemDefinition(flatReference));
+            }
+            mappingLines.add("item." + item.identifier() + " = " + base);
+            mappingLines.add("item-model." + item.identifier() + " = " + options.namespace() + ":" + model);
+            String name = item.name();
+            if (name == null) {
+                name = words.getOrDefault("item." + item.identifier(),
+                        words.get("item." + item.identifier() + ".name"));
+            } else if (words.containsKey(name)) {
+                name = words.get(name);
+            }
+            if (name == null) {
+                name = local.replace('_', ' ');
+            }
+            mappingLines.add("item-name." + item.identifier() + " = " + name);
+            if (item.foil()) {
+                mappingLines.add("item-glint." + item.identifier() + " = true");
+            }
+        }
+
+        private String itemTexture(String icon, Map<String, String> icons) throws IOException {
+            String path = icons.getOrDefault(icon, icon);
+            if (path.endsWith(".png")) {
+                path = path.substring(0, path.length() - 4);
+            }
+            String base = path.substring(path.lastIndexOf('/') + 1);
+            String alias = options.textureAliases().getOrDefault(icon, options.textureAliases().get(base));
+            if (alias != null) {
+                return alias;
+            }
+            Path file = packFiles.get(path + ".png");
+            if (file == null) {
+                if (options.clientJar() != null) {
+                    try (ZipFile jar = new ZipFile(options.clientJar().toFile())) {
+                        for (String folder : List.of("item", "block")) {
+                            if (jar.getEntry("assets/minecraft/textures/" + folder + "/" + base + ".png") != null) {
+                                return "minecraft:" + folder + "/" + base;
+                            }
+                        }
+                    }
+                }
+                note("no texture file for the icon " + icon + " (" + path + ".png)");
+                return "minecraft:item/paper";
+            }
+            String name = sanitise(path.substring(path.indexOf('/') + 1).replace('/', '_'));
+            output.put("assets/" + options.namespace() + "/textures/item/" + name + ".png",
+                    Files.readAllBytes(file));
+            return options.namespace() + ":item/" + name;
+        }
+
+        private void convertFonts() throws IOException {
+            List<String> providers = new ArrayList<>();
+            for (Map.Entry<String, Path> entry : packFiles.entrySet()) {
+                String path = entry.getKey();
+                if (!path.matches("font/glyph_[0-9A-Fa-f]{2}\\.png")) {
+                    continue;
+                }
+                int page = Integer.parseInt(path.substring("font/glyph_".length(), path.length() - 4), 16);
+                if (page == 0) {
+                    continue;
+                }
+                String name = sanitise(path.substring("font/".length()));
+                Glyphs glyphs = trimmedGlyphs(entry.getValue());
+                if (glyphs == null) {
+                    note(path + " holds nothing to draw");
+                    continue;
+                }
+                output.put("assets/" + options.namespace() + "/textures/font/" + name, glyphs.page());
+                List<String> rows = new ArrayList<>();
+                for (int row = 0; row < 16; row++) {
+                    StringBuilder chars = new StringBuilder("\"");
+                    for (int column = 0; column < 16; column++) {
+                        chars.append(String.format("\\u%04x", page << 8 | row << 4 | column));
+                    }
+                    rows.add(chars.append('"').toString());
+                }
+                providers.add("{\"type\": \"bitmap\", \"file\": \"" + options.namespace() + ":font/" + name
+                        + "\", \"height\": " + glyphs.height() + ", \"ascent\": " + Math.min(8, glyphs.height()) + ", \"chars\": [" + String.join(", ", rows) + "]}");
+            }
+            if (!providers.isEmpty()) {
+                output.put("assets/minecraft/font/default.json",
+                        ("{\n  \"providers\": [\n    " + String.join(",\n    ", providers) + "\n  ]\n}\n")
+                                .getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        private record Glyphs(byte[] page, int height) {
+        }
+
+        private static Glyphs trimmedGlyphs(Path file) throws IOException {
+            BufferedImage page = ImageIO.read(file.toFile());
+            if (page == null) {
+                return null;
+            }
+            int width = page.getWidth() / 16;
+            int height = page.getHeight() / 16;
+            int left = width;
+            int top = height;
+            int right = -1;
+            int bottom = -1;
+            for (int y = 0; y < height * 16; y++) {
+                for (int x = 0; x < width * 16; x++) {
+                    if ((page.getRGB(x, y) >>> 24) != 0) {
+                        left = Math.min(left, x % width);
+                        right = Math.max(right, x % width);
+                        top = Math.min(top, y % height);
+                        bottom = Math.max(bottom, y % height);
+                    }
+                }
+            }
+            if (right < 0) {
+                return null;
+            }
+            int cut = right - left + 1;
+            int tall = bottom - top + 1;
+            BufferedImage trimmed = new BufferedImage(cut * 16, tall * 16, BufferedImage.TYPE_INT_ARGB);
+            for (int row = 0; row < 16; row++) {
+                for (int column = 0; column < 16; column++) {
+                    for (int y = 0; y < tall; y++) {
+                        for (int x = 0; x < cut; x++) {
+                            trimmed.setRGB(column * cut + x, row * tall + y,
+                                    page.getRGB(column * width + left + x, row * height + top + y));
+                        }
+                    }
+                }
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            ImageIO.write(trimmed, "png", bytes);
+            return new Glyphs(bytes.toByteArray(), tall);
         }
 
         // -- inputs ---------------------------------------------------------------------------
@@ -439,6 +864,12 @@ public final class GenerateJavaPackFromBedrock {
                 }
             }
             for (Path pack : options.resourcePacks()) {
+                try (Stream<Path> files = Files.walk(pack)) {
+                    for (Path file : files.filter(Files::isRegularFile).toList()) {
+                        packFiles.putIfAbsent(
+                                pack.relativize(file).toString().replace('\\', '/'), file);
+                    }
+                }
                 Path models = pack.resolve("models");
                 if (!Files.isDirectory(models)) {
                     continue;
@@ -447,6 +878,7 @@ public final class GenerateJavaPackFromBedrock {
                     for (Path file : files.filter(Files::isRegularFile)
                             .filter(path -> path.toString().endsWith(".json")).toList()) {
                         Object parsed = Json.parse(read(file));
+                        legacyGeometries(parsed);
                         Object list = Json.get(parsed, "minecraft:geometry");
                         if (!(list instanceof List<?> entries)) {
                             continue;
@@ -459,12 +891,34 @@ public final class GenerateJavaPackFromBedrock {
                         }
                     }
                 }
-                try (Stream<Path> files = Files.walk(pack)) {
-                    for (Path file : files.filter(Files::isRegularFile).toList()) {
-                        packFiles.putIfAbsent(
-                                pack.relativize(file).toString().replace('\\', '/'), file);
-                    }
+            }
+        }
+
+        private void legacyGeometries(Object parsed) {
+            if (!(parsed instanceof Map<?, ?> entries)) {
+                return;
+            }
+            for (Map.Entry<?, ?> entry : entries.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if (!key.startsWith("geometry.") || !(entry.getValue() instanceof Map<?, ?> body)) {
+                    continue;
                 }
+                int parent = key.indexOf(':');
+                String name = parent < 0 ? key : key.substring(0, parent);
+                Map<String, Object> description = new LinkedHashMap<>();
+                description.put("identifier", name);
+                if (body.get("texturewidth") != null) {
+                    description.put("texture_width", body.get("texturewidth"));
+                }
+                if (body.get("textureheight") != null) {
+                    description.put("texture_height", body.get("textureheight"));
+                }
+                Map<String, Object> geometry = new LinkedHashMap<>();
+                geometry.put("description", description);
+                if (body.get("bones") != null) {
+                    geometry.put("bones", body.get("bones"));
+                }
+                geometries.putIfAbsent(name, geometry);
             }
         }
 
@@ -590,7 +1044,11 @@ public final class GenerateJavaPackFromBedrock {
             for (Map<String, Object> state : block.expand()) {
                 Map<String, Object> components = block.componentsFor(state);
                 String geometry = geometryOf(components);
-                if (geometry == null || !geometries.containsKey(geometry)) {
+                if (geometry == null) {
+                    convertCube(block, state, components);
+                    continue;
+                }
+                if (!geometries.containsKey(geometry)) {
                     note(block.identifier() + " names the geometry " + geometry
                             + ", which no resource pack holds");
                     continue;
@@ -1990,6 +2448,7 @@ public final class GenerateJavaPackFromBedrock {
 
         /** Where a Bedrock entity's own origin - the point between its feet - lands in a Java model. */
         private static final double[] ENTITY_ORIGIN = {8, 8, 8};
+        private static final double[] HEAD_ORIGIN = {8, 4, 8};
 
         // -- output ---------------------------------------------------------------------------
 
