@@ -8084,7 +8084,9 @@ final class JavaPlaySession {
             actions.add(BedrockItemActions.craftGrindstone(plan.recipeNetId(), plan.times()));
         } else {
             actions.add(BedrockItemActions.craftRecipe(plan.recipeNetId(), plan.times()));
-            actions.add(BedrockItemActions.craftResults(plan.result(), plan.times()));
+            if (window.combiner().craft() != BedrockContainerWindow.Craft.STONECUTTER) {
+                actions.add(BedrockItemActions.craftResults(plan.result(), plan.times()));
+            }
         }
         Map<Integer, ItemData> spent = new LinkedHashMap<>();
         for (Map.Entry<Integer, Integer> spend : plan.spends().entrySet()) {
