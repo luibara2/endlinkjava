@@ -149,6 +149,17 @@ public final class Java776ServerboundDecoder {
         };
     }
 
+    private Serverbound decodeCreativeSlot(JavaPacketReader input) throws JavaProtocolException {
+        int slot = input.readShort();
+        int count = input.readVarInt();
+        int itemId = -1;
+        if (count > 0) {
+            itemId = input.readVarInt();
+            input.readRemaining();
+        }
+        return new Java776Packets.SetCreativeSlot(slot, itemId, Math.max(0, count));
+    }
+
     private Serverbound decodePlay(int packetId, JavaPacketReader input) throws JavaProtocolException {
         return switch (packetId) {
             case 0x00 -> decodeTeleportConfirm(input);
@@ -164,6 +175,7 @@ public final class Java776ServerboundDecoder {
             );
             case 0x0b -> new ChunkBatchReceived(effectiveChunkRate(input.readFloat()));
             case 0x12 -> decodeContainerClick(input);
+            case 0x38 -> decodeCreativeSlot(input);
             case 0x13 -> new ContainerClose(nonNegative(input.readVarInt(), "container id"));
             // A button inside a window. Its id is the game's own registration order, which in the
             // same read reproduces attack 0x01, container_click 0x12, container_close 0x13,

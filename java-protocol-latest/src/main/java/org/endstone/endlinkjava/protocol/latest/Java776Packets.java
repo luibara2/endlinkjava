@@ -476,6 +476,10 @@ public final class Java776Packets {
         }
     }
 
+    /** An item the creative inventory put into a slot of the player's own window. */
+    public record SetCreativeSlot(int slot, int itemId, int count) implements Serverbound {
+    }
+
     /** A click on a slot of an open window. */
     public record ContainerClick(
             int containerId,

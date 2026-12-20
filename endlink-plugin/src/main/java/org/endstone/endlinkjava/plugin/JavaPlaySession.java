@@ -2684,6 +2684,8 @@ final class JavaPlaySession {
             onJavaContainerButtonClick(button);
         } else if (packet instanceof Java776Packets.SignUpdate sign) {
             onJavaSignUpdate(sign);
+        } else if (packet instanceof Java776Packets.SetCreativeSlot creative) {
+            onJavaCreativeSlot(creative);
         } else if (packet instanceof UseItemOn use) {
             onJavaUseItemOn(use);
         } else if (packet instanceof Java776Packets.PlayerAction action) {
@@ -3376,6 +3378,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof GameRulesChangedPacket rules) {
             onClockChange(clocks -> clocks.applyGameRules(rules.getGameRules()));
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.CreativeContentPacket creative) {
+            onCreativeContent(creative);
             return;
         }
         if (packet instanceof MovePlayerPacket move) {
@@ -7717,6 +7723,52 @@ final class JavaPlaySession {
         handshake.queueInputFlag(PlayerAuthInputData.START_USING_ITEM);
         // Using something can consume it, and the client has already decided that it did.
         notePredictedInventoryChange();
+    }
+
+    private final Map<Integer, org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData>
+            creativeByJavaItem = new java.util.HashMap<>();
+
+    private void onCreativeContent(org.cloudburstmc.protocol.bedrock.packet.CreativeContentPacket packet) {
+        synchronized (bedrockLock) {
+            creativeByJavaItem.clear();
+            for (org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData entry
+                    : packet.getContents()) {
+                Optional<ItemStack> translated = inventory.translate(entry.getItem());
+                if (translated.isPresent()) {
+                    creativeByJavaItem.putIfAbsent(translated.get().itemId(), entry);
+                }
+            }
+        }
+    }
+
+    private void onJavaCreativeSlot(Java776Packets.SetCreativeSlot creative) {
+        if (!frontend.isOpen() || creative.itemId() < 0 || creative.count() <= 0) {
+            return;
+        }
+        org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData entry;
+        Optional<BedrockInventory.BedrockSlot> address;
+        int requestId;
+        synchronized (bedrockLock) {
+            entry = creativeByJavaItem.get(creative.itemId());
+            address = inventory.slotAddress(creative.slot());
+            ItemData current = inventory.rawItem(creative.slot());
+            if (entry == null || address.isEmpty() || (current != null && !current.isNull())) {
+                logOnce("creative slot refused",
+                        "could not give a creative item: known=" + (entry != null)
+                                + " slot=" + creative.slot() + " free=" + (current == null || current.isNull()));
+                return;
+            }
+            legacyRequestId = BedrockItemActions.nextLegacyRequestId(legacyRequestId);
+            requestId = legacyRequestId;
+        }
+        int count = Math.min(creative.count(), 64);
+        ItemData result = entry.getItem().toBuilder().count(count).netId(0).build();
+        frontend.sendToProxy(BedrockItemActions.request(requestId,
+                new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
+                        .CraftCreativeAction(entry.getNetId(), count),
+                BedrockItemActions.craftResults(result, count),
+                BedrockItemActions.transfer(count, BedrockItemActions.createdOutput(requestId),
+                        BedrockItemActions.slot(address.get().container(), address.get().slot(), 0))));
     }
 
     private void showLecternBook(int x, int y, int z, int hotbarSlot) {
