@@ -2648,6 +2648,9 @@ public final class PluginTestMain {
         check(new String(BedrockChatText.convert("§l§6VIP+", "").toNbt(),
                 java.nio.charset.StandardCharsets.ISO_8859_1).contains("bold"),
                 "a colour after bold keeps the bold, because only a reset clears it on Bedrock");
+        check(new String(org.endstone.endlinkjava.protocol.latest.Java776Text.literal("Name").toNbtUpright(),
+                java.nio.charset.StandardCharsets.ISO_8859_1).contains("italic"),
+                "an item name from the pack is written as not italic, which a custom name is not by default");
         check(!nbtTextOf(BedrockChatText.convert("§cred", "§eSteve")).contains("§"),
                 "no section sign reaches the client");
 

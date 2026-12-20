@@ -605,8 +605,10 @@ final class BedrockInventory implements JavaWindow {
             placeholders.add(backendIdentifier);
         }
         Java776Text name = BedrockItemText.displayName(item);
+        boolean upright = false;
         if (name == null && content.itemName(backendIdentifier) != null) {
             name = BedrockItemText.styled(content.itemName(backendIdentifier));
+            upright = true;
         }
         List<org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment> enchanted =
                 enchantments(item);
@@ -621,7 +623,8 @@ final class BedrockInventory implements JavaWindow {
                 content.itemModel(backendIdentifier),
                 enchanted,
                 wear(item),
-                extraOf(backendIdentifier)));
+                extraOf(backendIdentifier),
+                upright));
     }
 
     private org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra extraOf(

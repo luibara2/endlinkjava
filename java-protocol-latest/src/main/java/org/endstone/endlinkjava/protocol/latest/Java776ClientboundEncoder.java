@@ -3404,7 +3404,8 @@ public final class Java776ClientboundEncoder {
         // themselves, each named by its registry id and followed by its own value.
         output.writeVarInt(added).writeVarInt(0);
         if (item.customName() != null) {
-            output.writeVarInt(component(CUSTOM_NAME_COMPONENT)).writeBytes(item.customName().toNbt());
+            output.writeVarInt(component(CUSTOM_NAME_COMPONENT)).writeBytes(
+                    item.uprightName() ? item.customName().toNbtUpright() : item.customName().toNbt());
         }
         if (item.itemModel() != null) {
             output.writeVarInt(component(ITEM_MODEL_COMPONENT))
@@ -3661,7 +3662,20 @@ public final class Java776ClientboundEncoder {
             String itemModel,
             List<ItemEnchantment> enchantments,
             int damage,
-            ItemExtra extra) {
+            ItemExtra extra,
+            boolean uprightName) {
+        public ItemStack(
+                int itemId,
+                int count,
+                Java776Text customName,
+                List<Java776Text> lore,
+                String itemModel,
+                List<ItemEnchantment> enchantments,
+                int damage,
+                ItemExtra extra) {
+            this(itemId, count, customName, lore, itemModel, enchantments, damage, extra, false);
+        }
+
         public ItemStack(
                 int itemId,
                 int count,
@@ -3670,7 +3684,7 @@ public final class Java776ClientboundEncoder {
                 String itemModel,
                 List<ItemEnchantment> enchantments,
                 int damage) {
-            this(itemId, count, customName, lore, itemModel, enchantments, damage, null);
+            this(itemId, count, customName, lore, itemModel, enchantments, damage, null, false);
         }
 
         public ItemStack(int itemId, int count) {

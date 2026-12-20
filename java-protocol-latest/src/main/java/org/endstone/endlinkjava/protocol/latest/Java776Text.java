@@ -335,6 +335,20 @@ public final class Java776Text {
         return bytes.toByteArray();
     }
 
+    public byte[] toNbtUpright() throws JavaProtocolException {
+        if (italic) {
+            return toNbt();
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(128);
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            output.writeByte(10);
+            writeBody(output, true);
+        } catch (IOException exception) {
+            throw new JavaProtocolException("Unable to encode an NBT text component", exception);
+        }
+        return bytes.toByteArray();
+    }
+
     /** Whether this is text and nothing else: no style, no arguments and nothing after it. */
     private boolean isPlainLiteral() {
         return literal != null && color == null && font == null && extra.isEmpty()
@@ -342,6 +356,10 @@ public final class Java776Text {
     }
 
     private void writeBody(DataOutputStream output) throws IOException {
+        writeBody(output, false);
+    }
+
+    private void writeBody(DataOutputStream output, boolean upright) throws IOException {
         if (literal != null) {
             writeString(output, "type", "text");
             writeString(output, "text", literal);
@@ -363,6 +381,11 @@ public final class Java776Text {
         }
         writeFlag(output, "bold", bold);
         writeFlag(output, "italic", italic);
+        if (upright) {
+            output.writeByte(1);
+            output.writeUTF("italic");
+            output.writeByte(0);
+        }
         writeFlag(output, "underlined", underlined);
         writeFlag(output, "strikethrough", strikethrough);
         writeFlag(output, "obfuscated", obfuscated);
