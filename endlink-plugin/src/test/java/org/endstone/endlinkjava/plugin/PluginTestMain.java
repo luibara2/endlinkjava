@@ -391,6 +391,8 @@ public final class PluginTestMain {
         test("a block update waits for its column instead of building it", this::blockUpdatesWaitForQueuedColumns);
         test("a block entity's data waits for its column instead of building it",
                 this::blockEntitiesWaitForQueuedColumns);
+        test("a block event waits for its column instead of building it",
+                this::blockEventsWaitForQueuedColumns);
         test("a backend's latency probe is answered and a restated block costs nothing",
                 this::latencyProbeAndRestatedBlocks);
         test("a block of the backend's own placed while playing is drawn", this::liveCustomBlockUpdate);
@@ -4272,14 +4274,18 @@ public final class PluginTestMain {
     }
 
     private void blockUpdatesWaitForQueuedColumns() throws Exception {
-        changesWaitForQueuedColumns(false);
+        changesWaitForQueuedColumns(0);
     }
 
     private void blockEntitiesWaitForQueuedColumns() throws Exception {
-        changesWaitForQueuedColumns(true);
+        changesWaitForQueuedColumns(1);
     }
 
-    private void changesWaitForQueuedColumns(boolean blockEntities) throws Exception {
+    private void blockEventsWaitForQueuedColumns() throws Exception {
+        changesWaitForQueuedColumns(2);
+    }
+
+    private void changesWaitForQueuedColumns(int kind) throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
                 Client client = Client.connect(listener.localAddress())) {
@@ -4320,7 +4326,14 @@ public final class PluginTestMain {
             }
             for (int index = columns - updated; index < columns; index++) {
                 Vector3i at = Vector3i.from((index % 6 - 3) * 16 + 1, -60, (index / 6 - 2) * 16 + 1);
-                if (blockEntities) {
+                if (kind == 2) {
+                    org.cloudburstmc.protocol.bedrock.packet.BlockEventPacket event =
+                            new org.cloudburstmc.protocol.bedrock.packet.BlockEventPacket();
+                    event.setBlockPosition(at);
+                    event.setEventType(1);
+                    event.setEventData(1);
+                    acceptor.transport.get().sendToFrontend(event);
+                } else if (kind == 1) {
                     org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket data =
                             new org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket();
                     data.setBlockPosition(at);
@@ -4346,7 +4359,7 @@ public final class PluginTestMain {
             int arrived = 0;
             int updates = 0;
             boolean moved = false;
-            while (arrived < columns || updates < updated || !moved) {
+            while (arrived < columns || (kind != 2 && updates < updated) || !moved) {
                 JavaPacketReader packet = new JavaPacketReader(client.read(FRAME_BYTES));
                 int packetId = packet.readVarInt();
                 if (packetId == 0x48) {
@@ -4371,7 +4384,9 @@ public final class PluginTestMain {
             check(before < updated / 2,
                     "the updates did not each build their column ahead of the teleport, after " + before);
             equal(columns, arrived, "and every column still arrived");
-            equal(updated, updates, "and every update still arrived");
+            if (kind != 2) {
+                equal(updated, updates, "and every update still arrived");
+            }
         } finally {
             JavaPlaySession.columnBuildDelayMillis = 0;
         }

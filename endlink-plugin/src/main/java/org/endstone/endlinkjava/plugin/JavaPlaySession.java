@@ -10344,7 +10344,9 @@ final class JavaPlaySession {
         if (at == null) {
             return;
         }
-        buildColumnNow(chunkOf(at.getX()), chunkOf(at.getZ()));
+        if (holdUntilColumnIsBuilt(at.getX(), at.getZ(), () -> onBackendBlockEvent(packet))) {
+            return;
+        }
         int state = javaStateAt(at.getX(), at.getY(), at.getZ());
         if (liveBlockEntities.isNoteBlock(state)) {
             if (BedrockLiveBlockEntities.javaInstrument(packet.getEventType()).isPresent()) {
