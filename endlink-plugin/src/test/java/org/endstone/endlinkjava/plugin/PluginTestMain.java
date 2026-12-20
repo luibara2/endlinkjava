@@ -8379,7 +8379,23 @@ public final class PluginTestMain {
         check(riding.link(List.of(link(200, 100, EntityLinkData.Type.REMOVE))) && !riding.mounted(),
                 "dismounted");
 
+        org.endstone.endlinkjava.protocol.latest.Java776Facts facts =
+                org.endstone.endlinkjava.protocol.latest.Java776Facts.load();
+        for (int variant = 0; variant < 10; variant++) {
+            EntityDataMap wood = new EntityDataMap();
+            wood.putType(EntityDataTypes.VARIANT, variant);
+            for (String kind : List.of("minecraft:boat", "minecraft:chest_boat")) {
+                check(facts.entityTypeId(BedrockVehicles.javaBoat(kind, wood)).isPresent(),
+                        "boat " + kind + " " + variant);
+            }
+        }
+
         Java776ServerboundDecoder decoder = new Java776ServerboundDecoder();
+        java.nio.ByteBuffer move = java.nio.ByteBuffer.allocate(34);
+        move.put((byte) 0x22).putDouble(1.5).putDouble(64).putDouble(-3)
+                .putFloat(90F).putFloat(5F).put((byte) 1);
+        check(decoder.decode(JavaConnectionPhase.PLAY, move.array()).packet()
+                .equals(new Java776Packets.MoveVehicle(1.5, 64, -3, 90F, 5F, true)), "move_vehicle");
         byte[] paddle = {0x23, 1, 0};
         check(decoder.decode(JavaConnectionPhase.PLAY, paddle).packet()
                 .equals(new Java776Packets.PaddleBoat(true, false)), "paddle_boat");
