@@ -499,6 +499,8 @@ final class JavaPlaySession {
     private static final long LIGHT_SETTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long LIGHT_SETTLE_LATEST_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
     private static final int LIGHT_SETTLES_PER_PACKET = 4;
+    private static final int MAX_HOT_COLUMNS = 48;
+    private final java.util.LinkedHashSet<SentColumn> hotColumns = new java.util.LinkedHashSet<>();
     private final java.util.LinkedHashSet<Long> lightDirty = new java.util.LinkedHashSet<>();
     private long lastColumnArrivedAt;
     private long lightDirtySince;
@@ -2096,6 +2098,7 @@ final class JavaPlaySession {
     private static final class SentColumn {
         private int[][] open;
         private PackedColumn packed;
+        private int[][] hot;
         /** One bit per side whose seam has been settled against a delivered neighbour. */
         private int settled;
 
@@ -2115,12 +2118,28 @@ final class JavaPlaySession {
         }
 
         private int[][] around(int section) {
-            return open != null ? open : packed.unpack(section - 1, section + 1);
+            if (open != null) {
+                return open;
+            }
+            if (hot == null) {
+                hot = new int[packed.sectionCount()][];
+            }
+            int[][] view = new int[hot.length][];
+            for (int index = Math.max(0, section - 1); index <= Math.min(hot.length - 1, section + 1); index++) {
+                if (hot[index] == null) {
+                    hot[index] = packed.unpackSection(index);
+                }
+                view[index] = hot[index];
+            }
+            return view;
         }
 
         private void store(int section, int offset, int state, int air) {
             if (open == null && packed.holds(section)) {
                 packed.set(section, offset, state);
+                if (hot != null && section < hot.length && hot[section] != null) {
+                    hot[section][offset] = state;
+                }
                 return;
             }
             int[][] blocks = modify();
@@ -2142,6 +2161,7 @@ final class JavaPlaySession {
             if (open == null) {
                 open = packed.unpack();
                 packed = null;
+                hot = null;
             }
             return open;
         }
@@ -2150,6 +2170,7 @@ final class JavaPlaySession {
             if (open != null) {
                 packed = PackedColumn.of(open);
                 open = null;
+                hot = null;
             }
         }
     }
@@ -6226,6 +6247,7 @@ final class JavaPlaySession {
         timedBreak = null;
         synchronized (sentColumns) {
             sentColumns.clear();
+            hotColumns.clear();
             lightDirty.clear();
         }
         synchronized (bedrockColumns) {
@@ -10104,7 +10126,20 @@ final class JavaPlaySession {
 
     private int[][] sectionsAround(int chunkX, int chunkZ, int section) {
         SentColumn sent = sentColumns.get(columnKey(chunkX, chunkZ));
-        return sent == null ? null : sent.around(section);
+        if (sent == null) {
+            return null;
+        }
+        int[][] sections = sent.around(section);
+        if (sent.hot != null) {
+            hotColumns.remove(sent);
+            hotColumns.add(sent);
+            while (hotColumns.size() > MAX_HOT_COLUMNS) {
+                java.util.Iterator<SentColumn> eldest = hotColumns.iterator();
+                eldest.next().hot = null;
+                eldest.remove();
+            }
+        }
+        return sections;
     }
 
     private void storeSent(int x, int localY, int z, int state) {

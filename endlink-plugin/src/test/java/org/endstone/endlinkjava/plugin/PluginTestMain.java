@@ -439,6 +439,8 @@ public final class PluginTestMain {
                 this::viewRadiusFollowsClientCapAndGrant);
         test("a packed column reads and changes as the one it was made from",
                 this::packedColumnKeepsItsBlocks);
+        test("a packed column changes a block without repacking its section",
+                this::packedColumnChangesInPlace);
         test("a column the backend stops publishing is unloaded", this::unpublishedColumnsAreForgotten);
         test("a block the backend changed reaches the client",
                 this::backendBlockUpdatesReachTheClient);
@@ -7386,6 +7388,35 @@ public final class PluginTestMain {
         equal(0, packed.get(0, 0), "an empty section reads as nothing");
         check(PackedColumn.of(new int[][] {blocks[2]}).bytes() <= 37 * 4 + 4096 / 10 * 8 + 8,
                 "a section of 37 kinds packs to six bits a block");
+    }
+
+    private void packedColumnChangesInPlace() {
+        java.util.Random random = new java.util.Random(7);
+        int[][] reference = new int[3][];
+        reference[0] = new int[4096];
+        reference[1] = new int[4096];
+        Arrays.fill(reference[1], 11);
+        PackedColumn packed = PackedColumn.of(new int[][] {reference[0].clone(), reference[1].clone(), null});
+        int[] widths = {1, 2, 5, 40, 300, 3000};
+        for (int width : widths) {
+            for (int step = 0; step < 4000; step++) {
+                int section = random.nextInt(2);
+                int offset = random.nextInt(4096);
+                int value = random.nextInt(width) * 17 - 3;
+                packed.set(section, offset, value);
+                reference[section][offset] = value;
+            }
+            int[][] now = packed.unpack();
+            check(Arrays.equals(reference[0], now[0]), "section 0 after " + width + " kinds");
+            check(Arrays.equals(reference[1], now[1]), "section 1 after " + width + " kinds");
+            check(now[2] == null, "an empty section stays empty after " + width + " kinds");
+        }
+        long started = System.nanoTime();
+        for (int index = 0; index < 20_000; index++) {
+            packed.set(1, index % 4096, index % 3000);
+        }
+        long millis = (System.nanoTime() - started) / 1_000_000L;
+        check(millis < 400, "twenty thousand block changes in packed sections took " + millis + " ms");
     }
 
     private void unpublishedColumnsAreForgotten() throws Exception {

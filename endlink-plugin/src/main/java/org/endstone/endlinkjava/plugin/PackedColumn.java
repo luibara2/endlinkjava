@@ -37,6 +37,15 @@ final class PackedColumn {
         return blocks;
     }
 
+    synchronized int sectionCount() {
+        return sections.length;
+    }
+
+    synchronized int[] unpackSection(int section) {
+        return section < 0 || section >= sections.length || sections[section] == null
+                ? null : sections[section].unpack();
+    }
+
     synchronized boolean holds(int section) {
         return section >= 0 && section < sections.length && sections[section] != null;
     }
@@ -51,9 +60,7 @@ final class PackedColumn {
                 || sections[section].get(offset) == value) {
             return;
         }
-        int[] blocks = sections[section].unpack();
-        blocks[offset] = value;
-        sections[section] = Section.of(blocks);
+        sections[section].set(offset, value);
     }
 
     synchronized long bytes() {
@@ -66,7 +73,21 @@ final class PackedColumn {
         return total;
     }
 
-    private record Section(int size, int bits, int[] palette, long[] data) {
+    private static final class Section {
+        private final int size;
+        private int bits;
+        private int[] palette;
+        private int count;
+        private long[] data;
+
+        private Section(int size, int bits, int[] palette, int count, long[] data) {
+            this.size = size;
+            this.bits = bits;
+            this.palette = palette;
+            this.count = count;
+            this.data = data;
+        }
+
         static Section of(int[] blocks) {
             int[] palette = new int[16];
             int[] entries = new int[blocks.length];
@@ -91,14 +112,14 @@ final class PackedColumn {
             palette = Arrays.copyOf(palette, count);
             int bits = 32 - Integer.numberOfLeadingZeros(count - 1);
             if (bits == 0) {
-                return new Section(blocks.length, 0, palette, new long[0]);
+                return new Section(blocks.length, 0, palette, count, new long[0]);
             }
             int perWord = 64 / bits;
             long[] data = new long[(blocks.length + perWord - 1) / perWord];
             for (int index = 0; index < blocks.length; index++) {
                 data[index / perWord] |= (long) entries[index] << (index % perWord * bits);
             }
-            return new Section(blocks.length, bits, palette, data);
+            return new Section(blocks.length, bits, palette, count, data);
         }
 
         int get(int offset) {
@@ -107,6 +128,46 @@ final class PackedColumn {
             }
             int perWord = 64 / bits;
             return palette[(int) (data[offset / perWord] >>> (offset % perWord * bits)) & ((1 << bits) - 1)];
+        }
+
+        void set(int offset, int value) {
+            int entry = 0;
+            while (entry < count && palette[entry] != value) {
+                entry++;
+            }
+            if (entry == count) {
+                if (count == palette.length) {
+                    palette = Arrays.copyOf(palette, Math.max(2, count * 2));
+                }
+                palette[count++] = value;
+                int needed = 32 - Integer.numberOfLeadingZeros(count - 1);
+                if (needed > bits) {
+                    widen(needed);
+                }
+            }
+            if (bits == 0) {
+                return;
+            }
+            int perWord = 64 / bits;
+            int word = offset / perWord;
+            int shift = offset % perWord * bits;
+            long mask = (1L << bits) - 1;
+            data[word] = data[word] & ~(mask << shift) | (long) entry << shift;
+        }
+
+        private void widen(int newBits) {
+            int perWord = 64 / newBits;
+            long[] widened = new long[(size + perWord - 1) / perWord];
+            for (int index = 0; index < size; index++) {
+                int entry = 0;
+                if (bits != 0) {
+                    int oldPerWord = 64 / bits;
+                    entry = (int) (data[index / oldPerWord] >>> (index % oldPerWord * bits)) & ((1 << bits) - 1);
+                }
+                widened[index / perWord] |= (long) entry << (index % perWord * newBits);
+            }
+            data = widened;
+            bits = newBits;
         }
 
         int[] unpack() {
