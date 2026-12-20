@@ -29,6 +29,9 @@ import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAdventureSettingsPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdatePlayerGameTypePacket;
+import org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket;
+import org.cloudburstmc.protocol.bedrock.packet.BlockEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.OpenSignPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
 import org.cloudburstmc.protocol.bedrock.data.BlockChangeEntry;
@@ -699,6 +702,11 @@ final class JavaPlaySession {
     private volatile BedrockDimension dimension;
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
+    private final BedrockLiveBlockEntities liveBlockEntities;
+    private volatile String[][] signShown;
+    private volatile boolean noteActionsSeen;
+    private static final Set<String> STATE_ONLY_BLOCK_ENTITIES = Set.of("Bed", "FlowerPot");
+    private static final int BEDROCK_LID_EVENT = 1;
     /** What the operator says the backend's own content should look like. Never null. */
     private final EndlinkJavaContent content;
     /** What the backend's own entity types declare as properties, learnt at join. */
@@ -1078,6 +1086,7 @@ final class JavaPlaySession {
                 System::nanoTime);
         this.educationBlocks = BedrockEducationBlocks.from(facts);
         this.blockEntities = new BedrockBlockEntities(facts);
+        this.liveBlockEntities = new BedrockLiveBlockEntities(airStateId);
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
                 airStateId,
@@ -1594,6 +1603,7 @@ final class JavaPlaySession {
             // world is squared off and every fence line is a row of separate posts. Stairs go first:
             // whether a fence reaches out to a stair depends on the face that stair's corner leaves.
             long stagedAt = System.nanoTime();
+            liveBlockEntities.adjustColumn(decoded, bedrockBlockEntities, bedrockDimension.minimumY());
             ColumnNeighbourhood around = neighbourhood(chunkX, chunkZ, decoded);
             StairShapes.resolve(around, facts.blockStates());
             // The same neighbourhood: it holds references to the sections rather than copies of
@@ -1909,7 +1919,7 @@ final class JavaPlaySession {
                 Optional<BlockEntity> entity = blockEntities.translate(tag);
                 if (entity.isPresent()) {
                     translated.add(entity.get());
-                } else {
+                } else if (!STATE_ONLY_BLOCK_ENTITIES.contains(tag.getString("id", ""))) {
                     // Naming the id is what makes the next invisible block a five-minute problem
                     // rather than a hunt: it is either a block entity Java draws from its model, or
                     // one nothing here knows about yet.
@@ -2364,6 +2374,8 @@ final class JavaPlaySession {
             onJavaSelectTrade(trade.index());
         } else if (packet instanceof Java776Packets.ContainerButtonClick button) {
             onJavaContainerButtonClick(button);
+        } else if (packet instanceof Java776Packets.SignUpdate sign) {
+            onJavaSignUpdate(sign);
         } else if (packet instanceof UseItemOn use) {
             onJavaUseItemOn(use);
         } else if (packet instanceof Java776Packets.PlayerAction action) {
@@ -3013,6 +3025,18 @@ final class JavaPlaySession {
         }
         if (packet instanceof SetEntityMotionPacket motion) {
             onBackendVelocity(motion);
+            return;
+        }
+        if (packet instanceof BlockEntityDataPacket blockEntity) {
+            onBackendBlockEntity(blockEntity);
+            return;
+        }
+        if (packet instanceof BlockEventPacket blockEvent) {
+            onBackendBlockEvent(blockEvent);
+            return;
+        }
+        if (packet instanceof OpenSignPacket openSign) {
+            onBackendOpenSign(openSign);
             return;
         }
         if (packet instanceof UpdateBlockPacket blockUpdate) {
@@ -5806,6 +5830,7 @@ final class JavaPlaySession {
             pendingColumns.clear();
             deferredColumns.clear();
         }
+        liveBlockEntities.clear();
         synchronized (sentColumns) {
             sentColumns.clear();
             lightDirty.clear();
@@ -9382,6 +9407,9 @@ final class JavaPlaySession {
         if (state == BedrockBlockMapping.UNMAPPED) {
             state = educationState(runtimeId);
         }
+        if (state != BedrockBlockMapping.UNMAPPED) {
+            state = liveBlockEntities.adjust(x, y, z, state);
+        }
         // A backend restating a block it already sent is not a change, and the Java client already
         // holds it. PowerNukkitX's SkyGen does this for the blocks around its generators every few
         // ticks: 36,308 of 36,731 block updates in half a minute named a state the client already
@@ -9414,6 +9442,7 @@ final class JavaPlaySession {
                 channel.write(encoder.blockUpdate(x, lowerY, z, door[0]));
                 channel.write(encoder.blockUpdate(x, lowerY + 1, z, door[1]));
             }
+            sendBlockEntityData(x, y, z);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver a block update: " + exception);
         }
@@ -9434,6 +9463,111 @@ final class JavaPlaySession {
         }
         int[] halves = upper ? doors.doorHalves(partner, state) : doors.doorHalves(state, partner);
         return new int[] {halves[0], halves[1], upper ? y - 1 : y};
+    }
+
+    private void onBackendBlockEntity(BlockEntityDataPacket packet) {
+        Vector3i at = packet.getBlockPosition();
+        NbtMap data = packet.getData();
+        if (at == null || data == null) {
+            return;
+        }
+        NbtMap tag = data.toBuilder()
+                .putInt("x", at.getX())
+                .putInt("y", at.getY())
+                .putInt("z", at.getZ())
+                .build();
+        rememberChestlike(tag);
+        liveBlockEntities.remember(at.getX(), at.getY(), at.getZ(), tag);
+        int runtimeId = bedrockIdAt(at.getX(), at.getY(), at.getZ());
+        if (runtimeId != 0) {
+            writeBlockUpdate(at.getX(), at.getY(), at.getZ(), runtimeId);
+        }
+        sendBlockEntityData(at.getX(), at.getY(), at.getZ());
+        liveBlockEntities.bell(at.getX(), at.getY(), at.getZ(), tag)
+                .ifPresent(action -> sendBlockEvent(at, action.action(), action.parameter()));
+    }
+
+    private void sendBlockEntityData(int x, int y, int z) {
+        Optional<NbtMap> tag = liveBlockEntities.tag(x, y, z);
+        if (tag.isEmpty()) {
+            return;
+        }
+        try {
+            Optional<BlockEntity> entity = blockEntities.translate(tag.get());
+            if (entity.isPresent() && BedrockBlockEntities.hasData(entity.get())) {
+                channel.write(encoder.blockEntityData(x, y, z, entity.get().typeId(), entity.get().nbt()));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver block entity data: " + exception);
+        }
+    }
+
+    private int javaStateAt(int x, int y, int z) {
+        int runtimeId = bedrockIdAt(x, y, z);
+        return runtimeId == 0 ? BedrockBlockMapping.UNMAPPED
+                : blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+    }
+
+    private void onBackendBlockEvent(BlockEventPacket packet) {
+        Vector3i at = packet.getBlockPosition();
+        if (at == null) {
+            return;
+        }
+        int state = javaStateAt(at.getX(), at.getY(), at.getZ());
+        if (liveBlockEntities.isNoteBlock(state)) {
+            if (BedrockLiveBlockEntities.javaInstrument(packet.getEventType()).isPresent()) {
+                try {
+                    channel.write(encoder.blockUpdate(at.getX(), at.getY(), at.getZ(),
+                            liveBlockEntities.noteState(state, packet.getEventType(), packet.getEventData())));
+                    sendBlockEvent(at, 0, 0);
+                    noteActionsSeen = true;
+                } catch (IOException | RuntimeException exception) {
+                    safeLog("Could not deliver a note: " + exception);
+                }
+            }
+            return;
+        }
+        if (packet.getEventType() == BEDROCK_LID_EVENT
+                && liveBlockEntities.hasLid(at.getX(), at.getY(), at.getZ())) {
+            sendBlockEvent(at, 1, packet.getEventData() > 0 ? 1 : 0);
+        }
+    }
+
+    private void sendBlockEvent(Vector3i at, int action, int parameter) {
+        try {
+            channel.write(encoder.blockEvent(at.getX(), at.getY(), at.getZ(), action, parameter));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a block action: " + exception);
+        }
+    }
+
+    private boolean isNoteBlockSound(Vector3f at) {
+        return noteActionsSeen && at != null && liveBlockEntities.isNoteBlock(javaStateAt(
+                (int) Math.floor(at.getX()), (int) Math.floor(at.getY()), (int) Math.floor(at.getZ())));
+    }
+
+    private void onBackendOpenSign(OpenSignPacket packet) {
+        Vector3i at = packet.getPosition();
+        if (at == null) {
+            return;
+        }
+        try {
+            signShown = liveBlockEntities.shownSignLines(at.getX(), at.getY(), at.getZ());
+            channel.write(encoder.openSignEditor(at.getX(), at.getY(), at.getZ(), packet.isFrontSide()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not open the sign editor: " + exception);
+        }
+    }
+
+    private void onJavaSignUpdate(Java776Packets.SignUpdate sign) {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        BlockEntityDataPacket packet = new BlockEntityDataPacket();
+        packet.setBlockPosition(Vector3i.from(sign.x(), sign.y(), sign.z()));
+        packet.setData(liveBlockEntities.editedSign(
+                sign.x(), sign.y(), sign.z(), sign.front(), sign.lines(), signShown));
+        frontend.sendToProxy(packet);
     }
 
     /**
@@ -10083,6 +10217,9 @@ final class JavaPlaySession {
      */
     private void onBackendSound(LevelSoundEventPacket packet) {
         String event = packet.getSound() == null ? null : packet.getSound().name();
+        if ("NOTE".equals(event) && isNoteBlockSound(packet.getPosition())) {
+            return;
+        }
         Optional<BedrockSounds.Sound> sound = BedrockSounds.forEvent(event);
         if (sound.isEmpty()) {
             // Named rather than counted: this is the list of what would be worth adding next. The
@@ -10130,6 +10267,10 @@ final class JavaPlaySession {
      * cross. The ones that can are Bedrock's own dotted names.
      */
     private void onBackendNamedSound(PlaySoundPacket packet) {
+        if (packet.getSound() != null && packet.getSound().startsWith("note.")
+                && isNoteBlockSound(packet.getPosition())) {
+            return;
+        }
         Optional<BedrockSounds.Sound> sound = BedrockSounds.forName(packet.getSound());
         if (sound.isEmpty()) {
             logOnce("named sound " + packet.getSound(),

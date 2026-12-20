@@ -557,6 +557,27 @@ public final class Java776ClientboundEncoder {
                 .writeVarInt(wire.blockState(blockStateId)));
     }
 
+    public byte[] blockEntityData(int x, int y, int z, int typeId, byte[] nbt) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x06, output -> output
+                .writeLong(blockPosition(x, y, z))
+                .writeVarInt(wire.blockEntityType(typeId))
+                .writeBytes(nbt));
+    }
+
+    public byte[] blockEvent(int x, int y, int z, int action, int parameter) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x07, output -> output
+                .writeLong(blockPosition(x, y, z))
+                .writeByte(action)
+                .writeByte(parameter)
+                .writeVarInt(0));
+    }
+
+    public byte[] openSignEditor(int x, int y, int z, boolean front) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x3c, output -> output
+                .writeLong(blockPosition(x, y, z))
+                .writeBoolean(front));
+    }
+
     /**
      * Block Changed Ack {@code 0x04}: the answer to a sequence the client attached to an interaction.
      *

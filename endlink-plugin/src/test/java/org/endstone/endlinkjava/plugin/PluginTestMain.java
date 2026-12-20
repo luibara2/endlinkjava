@@ -225,6 +225,60 @@ public final class PluginTestMain {
 
     private int passed;
 
+    private void blockEntityStates() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        int air = facts.requireBlockStateId("minecraft:air");
+        BedrockLiveBlockEntities live = new BedrockLiveBlockEntities(air);
+        live.remember(1, 2, 3, NbtMap.builder().putString("id", "Banner").putInt("Base", 1).build());
+        equal(13239 + 2, live.adjust(1, 2, 3, 13183 + 2), "a red wall banner keeps its facing");
+        equal(13151 + 8, live.adjust(1, 2, 3, 12927 + 8), "a red standing banner keeps its rotation");
+        live.remember(4, 2, 3, NbtMap.builder().putString("id", "Bed").putByte("color", (byte) 1).build());
+        equal(1947 + 5, live.adjust(4, 2, 3, 1931 + 5), "a bed takes its colour from the block entity");
+        live.remember(5, 2, 3, NbtMap.builder().putString("id", "FlowerPot")
+                .putCompound("PlantBlock", NbtMap.builder().putString("name", "minecraft:poppy").build())
+                .build());
+        equal(10643, live.adjust(5, 2, 3, 10629), "a pot with a poppy is the potted poppy");
+        equal(air, live.adjust(5, 2, 3, air), "a broken pot is air");
+        equal(10629, live.adjust(5, 2, 3, 10629), "and what was in it is forgotten");
+        live.remember(6, 2, 3, NbtMap.builder().putString("id", "Skull").putFloat("Rotation", 90F).build());
+        equal(10931 + 4, live.adjust(6, 2, 3, 10931), "a skull turns with its block entity");
+        live.remember(7, 2, 3, NbtMap.builder().putString("id", "ShulkerBox").putByte("facing", (byte) 2).build());
+        equal(14864, live.adjust(7, 2, 3, 14868), "a shulker box faces where its block entity says");
+        live.remember(9, 2, 3, NbtMap.builder().putString("id", "Chest").build());
+        check(live.hasLid(9, 2, 3) && !live.hasLid(1, 2, 3), "only a lidded block opens");
+        equal(582 + 6 * 50 + 7 * 2, live.noteState(582, 5, 7), "Bedrock's glockenspiel is Java's bell");
+        NbtMap ring = NbtMap.builder().putString("id", "Bell").putBoolean("Ringing", true)
+                .putInt("Direction", 2).putInt("Ticks", 0).build();
+        equal(2, live.bell(8, 2, 3, ring).orElseThrow().parameter(), "a bell hit from the north");
+    }
+
+    private void blockEntityData() throws Exception {
+        BedrockBlockEntities translator = new BedrockBlockEntities(Java776Facts.load());
+        Java776Chunk.BlockEntity banner = translator.translate(NbtMap.builder()
+                .putString("id", "Banner")
+                .putList("Patterns", NbtType.COMPOUND, List.of(NbtMap.builder()
+                        .putString("Pattern", "bs").putInt("Color", 1).build()))
+                .build()).orElseThrow();
+        String written = new String(banner.nbt(), StandardCharsets.ISO_8859_1);
+        check(written.contains("minecraft:stripe_bottom") && written.contains("red"),
+                "a banner layer is named the Java way");
+        check(!BedrockBlockEntities.hasData(translator.translate(
+                NbtMap.builder().putString("id", "Chest").build()).orElseThrow()),
+                "a chest has nothing to send after it exists");
+    }
+
+    private void signEdit() throws Exception {
+        BedrockLiveBlockEntities live = new BedrockLiveBlockEntities(0);
+        live.remember(1, 2, 3, NbtMap.builder().putString("id", "Sign")
+                .putCompound("FrontText", NbtMap.builder().putString("Text", "old").build())
+                .putCompound("BackText", NbtMap.builder().putString("Text", "back").build())
+                .build());
+        NbtMap edited = live.editedSign(1, 2, 3, true, List.of("new", "text", "", ""),
+                live.shownSignLines(1, 2, 3));
+        equal("new\ntext", edited.getCompound("FrontText").getString("Text"), "the edited face");
+        equal("back", edited.getCompound("BackText").getString("Text"), "the other face");
+    }
+
     public static void main(String[] arguments) throws Exception {
         new PluginTestMain().runAll();
     }
@@ -238,6 +292,9 @@ public final class PluginTestMain {
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);
         test("sign text wraps at the sign width like Bedrock", this::signWrap);
         test("Bedrock language lines become Java fallback formats", this::bedrockLang);
+        test("block entity data picks the Java state", this::blockEntityStates);
+        test("live block entity data becomes Java NBT", this::blockEntityData);
+        test("an edited sign keeps the face that was not touched", this::signEdit);
         test("status and ping round trip over a real socket", this::statusRoundTrip);
         test("absolute handshake deadline defeats slow trickle", this::slowHandshakeDeadline);
         test("per-address connection admission rejects socket floods", this::perAddressConnectionBound);

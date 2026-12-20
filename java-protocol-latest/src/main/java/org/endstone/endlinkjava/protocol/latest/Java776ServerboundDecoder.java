@@ -222,6 +222,7 @@ public final class Java776ServerboundDecoder {
             case 0x2b -> new PlayerInput(inputFlags(input.readUnsignedByte()));
             case 0x2c -> new PlayerLoaded();
             case 0x35 -> new HeldSlot(range(input.readShort(), 0, 8, "hotbar slot"));
+            case 0x3d -> decodeSignUpdate(input);
             case 0x3f -> new Swing(hand(input.readVarInt()));
             case 0x42 -> decodeUseItemOn(input);
             case 0x44 -> decodeCustomClickAction(input);
@@ -619,6 +620,14 @@ public final class Java776ServerboundDecoder {
     /** One fifteen-bit component as the fraction of the scale it stands for, from -1 to 1. */
     private static double unpackLowPrecision(long bits) {
         return Math.min(bits & 0x7FFF, LOW_PRECISION_STEPS) * 2.0 / LOW_PRECISION_STEPS - 1.0;
+    }
+
+    private Java776Packets.SignUpdate decodeSignUpdate(JavaPacketReader input) throws JavaProtocolException {
+        long packed = input.readLong();
+        boolean front = input.readBoolean();
+        return new Java776Packets.SignUpdate(blockX(packed), blockY(packed), blockZ(packed), front,
+                List.of(input.readString(384), input.readString(384),
+                        input.readString(384), input.readString(384)));
     }
 
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */
