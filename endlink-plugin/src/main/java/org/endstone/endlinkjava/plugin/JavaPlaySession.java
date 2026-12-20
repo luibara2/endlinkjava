@@ -646,6 +646,7 @@ final class JavaPlaySession {
 
     private volatile boolean joined;
     private volatile boolean terrainReady;
+    private Vector3f arrivedAt;
     /** Whether the player has been told what they are known as, which is worth saying once. */
     private volatile boolean announced;
     /**
@@ -2175,6 +2176,7 @@ final class JavaPlaySession {
         }
         terrainReady = true;
         channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
+        liftIfSunk();
         worldEvents.worldEntered();
         if (arrivingInBackendWorld) {
             // The backend is told the same thing at the same moment: the loading screen it was told
@@ -2187,6 +2189,24 @@ final class JavaPlaySession {
             // Said on arrival, not on every world the player is sent to afterwards.
             announced = true;
             sendSystemMessage("EndlinkJava: connected as " + prefixedName() + ".");
+        }
+    }
+
+    private void liftIfSunk() throws IOException {
+        synchronized (positionLock) {
+            Vector3f arrival = arrivedAt;
+            arrivedAt = null;
+            if (arrival == null || y >= arrival.getY() - 0.01
+                    || Math.abs(x - arrival.getX()) > 0.01 || Math.abs(z - arrival.getZ()) > 0.01) {
+                return;
+            }
+            y = arrival.getY();
+            teleportAcknowledged = false;
+            int teleportId = nextTeleportId();
+            pendingTeleportId = teleportId;
+            channel.write(encoder.positionAndLook(teleportId, x, y, z, 0, 0, 0, yaw, pitch, 0));
+            traceTeleport("sent " + teleportId + " (back up to where the world change put them)");
+            handshake.resettle(x, y + BEDROCK_EYE_HEIGHT, z);
         }
     }
 
@@ -6116,6 +6136,7 @@ final class JavaPlaySession {
             x = newX;
             y = feetY;
             z = newZ;
+            arrivedAt = Vector3f.from(newX, feetY, newZ);
             // The client is on a loading screen and has no world to be in yet, so nothing it says
             // about where it is may be believed until it has answered this.
             teleportAcknowledged = false;
