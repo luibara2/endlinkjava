@@ -7812,6 +7812,9 @@ final class JavaPlaySession {
         Vector3i block = Vector3i.from(action.blockX(), action.blockY(), action.blockZ());
         switch (action.action()) {
             case START_DESTROY_BLOCK -> {
+                if (block.equals(timedBreak)) {
+                    return;
+                }
                 startTimedBreak(block, action.face());
                 worldEvents.startBreaking(block);
                 handshake.queueBlockAction(PlayerActionType.START_BREAK, block, action.face());
@@ -7823,7 +7826,11 @@ final class JavaPlaySession {
             }
             case STOP_DESTROY_BLOCK -> {
                 if (block.equals(timedBreak)) {
-                    return;
+                    if (System.nanoTime() - timedBreakAt < 0) {
+                        restoreUnfinishedBreak(block);
+                        return;
+                    }
+                    timedBreak = null;
                 }
                 worldEvents.stopBreaking(block, true);
                 handshake.queueBlockAction(PlayerActionType.STOP_BREAK, block, action.face());
@@ -10213,6 +10220,20 @@ final class JavaPlaySession {
             timedBreakFace = face;
             timedBreakAt = System.nanoTime() + (long) (seconds * 1_000_000_000L);
         }
+    }
+
+    private void restoreUnfinishedBreak(Vector3i at) {
+        int runtimeId = bedrockIdAt(at.getX(), at.getY(), at.getZ());
+        int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        if (state == BedrockBlockMapping.UNMAPPED) {
+            state = javaStateForCustomBlock(runtimeId);
+        }
+        try {
+            channel.write(encoder.blockUpdate(at.getX(), at.getY(), at.getZ(), state));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not put a block back while it is still being broken: " + exception);
+        }
+        releaseHeldAck(at.getX(), at.getY(), at.getZ());
     }
 
     private void settleTimedBreak() {

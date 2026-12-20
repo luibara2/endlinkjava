@@ -436,7 +436,6 @@ public final class GenerateJavaPackFromBedrock {
                     + " Java block state.");
         }
 
-        private static final String CUBE_SHELL_BLOCK = "minecraft:glass";
         private Map<String, JavaBlockStates.Block> javaBlocks = Map.of();
         private final Map<String, Map<String, String>> blockTextures = new LinkedHashMap<>();
 
@@ -516,7 +515,7 @@ public final class GenerateJavaPackFromBedrock {
             output.put("assets/" + options.namespace() + "/items/" + name + ".json", itemDefinition(
                     options.namespace() + ":block/" + name));
             mappingLines.add("block." + described + " = "
-                    + (hasCollision(components) ? defaultStateOf(javaBlocks, CUBE_SHELL_BLOCK) : NO_COLLISION_BLOCK));
+                    + (hasCollision(components) ? collisionState : NO_COLLISION_BLOCK));
             mappingLines.add("block-model." + described + " = " + options.namespace() + ":" + name);
         }
 
