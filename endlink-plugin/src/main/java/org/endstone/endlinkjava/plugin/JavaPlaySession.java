@@ -9,6 +9,7 @@ import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputMessage;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SetEntityLinkPacket;
 import io.netty.buffer.ByteBuf;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
@@ -585,6 +586,7 @@ final class JavaPlaySession {
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
     private final BedrockTabList tabList = new BedrockTabList();
     private final BedrockEntityTracker entities = new BedrockEntityTracker(JAVA_ENTITY_ID);
+    private final BedrockRiding riding;
     /**
      * The scoreboard team each listed player is put in to draw their backend name tag above their
      * head, guarded by {@link #bedrockLock}.
@@ -1081,6 +1083,10 @@ final class JavaPlaySession {
         this.itemDisplayEntityType = facts.entityTypeId("minecraft:item_display");
         this.inventory = new BedrockInventory(facts, content, this::safeLog);
         this.clocks = new BedrockWorldClocks(facts.catalog());
+        this.riding = new BedrockRiding(bedrockLock, entities, encoder, JAVA_ENTITY_ID,
+                () -> bedrockUniqueEntityId, () -> joined, channel::write,
+                frontend::sendToProxy, this::safeLog);
+        handshake.vehicleInput(riding::decorate);
     }
 
     /**
@@ -2311,7 +2317,13 @@ final class JavaPlaySession {
             synchronized (positionLock) {
                 heldKeys = BedrockMovementInput.Keys.of(input.flags());
             }
+            riding.sneak(BedrockMovementInput.Keys.of(input.flags()).sneak());
             logOnce("player input", "is reading the Java client's own keys");
+        } else if (packet instanceof Java776Packets.MoveVehicle vehicle) {
+            riding.drive(vehicle.x(), vehicle.y(), vehicle.z(), vehicle.yaw(), vehicle.pitch(),
+                    vehicle.onGround());
+        } else if (packet instanceof Java776Packets.PaddleBoat paddle) {
+            riding.paddle(paddle.left(), paddle.right());
         } else if (packet instanceof HeldSlot held) {
             onJavaHeldSlot(held.slot());
         } else if (packet instanceof Swing swing) {
@@ -2494,9 +2506,17 @@ final class JavaPlaySession {
         }
         boolean letGo;
         String report;
+        double[] seat = riding.seat();
         synchronized (positionLock) {
             if (!movementAccepted()) {
                 return;
+            }
+            if (seat != null) {
+                x = seat[0];
+                y = seat[1];
+                z = seat[2];
+                onGround = false;
+                horizontalCollision = false;
             }
             // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
             handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
@@ -2511,6 +2531,19 @@ final class JavaPlaySession {
         }
         if (letGo) {
             stopTheFlightGlide();
+        }
+        keepChunkCentre();
+    }
+
+    private void reseatRider() {
+        double[] seat = riding.seat();
+        synchronized (positionLock) {
+            if (seat != null) {
+                x = seat[0];
+                y = seat[1];
+                z = seat[2];
+            }
+            handshake.reseat(x, y + BEDROCK_EYE_HEIGHT, z);
         }
     }
 
@@ -3070,8 +3103,17 @@ final class JavaPlaySession {
             onWorldClocks(sync);
             return;
         }
+        if (packet instanceof SetEntityLinkPacket link) {
+            if (riding.link(java.util.Collections.singletonList(link.getEntityLink()))) {
+                reseatRider();
+            }
+            return;
+        }
         if (packet instanceof AddPlayerPacket add) {
             onAddPlayer(add);
+            if (riding.link(add.getEntityLinks())) {
+                reseatRider();
+            }
             return;
         }
         if (packet instanceof SyncEntityPropertyPacket sync) {
@@ -3085,6 +3127,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof AddEntityPacket add) {
             onAddEntity(add);
+            riding.leash(add.getRuntimeEntityId(), add.getMetadata());
+            if (riding.link(add.getEntityLinks())) {
+                reseatRider();
+            }
             return;
         }
         if (packet instanceof AddItemEntityPacket item) {
@@ -3105,6 +3151,7 @@ final class JavaPlaySession {
             return;
         }
         if (packet instanceof SetEntityDataPacket entityData) {
+            riding.leash(entityData.getRuntimeEntityId(), entityData.getMetadata());
             onBackendEntityData(entityData);
             return;
         }
@@ -4328,7 +4375,10 @@ final class JavaPlaySession {
         // hologram that spawns as a body and turns into text is a hologram that flickers on join.
         BedrockEntityAppearance appearance = BedrockEntityAppearance.read(packet.getMetadata());
 
-        String javaIdentifier = BedrockEntityTypes.javaIdentifier(backendIdentifier);
+        String javaIdentifier = BedrockVehicles.javaBoat(backendIdentifier, packet.getMetadata());
+        if (javaIdentifier == null) {
+            javaIdentifier = BedrockEntityTypes.javaIdentifier(backendIdentifier);
+        }
         OptionalInt entityType = javaIdentifier == null
                 ? OptionalInt.empty()
                 : facts.entityTypeId(javaIdentifier);
@@ -4363,6 +4413,11 @@ final class JavaPlaySession {
         float yaw = rotation == null ? 0F : rotation.getY();
         float pitch = rotation == null ? 0F : rotation.getX();
         float headYaw = packet.getHeadRotation();
+        float yawOffset = BedrockVehicles.yawOffset(javaIdentifier);
+        if (yawOffset != 0F) {
+            yaw -= yawOffset;
+            headYaw = yaw;
+        }
 
         BedrockEntityTracker.Tracked tracked;
         synchronized (bedrockLock) {
@@ -4374,8 +4429,9 @@ final class JavaPlaySession {
                     // Java draws a text display where it stands; Bedrock draws a name tag above
                     // whatever is carrying it. The same lift every later movement of it gets.
                     // A glyph line is not a name tag: it is drawn where the backend put it.
-                    position.getY() + (textDisplay && content.entityText(backendIdentifier) == null
-                            ? textDisplayLift() : 0),
+                    position.getY() - BedrockVehicles.heightOffset(javaIdentifier)
+                            + (textDisplay && content.entityText(backendIdentifier) == null
+                                    ? textDisplayLift() : 0),
                     position.getZ(),
                     yaw,
                     pitch,
@@ -4707,6 +4763,7 @@ final class JavaPlaySession {
 
     private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
         try {
+            tracked.redraw();
             channel.write(encoder.addEntity(
                     tracked.entityId(),
                     tracked.entityUuid(),
@@ -4757,6 +4814,8 @@ final class JavaPlaySession {
             sendAppearance(tracked, tracked.appearance());
             // And what it holds and wears, which the backend said once and a new body has lost.
             sendEquipment(tracked, allEquipmentSlots());
+            sendMovementAttributes(tracked);
+            riding.spawned(tracked);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }
@@ -4804,6 +4863,7 @@ final class JavaPlaySession {
             return;
         }
         try {
+            sendMobBody(tracked);
             if (tracked.isTextDisplay()) {
                 if (tracked.textSpec() != null) {
                     // Its words are its properties, not its name; sendGlyphText draws them.
@@ -5293,7 +5353,9 @@ final class JavaPlaySession {
             if (tracked == null || tracked.entityType() == playerEntityType) {
                 return BEDROCK_EYE_HEIGHT;
             }
-            return tracked.isTextDisplay() && tracked.textSpec() == null ? -textDisplayLift() : 0;
+            return tracked.isTextDisplay() && tracked.textSpec() == null
+                    ? -textDisplayLift()
+                    : BedrockVehicles.heightOffset(tracked.javaIdentifier());
         }
     }
 
@@ -5351,6 +5413,9 @@ final class JavaPlaySession {
             Float headYaw,
             boolean onGround
     ) {
+        if (riding.backendMoved(runtimeEntityId, x, feetY, z)) {
+            return;
+        }
         BedrockEntityTracker.Tracked tracked;
         boolean moved;
         boolean turned;
@@ -5358,6 +5423,11 @@ final class JavaPlaySession {
             tracked = entities.byRuntimeId(runtimeEntityId);
             if (tracked == null) {
                 return;
+            }
+            float yawOffset = BedrockVehicles.yawOffset(tracked.javaIdentifier());
+            if (yawOffset != 0F && yaw != null) {
+                yaw = yaw - yawOffset;
+                headYaw = yaw;
             }
             moved = entities.move(tracked, x, feetY, z, yaw, pitch, headYaw, onGround);
             turned = entities.turnHead(tracked, headYaw);
@@ -5401,7 +5471,46 @@ final class JavaPlaySession {
     }
 
     /** One entity leaving. The removal names the unique id, where movement names the runtime one. */
+    private void sendMobBody(BedrockEntityTracker.Tracked tracked) throws IOException {
+        List<byte[]> packets;
+        synchronized (bedrockLock) {
+            packets = BedrockMobBody.appearance(encoder, tracked, facts.itemId("minecraft:saddle"));
+        }
+        for (byte[] packet : packets) {
+            channel.write(packet);
+        }
+    }
+
+    private void sendMovementAttributes(BedrockEntityTracker.Tracked tracked) throws IOException {
+        byte[] packet;
+        synchronized (bedrockLock) {
+            packet = BedrockMobBody.movement(encoder, tracked);
+        }
+        if (packet != null) {
+            channel.write(packet);
+        }
+    }
+
+    private void onVehicleAttributes(UpdateAttributesPacket packet) {
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = entities.byRuntimeId(packet.getRuntimeEntityId());
+            if (tracked == null || !BedrockMobBody.remember(tracked, packet.getAttributes())
+                    || !joined) {
+                return;
+            }
+        }
+        try {
+            sendMovementAttributes(tracked);
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a mount's speed: " + exception);
+        }
+    }
+
     private void onRemoveEntity(RemoveEntityPacket packet) {
+        if (riding.removed(packet.getUniqueEntityId())) {
+            reseatRider();
+        }
         List<Integer> drawn;
         synchronized (bedrockLock) {
             BedrockEntityTracker.Tracked tracked = entities.remove(packet.getUniqueEntityId());
@@ -5602,6 +5711,7 @@ final class JavaPlaySession {
             // is built around that answer, so it is built again rather than reused.
             chunkReader = null;
             entities.clear();
+            riding.clear();
             droppedItems.clear();
             profileNames.clear();
             board = scoreboard.clear();
@@ -5706,7 +5816,8 @@ final class JavaPlaySession {
      */
     private void onBackendTeleport(MovePlayerPacket move) {
         Vector3f position = move.getPosition();
-        if (position == null) {
+        if (position == null
+                || move.getMode() == MovePlayerPacket.Mode.NORMAL && riding.mounted()) {
             return;
         }
         Vector3f rotation = move.getRotation();
@@ -5740,8 +5851,10 @@ final class JavaPlaySession {
      */
     private void onBackendCorrection(CorrectPlayerMovePredictionPacket correction) {
         if (correction.getPredictionType() == PredictionType.VEHICLE) {
-            // Nothing here rides anything yet, and a vehicle's position is not the player's.
-            logUnhandled("backend correction for a vehicle");
+            riding.correct(correction);
+            return;
+        }
+        if (riding.mounted()) {
             return;
         }
         Vector3f position = correction.getPosition();
@@ -8885,7 +8998,7 @@ final class JavaPlaySession {
      */
     private void onBackendAttributes(UpdateAttributesPacket packet) {
         if (packet.getRuntimeEntityId() != bedrockRuntimeEntityId) {
-            // Another entity's health, which is what a mob's own bar is drawn from. Not translated.
+            onVehicleAttributes(packet);
             return;
         }
         boolean changed = false;

@@ -56,6 +56,8 @@ final class BedrockEntityTracker {
         private final UUID entityUuid;
         private final int entityType;
         private final String javaIdentifier;
+        private long uniqueEntityId;
+        private Body body = new Body();
         private BedrockEntityAppearance appearance = BedrockEntityAppearance.NOTHING;
         private String backendIdentifier;
         private boolean textDisplay;
@@ -109,6 +111,21 @@ final class BedrockEntityTracker {
 
         int entityId() {
             return entityId;
+        }
+
+        long uniqueEntityId() {
+            return uniqueEntityId;
+        }
+
+        Body body() {
+            return body;
+        }
+
+        void redraw() {
+            Body fresh = new Body();
+            fresh.speed = body.speed;
+            fresh.jumpStrength = body.jumpStrength;
+            body = fresh;
         }
 
         /** What is in one equipment slot, or null for nothing. */
@@ -343,6 +360,18 @@ final class BedrockEntityTracker {
         }
     }
 
+    static final class Body {
+        float scale = 1.0F;
+        boolean baby;
+        boolean saddled;
+        float speed = -1F;
+        float jumpStrength = -1F;
+    }
+
+    Tracked byUniqueId(long uniqueEntityId) {
+        return byUniqueId.get(uniqueEntityId);
+    }
+
     /**
      * Names a newly arrived entity, or answers null when it is already known or the cap is reached.
      *
@@ -369,6 +398,7 @@ final class BedrockEntityTracker {
         }
         Tracked tracked =
                 new Tracked(nextEntityId++, runtimeEntityId, entityUuid, entityType, javaIdentifier);
+        tracked.uniqueEntityId = uniqueEntityId;
         tracked.x = x;
         tracked.y = feetY;
         tracked.z = z;

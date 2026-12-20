@@ -214,6 +214,13 @@ final class BedrockMovementInput {
         handledTeleport = true;
     }
 
+    void reseat(double x, double y, double z) {
+        started = true;
+        lastX = x;
+        lastY = y;
+        lastZ = z;
+    }
+
     /** The two axes the keys say are held, as a unit vector, or zero for a player holding nothing. */
     private static Vector2f heldMoveVector(Keys keys) {
         double forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);

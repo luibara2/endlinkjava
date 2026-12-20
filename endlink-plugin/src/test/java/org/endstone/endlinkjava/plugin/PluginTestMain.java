@@ -7,6 +7,10 @@ package org.endstone.endlinkjava.plugin;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityLinkData;
+import org.cloudburstmc.protocol.bedrock.packet.InteractPacket;
+import org.endstone.endlinkjava.protocol.latest.Java776ServerboundDecoder;
+import org.endstone.endlinkjava.transport.JavaConnectionPhase;
 import org.cloudburstmc.nbt.NBTOutputStream;
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtType;
@@ -281,6 +285,8 @@ public final class PluginTestMain {
                 this::endlinkJavaPackServer);
         test("packs an operator drops in packs/ are read and served",
                 this::endlinkJavaServedPacks);
+        test("Bedrock entity links become Java passengers and leads, and a driven boat is reported",
+                this::ridingAndEntityLinks);
         test("a Bedrock chunk section decodes into Java state ids", this::bedrockChunkDecode);
         test("a sub-chunk reply carries its own section index", this::bedrockSubChunkDecode);
         test("Bedrock chat becomes a Java component", this::bedrockChatConversion);
@@ -8310,6 +8316,77 @@ public final class PluginTestMain {
                 default -> throw new AssertionError("unexpected NBT tag " + tag + " for " + name);
             }
         }
+    }
+
+    private void ridingAndEntityLinks() throws Exception {
+        BedrockEntityLinks links = new BedrockEntityLinks();
+        check(links.apply(link(10, 1, EntityLinkData.Type.PASSENGER)).equals(List.of(10L)), "mount");
+        links.apply(link(10, 2, EntityLinkData.Type.RIDER));
+        check(links.passengers(10).equals(List.of(2L, 1L)), "the rider takes the first seat");
+        links.apply(link(10, 2, EntityLinkData.Type.REMOVE));
+        check(links.passengers(10).equals(List.of(1L)), "dismount");
+        check(links.apply(link(11, 1, EntityLinkData.Type.RIDER)).equals(List.of(10L, 11L)),
+                "changing mounts leaves the old one");
+        links.remove(11);
+        check(links.vehicleOf(1) == BedrockEntityLinks.NO_ENTITY, "a removed mount drops its rider");
+
+        EntityDataMap boat = new EntityDataMap();
+        boat.putType(EntityDataTypes.VARIANT, 7);
+        check("minecraft:bamboo_raft".equals(BedrockVehicles.javaBoat("minecraft:boat", boat)), "raft");
+        check("minecraft:oak_chest_boat".equals(
+                BedrockVehicles.javaBoat("minecraft:chest_boat", new EntityDataMap())), "chest boat");
+        check(BedrockVehicles.javaBoat("minecraft:pig", boat) == null, "not a boat");
+        check(BedrockVehicles.babyIndex("minecraft:piglin") == 17
+                && BedrockVehicles.babyIndex("minecraft:cow") == 16
+                && BedrockVehicles.babyIndex("minecraft:skeleton") == -1, "baby fields");
+        check(!BedrockVehicles.isLiving("minecraft:minecart")
+                && !BedrockVehicles.isLiving("minecraft:oak_boat"), "no attributes on vehicles");
+
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
+        BedrockEntityTracker entities = new BedrockEntityTracker(1);
+        BedrockEntityTracker.Tracked drawn = entities.spawn(
+                20, 200, UUID.randomUUID(), 5, 64, 5, 0F, 0F, 0F, 1, "minecraft:oak_boat");
+        List<byte[]> written = new java.util.ArrayList<>();
+        List<BedrockPacket> toBackend = new java.util.ArrayList<>();
+        BedrockRiding riding = new BedrockRiding(new Object(), entities, encoder, 1, () -> 100L,
+                () -> true, written::add, toBackend::add, line -> { });
+        check(riding.link(List.of(link(200, 100, EntityLinkData.Type.RIDER))), "the player mounted");
+        check(written.size() == 1 && Arrays.equals(written.get(0),
+                encoder.setPassengers(drawn.entityId(), new int[] {1})), "set_passengers");
+        PlayerAuthInputPacket idle = new PlayerAuthInputPacket();
+        riding.decorate(idle);
+        check(idle.getInputData().isEmpty(), "a passenger predicts no vehicle");
+        riding.drive(6, 64, 5, 90F, 0F, false);
+        riding.paddle(true, false);
+        PlayerAuthInputPacket input = new PlayerAuthInputPacket();
+        input.setTick(7);
+        riding.decorate(input);
+        check(input.getPredictedVehicle() == 200
+                && input.getInputData().contains(PlayerAuthInputData.IN_CLIENT_PREDICTED_IN_VEHICLE)
+                && input.getInputData().contains(PlayerAuthInputData.PADDLE_LEFT)
+                && !input.getInputData().contains(PlayerAuthInputData.PADDLE_RIGHT)
+                && input.getVehicleRotation().getY() == 180F, "the driven boat");
+        written.clear();
+        CorrectPlayerMovePredictionPacket correction = new CorrectPlayerMovePredictionPacket();
+        correction.setPosition(Vector3f.from(8, 64.375F, 5));
+        correction.setTick(7);
+        riding.correct(correction);
+        check(written.size() == 1 && riding.seat()[0] == 8, "the backend moved the boat");
+        riding.sneak(true);
+        check(toBackend.size() == 1
+                && ((InteractPacket) toBackend.get(0)).getAction() == InteractPacket.Action.LEAVE_VEHICLE,
+                "sneaking leaves the boat");
+        check(riding.link(List.of(link(200, 100, EntityLinkData.Type.REMOVE))) && !riding.mounted(),
+                "dismounted");
+
+        Java776ServerboundDecoder decoder = new Java776ServerboundDecoder();
+        byte[] paddle = {0x23, 1, 0};
+        check(decoder.decode(JavaConnectionPhase.PLAY, paddle).packet()
+                .equals(new Java776Packets.PaddleBoat(true, false)), "paddle_boat");
+    }
+
+    private static EntityLinkData link(long vehicle, long rider, EntityLinkData.Type type) {
+        return new EntityLinkData(vehicle, rider, type, true, false, 0F);
     }
 
     private void test(String name, ThrowingRunnable operation) throws Exception {
