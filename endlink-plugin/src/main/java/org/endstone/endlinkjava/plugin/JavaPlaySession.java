@@ -5120,7 +5120,7 @@ final class JavaPlaySession {
                         tracked.interactionWidth(), tracked.interactionHeight(), true));
                 return;
             }
-            if ("minecraft:armor_stand".equals(tracked.backendIdentifier())
+            if (tracked.backendIdentifier() == null
                     && facts.entityTypeId("minecraft:armor_stand").orElse(-1) == tracked.entityType()) {
                 channel.write(encoder.armorStandArms(tracked.entityId()));
             }
