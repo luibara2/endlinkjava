@@ -2798,9 +2798,20 @@ final class JavaPlaySession {
         }
     }
 
+    private static final Set<String> INVENTORY_MOUNTS = Set.of(
+            "minecraft:horse", "minecraft:donkey", "minecraft:mule", "minecraft:llama",
+            "minecraft:trader_llama", "minecraft:skeleton_horse", "minecraft:zombie_horse",
+            "minecraft:camel");
+
     private void openVehicleInventory() {
         long vehicle = riding.vehicleRuntimeId();
-        if (vehicle == 0 || !frontend.isOpen()) {
+        if (vehicle != 0) {
+            openInventoryOf(vehicle);
+        }
+    }
+
+    private void openInventoryOf(long vehicle) {
+        if (!frontend.isOpen()) {
             return;
         }
         InteractPacket open = new InteractPacket();
@@ -7642,11 +7653,17 @@ final class JavaPlaySession {
         long target;
         int slot;
         ItemData held;
+        BedrockMovementInput.Keys keys = heldKeys;
+        boolean crouched = keys != null && keys.sneak();
         synchronized (bedrockLock) {
             BedrockEntityTracker.Tracked tracked = entities.byEntityId(entityId);
             if (tracked == null) {
                 logOnce("interact with an unknown entity",
                         "was asked to touch an entity it never drew");
+                return;
+            }
+            if (!attacking && crouched && INVENTORY_MOUNTS.contains(tracked.javaIdentifier())) {
+                openInventoryOf(tracked.runtimeEntityId());
                 return;
             }
             target = tracked.runtimeEntityId();
