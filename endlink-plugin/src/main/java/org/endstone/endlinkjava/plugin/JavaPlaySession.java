@@ -60,7 +60,11 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryAct
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryContentPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ExplodePacket;
+import org.cloudburstmc.protocol.bedrock.packet.LevelEventGenericPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket;
+import org.cloudburstmc.protocol.bedrock.packet.SpawnParticleEffectPacket;
+import org.cloudburstmc.protocol.bedrock.packet.StopSoundPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlaySoundPacket;
 import org.cloudburstmc.protocol.bedrock.data.ModalFormCancelReason;
 import org.cloudburstmc.protocol.bedrock.packet.ClientboundCloseFormPacket;
@@ -482,6 +486,7 @@ final class JavaPlaySession {
     private final Channel channel;
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
+    private final BedrockWorldEvents worldEvents;
     private static final int REMEMBERED_COLUMNS = (2 * (VIEW_DISTANCE + 2) + 1) * (2 * (VIEW_DISTANCE + 2) + 1);
     private static final int SENT_COLUMN_KEEP_RADIUS = VIEW_DISTANCE + 2;
     private static final long LIGHT_SETTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
@@ -1055,6 +1060,15 @@ final class JavaPlaySession {
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
         this.airStateId = facts.requireBlockStateId("minecraft:air");
         this.blockMapping = BedrockBlockMapping.load();
+        this.worldEvents = new BedrockWorldEvents(
+                encoder,
+                channel::write,
+                this::javaStateForWorldEvent,
+                handshake::blockNetworkIdsHashed,
+                () -> joined,
+                this::javaPositionOfUnique,
+                this::logOnce,
+                System::nanoTime);
         this.educationBlocks = BedrockEducationBlocks.from(facts);
         this.blockEntities = new BedrockBlockEntities(facts);
         this.chunkEncoder = new Java776ChunkEncoder(
@@ -1987,6 +2001,7 @@ final class JavaPlaySession {
         }
         terrainReady = true;
         channel.write(encoder.gameEvent(Java776Packets.GAME_EVENT_LEVEL_CHUNKS_LOADED, 0));
+        worldEvents.worldEntered();
         if (arrivingInBackendWorld) {
             // The backend is told the same thing at the same moment: the loading screen it was told
             // about is over. A backend switch reaches its new backend as an ordinary join, and a
@@ -2233,6 +2248,7 @@ final class JavaPlaySession {
             settlePredictedInventory();
             settleDeath();
             settleHeldAck();
+            worldEvents.tick();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
         }
@@ -2914,6 +2930,7 @@ final class JavaPlaySession {
             // claims to be running.
             onClockChange(clocks -> clocks.applyStartGame(
                     start.getDayCycleStopTime(), start.getGamerules()));
+            worldEvents.weatherFromStart(start.getRainLevel(), start.getLightningLevel());
             return;
         }
         if (packet instanceof GameRulesChangedPacket rules) {
@@ -3018,11 +3035,30 @@ final class JavaPlaySession {
             return;
         }
         if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.LevelEventPacket event) {
+            worldEvents.onLevelEvent(event);
             onBackendLevelEvent(event);
             return;
         }
         if (packet instanceof LevelSoundEventPacket sound) {
-            onBackendSound(sound);
+            if (!worldEvents.onSound(sound)) {
+                onBackendSound(sound);
+            }
+            return;
+        }
+        if (packet instanceof LevelEventGenericPacket generic) {
+            worldEvents.onGeneric(generic);
+            return;
+        }
+        if (packet instanceof SpawnParticleEffectPacket particle) {
+            worldEvents.onParticleEffect(particle);
+            return;
+        }
+        if (packet instanceof StopSoundPacket stop) {
+            worldEvents.onStopSound(stop);
+            return;
+        }
+        if (packet instanceof ExplodePacket explosion) {
+            worldEvents.onExplode(explosion);
             return;
         }
         if (packet instanceof PlaySoundPacket sound) {
@@ -6767,6 +6803,10 @@ final class JavaPlaySession {
                 use.blockX() + FACE_X[use.face()],
                 use.blockY() + FACE_Y[use.face()],
                 use.blockZ() + FACE_Z[use.face()]);
+        worldEvents.used(
+                Vector3i.from(use.blockX(), use.blockY(), use.blockZ()),
+                Vector3i.from(use.blockX() + FACE_X[use.face()], use.blockY() + FACE_Y[use.face()],
+                        use.blockZ() + FACE_Z[use.face()]));
         if (!frontend.isOpen() || use.hand() != Java776Packets.MAIN_HAND) {
             return;
         }
@@ -6902,12 +6942,18 @@ final class JavaPlaySession {
         }
         Vector3i block = Vector3i.from(action.blockX(), action.blockY(), action.blockZ());
         switch (action.action()) {
-            case START_DESTROY_BLOCK ->
-                    handshake.queueBlockAction(PlayerActionType.START_BREAK, block, action.face());
-            case ABORT_DESTROY_BLOCK ->
-                    handshake.queueBlockAction(PlayerActionType.ABORT_BREAK, block, action.face());
-            case STOP_DESTROY_BLOCK ->
-                    handshake.queueBlockAction(PlayerActionType.STOP_BREAK, block, action.face());
+            case START_DESTROY_BLOCK -> {
+                worldEvents.startBreaking(block);
+                handshake.queueBlockAction(PlayerActionType.START_BREAK, block, action.face());
+            }
+            case ABORT_DESTROY_BLOCK -> {
+                worldEvents.stopBreaking(block, false);
+                handshake.queueBlockAction(PlayerActionType.ABORT_BREAK, block, action.face());
+            }
+            case STOP_DESTROY_BLOCK -> {
+                worldEvents.stopBreaking(block, true);
+                handshake.queueBlockAction(PlayerActionType.STOP_BREAK, block, action.face());
+            }
             case RELEASE_USE_ITEM -> releaseHeldItem();
             case DROP_ITEM -> dropHeldItem(1);
             case DROP_ALL_ITEMS -> dropHeldItem(Integer.MAX_VALUE);
@@ -8863,6 +8909,7 @@ final class JavaPlaySession {
             return;
         }
         noteBlockUpdate(x, y, z, state);
+        worldEvents.blockChanged(x, y, z);
         try {
             channel.write(encoder.blockUpdate(x, y, z, state));
         } catch (IOException | RuntimeException exception) {
@@ -9330,12 +9377,52 @@ final class JavaPlaySession {
      * <p>That is why a survival player heard nothing at all: the sound table was not short of
      * entries, the packets it reads were never being sent.
      */
+    private int javaStateForWorldEvent(int runtimeId) {
+        int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        return state == BedrockBlockMapping.UNMAPPED ? educationState(runtimeId) : state;
+    }
+
+    private Vector3f javaPositionOfUnique(long uniqueId) {
+        synchronized (bedrockLock) {
+            if (uniqueId == bedrockUniqueEntityId) {
+                return Vector3f.from(x, y, z);
+            }
+            BedrockEntityTracker.Tracked tracked = entities.byUniqueId(uniqueId);
+            return tracked == null ? null : Vector3f.from(tracked.x(), tracked.y(), tracked.z());
+        }
+    }
+
+    private void forwardEntityStatus(EntityEventPacket packet) {
+        OptionalInt status = BedrockWorldEvents.entityStatus(packet.getType());
+        if (status.isEmpty()) {
+            return;
+        }
+        int entityId;
+        synchronized (bedrockLock) {
+            if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+                entityId = JAVA_ENTITY_ID;
+            } else {
+                BedrockEntityTracker.Tracked tracked = entities.byRuntimeId(packet.getRuntimeEntityId());
+                if (tracked == null) {
+                    return;
+                }
+                entityId = tracked.entityId();
+            }
+        }
+        try {
+            channel.write(encoder.entityEvent(entityId, status.getAsInt()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver an entity event: " + exception);
+        }
+    }
+
     private void onBackendEntityEvent(EntityEventPacket packet) {
         EntityEventType type = packet.getType();
         // Named once each, because which of these a backend really sends is the whole question when
         // a mob is hit and makes no noise.
         logOnce("entity event " + type, "saw the backend's entity event " + type);
         if (type != EntityEventType.HURT && type != EntityEventType.DEATH) {
+            forwardEntityStatus(packet);
             return;
         }
         int entityId;
