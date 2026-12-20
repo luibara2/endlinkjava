@@ -8085,7 +8085,9 @@ final class JavaPlaySession {
         int requestId = nextItemRequestId;
         List<ItemStackRequestAction> actions = new ArrayList<>();
         List<PositionBefore> undo = new ArrayList<>();
-        if (window.combiner().craft() == BedrockContainerWindow.Craft.GRINDSTONE) {
+        if (window.combiner().craft() == BedrockContainerWindow.Craft.CARTOGRAPHY) {
+            actions.add(BedrockItemActions.craftRecipeOptional(0, 0));
+        } else if (window.combiner().craft() == BedrockContainerWindow.Craft.GRINDSTONE) {
             actions.add(BedrockItemActions.craftGrindstone(plan.recipeNetId(), plan.times()));
         } else {
             actions.add(BedrockItemActions.craftRecipe(plan.recipeNetId(), plan.times()));
@@ -8121,7 +8123,9 @@ final class JavaPlaySession {
         outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
         itemRequestSentAt = System.nanoTime();
         itemRequestsMovedSomething = true;
-        return BedrockItemActions.request(requestId, actions.toArray(new ItemStackRequestAction[0]));
+        return BedrockItemActions.request(requestId,
+                BedrockMenuCraft.filterStrings(window.combiner().craft()),
+                actions.toArray(new ItemStackRequestAction[0]));
     }
 
     /** One position of a window as a Java client would draw it, the cursor included. */
@@ -8394,6 +8398,8 @@ final class JavaPlaySession {
             recipes = read;
             stationRecipes = BedrockStationRecipes.read(packet, facts::itemTagMembers);
             inventory.banners(colours);
+            packet.getMultiData().forEach(multi -> logOnce("multi recipe " + multi.getUuid(),
+                    "was sent a multi recipe " + multi.getUuid() + " as " + multi.getNetId()));
             changed = refreshCraftingResultLocked();
         }
         // Said every time, not only when something looks wrong. A list that arrives empty and a list

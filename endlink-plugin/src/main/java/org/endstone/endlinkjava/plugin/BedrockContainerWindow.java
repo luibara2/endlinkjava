@@ -171,7 +171,7 @@ final class BedrockContainerWindow implements JavaWindow {
     }
 
     enum Craft {
-        ANVIL(false), GRINDSTONE(false), SMITHING(true), STONECUTTER(true), TRADE(true);
+        ANVIL(false), GRINDSTONE(false), SMITHING(true), STONECUTTER(true), TRADE(true), CARTOGRAPHY(true);
 
         private final boolean computedHere;
 
@@ -406,7 +406,9 @@ final class BedrockContainerWindow implements JavaWindow {
                             new Address(ContainerSlotType.CARTOGRAPHY_ADDITIONAL, 13, 1),
                             Address.drawnOnly(2),
                     },
-                    3));
+                    3,
+                    WindowData.NONE,
+                    new Combiner(2, new int[] {0, 1}, false, Craft.CARTOGRAPHY)));
             case LOOM -> fixed(size, 4, () -> new Kind(
                     "minecraft:loom", "container.loom",
                     new Address[] {
