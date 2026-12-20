@@ -125,7 +125,15 @@ final class BedrockChatText {
                 return Java776Text.literal("").withExtra(parts);
             }
         }
+        if (arguments != null && isBareKey(trimmed)) {
+            return translated(trimmed, arguments);
+        }
         return styled(message, arguments);
+    }
+
+    private static boolean isBareKey(String message) {
+        return keyEnd(message, 0) == message.length()
+                && (BedrockLang.pattern(message) != null || message.startsWith("death."));
     }
 
     /**
@@ -172,7 +180,7 @@ final class BedrockChatText {
                 List<Java776Text> arguments = arguments(entry);
                 parts.add(translate.indexOf(KEY_MARK) >= 0
                         ? styled(translate, arguments)
-                        : Java776Text.translatable(translate, arguments));
+                        : translated(translate, arguments));
             }
             cursor = objectEnd + 1;
         }
@@ -325,7 +333,7 @@ final class BedrockChatText {
                         .withColor(color)
                         .withFormats(bold, italic, underlined, strikethrough, obfuscated));
             }
-            runs.add(Java776Text.translatable(text.substring(percent + 1, end), arguments)
+            runs.add(translated(text.substring(percent + 1, end), arguments)
                     .withColor(color)
                     .withFormats(bold, italic, underlined, strikethrough, obfuscated));
             cursor = end;
@@ -335,6 +343,12 @@ final class BedrockChatText {
                     .withColor(color)
                     .withFormats(bold, italic, underlined, strikethrough, obfuscated));
         }
+    }
+
+    static Java776Text translated(String key, List<Java776Text> arguments) {
+        Java776Text text = Java776Text.translatable(key, arguments);
+        String pattern = BedrockLang.pattern(key);
+        return pattern == null ? text : text.withFallback(pattern);
     }
 
     /** The end of a translation key starting at {@code from}, or -1 when there is no key there. */

@@ -230,6 +230,7 @@ public final class PluginTestMain {
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);
         test("sign text wraps at the sign width like Bedrock", this::signWrap);
+        test("Bedrock language lines become Java fallback formats", this::bedrockLang);
         test("status and ping round trip over a real socket", this::statusRoundTrip);
         test("absolute handshake deadline defeats slow trickle", this::slowHandshakeDeadline);
         test("per-address connection admission rejects socket floods", this::perAddressConnectionBound);
@@ -9421,6 +9422,19 @@ public final class PluginTestMain {
         MovePlayerPacket other = new MovePlayerPacket();
         check(translator.translateClientbound(other, null) == other, "other clientbound packets must pass through");
         check(translator.translateServerbound(other, null) == other, "other serverbound packets must pass through");
+    }
+
+    private void bedrockLang() throws Exception {
+        java.util.Map<String, String> lines = new java.util.HashMap<>();
+        BedrockLang.read(java.util.List.of(
+                "## comment",
+                "commands.give.successRecipient=You have been given %1$s * %2$d\t#",
+                "a.percent=100% sure, %s",
+                "not a line"), lines);
+        check(lines.size() == 2, "only key lines are read");
+        check(lines.get("commands.give.successRecipient").equals("You have been given %1$s * %2$s"),
+                "numbered arguments keep their place");
+        check(lines.get("a.percent").equals("100%% sure, %s"), "a bare percent sign is escaped");
     }
 
     private void signWrap() throws Exception {

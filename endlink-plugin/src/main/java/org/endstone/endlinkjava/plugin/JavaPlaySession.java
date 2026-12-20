@@ -3916,7 +3916,9 @@ final class JavaPlaySession {
                 arguments.add(BedrockChatText.convert(parameters[index], null, List.of()));
                 fallback.append(index == 0 ? ": " : ", ").append("%s");
             }
-            Java776Text line = Java776Text.translatable(key, arguments).withFallback(fallback.toString());
+            String pattern = BedrockLang.pattern(key);
+            Java776Text line = Java776Text.translatable(key, arguments)
+                    .withFallback(pattern == null ? fallback.toString() : pattern);
             deliverSystemMessage(failed ? line.withColor("red") : line);
         }
     }

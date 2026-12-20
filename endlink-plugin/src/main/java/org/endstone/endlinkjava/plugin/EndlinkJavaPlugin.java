@@ -82,6 +82,10 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
             // them with their explanation in them rather than having to be told they exist. Nothing
             // in them is required: with an empty pair every custom thing still draws as a
             // placeholder, and these are what make it draw correctly.
+            int translations = BedrockLang.load(context.dataFolder());
+            if (translations > 0) {
+                context.info("Loaded " + translations + " Bedrock translations from " + BedrockLang.DIRECTORY);
+            }
             EndlinkJavaContent content = EndlinkJavaContent.install(context.dataFolder());
             for (String note : content.notes()) {
                 context.info("EndlinkJava content configuration: " + note);
