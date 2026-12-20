@@ -9834,6 +9834,16 @@ public final class PluginTestMain {
     }
 
     private void pistons() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        BedrockPistons mapped = BedrockPistons.from(mapping);
+        for (String name : new String[] {"minecraft:piston", "minecraft:sticky_piston"}) {
+            for (int facing = 0; facing < 6; facing++) {
+                int retracted = mapping.javaStateForNetworkId(
+                        BedrockBlockHash.of(name, java.util.Map.of("facing_direction", facing)));
+                equal(retracted - 6, mapped.extended(retracted, true), name + " extends, facing " + facing);
+                check(mapped.direction(retracted).isPresent(), name + " has a direction");
+            }
+        }
         BedrockPistons pistons = new BedrockPistons(2263, 2241);
         equal(2257, pistons.extended(2263, true), "extended north piston");
         equal(2263, pistons.extended(2263, false), "retracted piston");

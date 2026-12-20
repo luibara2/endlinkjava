@@ -29,6 +29,18 @@ final class PackedColumn {
         return blocks;
     }
 
+    synchronized int[][] unpack(int from, int to) {
+        int[][] blocks = new int[sections.length][];
+        for (int index = Math.max(0, from); index <= Math.min(sections.length - 1, to); index++) {
+            blocks[index] = sections[index] == null ? null : sections[index].unpack();
+        }
+        return blocks;
+    }
+
+    synchronized boolean holds(int section) {
+        return section >= 0 && section < sections.length && sections[section] != null;
+    }
+
     synchronized int get(int section, int offset) {
         return section < 0 || section >= sections.length || sections[section] == null
                 ? 0 : sections[section].get(offset);

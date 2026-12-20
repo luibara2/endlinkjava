@@ -41,6 +41,18 @@ final class BedrockPistons {
         this.retracted = new int[] {pistonNorth, stickyPistonNorth};
     }
 
+    static BedrockPistons from(BedrockBlockMapping mapping) {
+        return new BedrockPistons(
+                retractedNorth(mapping, "minecraft:piston"),
+                retractedNorth(mapping, "minecraft:sticky_piston"));
+    }
+
+    private static int retractedNorth(BedrockBlockMapping mapping, String identifier) {
+        int up = mapping.javaStateForNetworkId(
+                BedrockBlockHash.of(identifier, Map.of("facing_direction", 1)));
+        return up == BedrockBlockMapping.UNMAPPED ? Integer.MIN_VALUE / 2 : up - 4;
+    }
+
     int extended(int javaState, boolean extended) {
         for (int first : retracted) {
             if (extended && javaState >= first && javaState < first + 6) {

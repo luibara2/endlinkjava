@@ -1075,9 +1075,7 @@ final class JavaPlaySession {
                 System::nanoTime);
         this.educationBlocks = BedrockEducationBlocks.from(facts);
         this.blockEntities = new BedrockBlockEntities(facts);
-        this.pistons = new BedrockPistons(
-                facts.blockStateId("minecraft:piston").orElse(Integer.MIN_VALUE / 2),
-                facts.blockStateId("minecraft:sticky_piston").orElse(Integer.MIN_VALUE / 2));
+        this.pistons = BedrockPistons.from(blockMapping);
         this.liveBlockEntities = new BedrockLiveBlockEntities(airStateId, pistons);
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
@@ -1978,6 +1976,30 @@ final class JavaPlaySession {
 
         private int[][] read() {
             return open != null ? open : packed.unpack();
+        }
+
+        private int[][] around(int section) {
+            return open != null ? open : packed.unpack(section - 1, section + 1);
+        }
+
+        private void store(int section, int offset, int state, int air) {
+            if (open == null && packed.holds(section)) {
+                packed.set(section, offset, state);
+                return;
+            }
+            int[][] blocks = modify();
+            if (section < 0 || section >= blocks.length) {
+                return;
+            }
+            if (blocks[section] == null) {
+                if (state == air) {
+                    return;
+                }
+                blocks[section] = new int[ColumnNeighbourhood.WIDTH * ColumnNeighbourhood.WIDTH
+                        * ColumnNeighbourhood.WIDTH];
+                Arrays.fill(blocks[section], air);
+            }
+            blocks[section][offset] = state;
         }
 
         private int[][] modify() {
@@ -9827,9 +9849,15 @@ final class JavaPlaySession {
         if (bedrockDimension == null) {
             return state;
         }
+        int localY = y - bedrockDimension.minimumY();
         synchronized (sentColumns) {
-            return blockShapes.place(this::sentNeighbourhood,
-                    x, y - bedrockDimension.minimumY(), z, state);
+            if (!blockShapes.reshapes(state)) {
+                storeSent(x, localY, z, state);
+                return state;
+            }
+            int settled = blockShapes.place(sentNeighbourhoods(localY), x, localY, z, state);
+            storeSent(x, localY, z, settled);
+            return settled;
         }
     }
 
@@ -9840,7 +9868,9 @@ final class JavaPlaySession {
         }
         int baseY = bedrockDimension.minimumY();
         synchronized (sentColumns) {
-            blockShapes.settleAround(this::sentNeighbourhood, x, y - baseY, z, (atX, atY, atZ, stateId) -> {
+            int localY = y - baseY;
+            blockShapes.settleAround(sentNeighbourhoods(localY), x, localY, z, (atX, atY, atZ, stateId) -> {
+                storeSent(atX, atY, atZ, stateId);
                 try {
                     if (noteBlockUpdate(atX, baseY + atY, atZ, stateId)) {
                         channel.write(encoder.blockUpdate(atX, baseY + atY, atZ, stateId));
@@ -9852,9 +9882,29 @@ final class JavaPlaySession {
         }
     }
 
-    private ColumnNeighbourhood sentNeighbourhood(int chunkX, int chunkZ) {
-        int[][] sections = sectionsOf(chunkX, chunkZ);
-        return sections == null ? null : neighbourhood(chunkX, chunkZ, sections);
+    private BlockShapes.Columns sentNeighbourhoods(int localY) {
+        Map<Long, ColumnNeighbourhood> seen = new java.util.HashMap<>();
+        int section = localY >> 4;
+        return (chunkX, chunkZ) -> seen.computeIfAbsent(columnKey(chunkX, chunkZ), ignored -> {
+            int[][] sections = sectionsAround(chunkX, chunkZ, section);
+            return sections == null ? null : new ColumnNeighbourhood(sections,
+                    sectionsAround(chunkX, chunkZ - 1, section),
+                    sectionsAround(chunkX, chunkZ + 1, section),
+                    sectionsAround(chunkX - 1, chunkZ, section),
+                    sectionsAround(chunkX + 1, chunkZ, section));
+        });
+    }
+
+    private int[][] sectionsAround(int chunkX, int chunkZ, int section) {
+        SentColumn sent = sentColumns.get(columnKey(chunkX, chunkZ));
+        return sent == null ? null : sent.around(section);
+    }
+
+    private void storeSent(int x, int localY, int z, int state) {
+        SentColumn sent = sentColumns.get(columnKey(chunkOf(x), chunkOf(z)));
+        if (sent != null && localY >= 0) {
+            sent.store(localY >> 4, ColumnNeighbourhood.index(x, localY, z), state, airStateId);
+        }
     }
 
     private int[] doorAt(int x, int y, int z, int state) throws JavaProtocolException {

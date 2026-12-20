@@ -75,6 +75,10 @@ final class BlockShapes {
         }
     }
 
+    boolean reshapes(int stateId) {
+        return states.isStairs(stateId) || joints.joins(stateId) || shapes.shapes(stateId);
+    }
+
     int place(Columns columns, int x, int y, int z, int stateId) {
         ColumnNeighbourhood column = columns.apply(x >> 4, z >> 4);
         if (column == null || y < 0 || y >= column.height()) {
