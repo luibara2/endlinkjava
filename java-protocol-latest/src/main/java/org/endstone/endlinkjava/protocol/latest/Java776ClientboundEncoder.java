@@ -3149,7 +3149,8 @@ public final class Java776ClientboundEncoder {
                 + (item.lore().isEmpty() ? 0 : 1)
                 + (item.itemModel() == null ? 0 : 1)
                 + (item.enchantments().isEmpty() ? 0 : 1)
-                + (item.damage() == 0 ? 0 : 1);
+                + (item.damage() == 0 ? 0 : 1)
+                + (item.extra() == null ? 0 : 1);
         if (added == 0) {
             output.writeVarInt(0).writeVarInt(0);
             return;
@@ -3173,6 +3174,9 @@ public final class Java776ClientboundEncoder {
         if (item.damage() != 0) {
             output.writeVarInt(component(DAMAGE_COMPONENT)).writeVarInt(item.damage());
         }
+        if (item.extra() != null) {
+            writeExtra(output, item.extra());
+        }
         if (!item.enchantments().isEmpty()) {
             output.writeVarInt(component(ENCHANTMENTS_COMPONENT)).writeVarInt(item.enchantments().size());
             for (ItemEnchantment enchantment : item.enchantments()) {
@@ -3180,6 +3184,54 @@ public final class Java776ClientboundEncoder {
                         .writeVarInt(enchantment.level());
             }
         }
+    }
+
+    private static final int MAP_ID_COMPONENT = 46;
+    private static final int WRITABLE_BOOK_COMPONENT = 54;
+    private static final int WRITTEN_BOOK_COMPONENT = 55;
+
+    public sealed interface ItemExtra {
+        record Map(int id) implements ItemExtra {
+        }
+
+        record WritableBook(List<String> pages) implements ItemExtra {
+            public WritableBook {
+                pages = List.copyOf(pages);
+            }
+        }
+
+        record WrittenBook(String title, String author, int generation, List<Java776Text> pages)
+                implements ItemExtra {
+            public WrittenBook {
+                pages = List.copyOf(pages);
+            }
+        }
+    }
+
+    private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
+        if (extra instanceof ItemExtra.Map map) {
+            output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
+        } else if (extra instanceof ItemExtra.WritableBook book) {
+            output.writeVarInt(component(WRITABLE_BOOK_COMPONENT)).writeVarInt(book.pages().size());
+            for (String page : book.pages()) {
+                output.writeString(page, 1024).writeBoolean(false);
+            }
+        } else if (extra instanceof ItemExtra.WrittenBook book) {
+            output.writeVarInt(component(WRITTEN_BOOK_COMPONENT))
+                    .writeString(book.title(), 32)
+                    .writeBoolean(false)
+                    .writeString(book.author(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeVarInt(book.generation())
+                    .writeVarInt(book.pages().size());
+            for (Java776Text page : book.pages()) {
+                output.writeBytes(page.toNbt()).writeBoolean(false);
+            }
+            output.writeBoolean(true);
+        }
+    }
+
+    public byte[] openBook(int hand) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x3a, output -> output.writeVarInt(hand));
     }
 
     /** A data component's 776 id as this connection's release numbers it. */
@@ -3287,7 +3339,19 @@ public final class Java776ClientboundEncoder {
             List<Java776Text> lore,
             String itemModel,
             List<ItemEnchantment> enchantments,
-            int damage) {
+            int damage,
+            ItemExtra extra) {
+        public ItemStack(
+                int itemId,
+                int count,
+                Java776Text customName,
+                List<Java776Text> lore,
+                String itemModel,
+                List<ItemEnchantment> enchantments,
+                int damage) {
+            this(itemId, count, customName, lore, itemModel, enchantments, damage, null);
+        }
+
         public ItemStack(int itemId, int count) {
             this(itemId, count, null, List.of(), null, List.of(), 0);
         }

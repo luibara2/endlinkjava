@@ -2327,6 +2327,8 @@ final class JavaPlaySession {
             onJavaUseItem(use);
         } else if (packet instanceof Java776Packets.RenameItem rename) {
             onJavaRenameItem(rename);
+        } else if (packet instanceof Java776Packets.EditBook book) {
+            onJavaEditBook(book);
         } else if (packet instanceof Java776Packets.SelectTrade trade) {
             onJavaSelectTrade(trade.index());
         } else if (packet instanceof Java776Packets.ContainerButtonClick button) {
@@ -6946,9 +6948,40 @@ final class JavaPlaySession {
             held = inventory.rawHotbarItem(slot);
         }
         frontend.sendToProxy(BedrockItemActions.useOnAir(slot, held, eyePosition()));
+        openHeldBook(held);
         handshake.queueInputFlag(PlayerAuthInputData.START_USING_ITEM);
         // Using something can consume it, and the client has already decided that it did.
         notePredictedInventoryChange();
+    }
+
+    private void openHeldBook(ItemData held) {
+        if (held == null || held.getDefinition() == null
+                || !BedrockBooks.WRITTEN.equals(held.getDefinition().getIdentifier())) {
+            return;
+        }
+        try {
+            channel.write(encoder.openBook(Java776Packets.MAIN_HAND));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not open a book: " + exception);
+        }
+    }
+
+    private void onJavaEditBook(Java776Packets.EditBook book) {
+        if (!frontend.isOpen() || book.slot() > 8) {
+            return;
+        }
+        ItemData held;
+        synchronized (bedrockLock) {
+            held = inventory.rawHotbarItem(book.slot());
+        }
+        if (held == null || held.getDefinition() == null
+                || !BedrockBooks.WRITABLE.equals(held.getDefinition().getIdentifier())) {
+            return;
+        }
+        for (BedrockPacket edit : BedrockBooks.edits(book.slot(), BedrockBooks.pages(held), book.pages(),
+                book.title(), profile.username())) {
+            frontend.sendToProxy(edit);
+        }
     }
 
     /** Using the held item on a block: a right click on a door, a button, a chest. */

@@ -344,6 +344,12 @@ public final class Java776Packets {
     public record SelectTrade(int index) implements Serverbound {
     }
 
+    public record EditBook(int slot, java.util.List<String> pages, String title) implements Serverbound {
+        public EditBook {
+            pages = java.util.List.copyOf(pages);
+        }
+    }
+
     /**
      * Hitting something, which 26.2 gives a packet of its own.
      *

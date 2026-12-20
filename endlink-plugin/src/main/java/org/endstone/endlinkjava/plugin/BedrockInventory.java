@@ -490,7 +490,8 @@ final class BedrockInventory implements JavaWindow {
                 BedrockItemText.lore(item),
                 null,
                 enchantments(item),
-                wear(item)));
+                wear(item),
+                BedrockBooks.extra(backendIdentifier, item)));
     }
 
     /**
