@@ -35,12 +35,14 @@ final class BedrockBlockMapping {
     private static volatile BedrockBlockMapping cached;
 
     private final int[] javaStateByIndex;
+    private final int[] networkIdByIndex;
     /** Network ids sorted ascending, searched by binary search, parallel to {@link #javaStateByHash}. */
     private final int[] sortedNetworkIds;
     private final int[] javaStateByHash;
 
     private BedrockBlockMapping(int[] javaStateByIndex, int[] networkIds) {
         this.javaStateByIndex = javaStateByIndex;
+        this.networkIdByIndex = networkIds;
 
         Integer[] order = new Integer[networkIds.length];
         for (int index = 0; index < order.length; index++) {
@@ -72,6 +74,15 @@ final class BedrockBlockMapping {
     /** The number of Bedrock palette entries the mapping knows. */
     int size() {
         return javaStateByIndex.length;
+    }
+
+    int paletteIndex(int networkId) {
+        for (int index = 0; index < networkIdByIndex.length; index++) {
+            if (networkIdByIndex[index] == networkId) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     /** Resolves a hashed runtime id, or {@link #UNMAPPED}. */

@@ -2200,6 +2200,35 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    public byte[] itemFrame(int entityId, ItemStack item, int rotation) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(ITEM_FRAME_STACK_INDEX)
+                    .writeVarInt(ITEM_STACK_SERIALIZER);
+            writeItem(output, item);
+            output.writeByte(ITEM_FRAME_ROTATION_INDEX)
+                    .writeVarInt(INT_SERIALIZER)
+                    .writeVarInt(Math.floorMod(rotation, 8))
+                    .writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    public byte[] armorStandArms(int entityId) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(ARMOR_STAND_FLAGS_INDEX)
+                .writeVarInt(BYTE_SERIALIZER)
+                .writeByte(ARMOR_STAND_SHOW_ARMS)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    private static final int ITEM_FRAME_STACK_INDEX = 9;
+    private static final int ITEM_FRAME_ROTATION_INDEX = 10;
+    private static final int ARMOR_STAND_FLAGS_INDEX = 15;
+    private static final int ARMOR_STAND_SHOW_ARMS = 0x04;
+
     /**
      * The box a player can actually point at, which is what a display entity has not got.
      *

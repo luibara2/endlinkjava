@@ -21,7 +21,7 @@ import java.util.Set;
 final class BedrockLiveBlockEntities {
     private static final int MAX_REMEMBERED = 8_192;
     private static final Set<String> REMEMBERED = Set.of("Banner", "Bed", "Campfire", "Chest",
-            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "MobSpawner", "ShulkerBox",
+            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "MobSpawner", "PistonArm", "ShulkerBox",
             "Sign", "Skull");
     private static final Set<String> LIDDED = Set.of("Chest", "EnderChest", "ShulkerBox");
     private static final int[] SHULKER_FACING = {5, 4, 0, 2, 3, 1};
@@ -34,7 +34,14 @@ final class BedrockLiveBlockEntities {
     private final Map<Position, NbtMap> tags = new LinkedHashMap<>();
     private final Set<Position> ringing = new HashSet<>();
 
+    private final BedrockPistons pistons;
+
     BedrockLiveBlockEntities(int airStateId) throws JavaProtocolException {
+        this(airStateId, null);
+    }
+
+    BedrockLiveBlockEntities(int airStateId, BedrockPistons pistons) throws JavaProtocolException {
+        this.pistons = pistons;
         this.states = Java776BlockEntityStates.load();
         this.airStateId = airStateId;
     }
@@ -105,6 +112,7 @@ final class BedrockLiveBlockEntities {
                         ? states.shulker(state, SHULKER_FACING[facing]) : state;
             }
             case "Skull" -> skull(tag, state);
+            case "PistonArm" -> pistons == null ? state : pistons.extended(state, tag.getByte("State") != 0);
             case "FlowerPot" -> states.pot(state, plant(tag));
             default -> state;
         };

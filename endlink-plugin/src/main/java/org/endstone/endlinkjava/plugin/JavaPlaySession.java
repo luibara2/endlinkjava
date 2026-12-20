@@ -680,9 +680,15 @@ final class JavaPlaySession {
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
     private final BedrockLiveBlockEntities liveBlockEntities;
+    private final BedrockPistons pistons;
+    private final BedrockItemFrames itemFrames;
+    private volatile Vector3i emptyFrameBreak;
+    private int emptyFrameFace;
+    private long emptyFrameBreakAt;
     private volatile String[][] signShown;
     private volatile boolean noteActionsSeen;
-    private static final Set<String> STATE_ONLY_BLOCK_ENTITIES = Set.of("Bed", "FlowerPot");
+    private static final Set<String> STATE_ONLY_BLOCK_ENTITIES = Set.of("Bed", "FlowerPot",
+            "ItemFrame", "GlowItemFrame");
     private static final int BEDROCK_LID_EVENT = 1;
     /** What the operator says the backend's own content should look like. Never null. */
     private final EndlinkJavaContent content;
@@ -1065,7 +1071,10 @@ final class JavaPlaySession {
                 System::nanoTime);
         this.educationBlocks = BedrockEducationBlocks.from(facts);
         this.blockEntities = new BedrockBlockEntities(facts);
-        this.liveBlockEntities = new BedrockLiveBlockEntities(airStateId);
+        this.pistons = new BedrockPistons(
+                facts.blockStateId("minecraft:piston").orElse(Integer.MIN_VALUE / 2),
+                facts.blockStateId("minecraft:sticky_piston").orElse(Integer.MIN_VALUE / 2));
+        this.liveBlockEntities = new BedrockLiveBlockEntities(airStateId, pistons);
         this.chunkEncoder = new Java776ChunkEncoder(
                 JavaClientSession.UNCOMPRESSED_BYTES,
                 airStateId,
@@ -1094,6 +1103,15 @@ final class JavaPlaySession {
                 () -> bedrockUniqueEntityId, () -> joined, channel::write,
                 frontend::sendToProxy, this::safeLog);
         handshake.vehicleInput(riding::decorate);
+        this.itemFrames = new BedrockItemFrames(blockMapping, encoder,
+                facts.requireEntityTypeId("minecraft:item_frame"),
+                facts.requireEntityTypeId("minecraft:glow_item_frame"),
+                () -> {
+                    synchronized (bedrockLock) {
+                        return entities.allocateEntityId();
+                    }
+                },
+                this::framedItem, () -> joined, channel::write, this::safeLog);
     }
 
     /**
@@ -1191,6 +1209,7 @@ final class JavaPlaySession {
         sendTabListAdditions(roster);
         sendTrackedEntities(tracked);
         drawBlockDisplaysMissedBeforeJoin();
+        itemFrames.redraw();
         synchronized (bedrockLock) {
             // A player whose name tag was learned before the client was ready gets their team here.
             for (BedrockEntityTracker.Tracked one : tracked) {
@@ -1618,6 +1637,8 @@ final class JavaPlaySession {
                 releaseLoadingScreen(chunkX, chunkZ);
             }
             rememberBedrockColumn(chunkX, chunkZ, bedrockDecoded);
+            itemFrames.column(chunkX, chunkZ, bedrockDimension.minimumY(), bedrockDecoded,
+                    bedrockBlockEntities, handshake.blockNetworkIdsHashed());
             stagedAt = System.nanoTime();
             settleSeams(chunkX, chunkZ, bedrockDimension, decoded, bedrockDecoded);
             seamNanos += System.nanoTime() - stagedAt;
@@ -2369,6 +2390,8 @@ final class JavaPlaySession {
             settlePredictedInventory();
             settleDeath();
             settleHeldAck();
+            settlePistons();
+            settleEmptyFrameBreak();
             worldEvents.tick();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
@@ -2483,6 +2506,11 @@ final class JavaPlaySession {
             onJavaAttackEntity(attack.entityId(), true, null);
         } else if (packet instanceof Java776Packets.ResourcePackStatus status) {
             onJavaResourcePackStatus(status);
+        } else if (packet instanceof Java776Packets.Interact interact
+                && itemFrames.hit(interact.entityId()).isPresent()) {
+            if (interact.hand() == Java776Packets.MAIN_HAND && frontend.isOpen()) {
+                itemFrames.hit(interact.entityId()).ifPresent(frame -> onJavaItemFrame(frame, false));
+            }
         } else if (packet instanceof Java776Packets.Interact interact) {
             onJavaAttackEntity(interact.entityId(), false,
                     Vector3f.from(interact.x(), interact.y(), interact.z()));
@@ -3799,6 +3827,12 @@ final class JavaPlaySession {
         if (!frontend.isOpen()) {
             return;
         }
+        Optional<BedrockItemFrames.Hit> frame = itemFrames.hit(pick.entityId());
+        if (frame.isPresent()) {
+            BedrockLiveBlockEntities.Position at = frame.get().at();
+            onJavaPickBlock(new Java776Packets.PickItemFromBlock(at.x(), at.y(), at.z(), pick.includeData()));
+            return;
+        }
         EntityPickRequestPacket request = new EntityPickRequestPacket();
         request.setWithData(pick.includeData());
         synchronized (bedrockLock) {
@@ -4988,6 +5022,10 @@ final class JavaPlaySession {
                         tracked.interactionWidth(), tracked.interactionHeight(), true));
                 return;
             }
+            if ("minecraft:armor_stand".equals(tracked.backendIdentifier())
+                    && facts.entityTypeId("minecraft:armor_stand").orElse(-1) == tracked.entityType()) {
+                channel.write(encoder.armorStandArms(tracked.entityId()));
+            }
             // A body spawns facing where its own head already points, and Java is told the two apart.
             channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
             ItemStack carried;
@@ -5936,6 +5974,9 @@ final class JavaPlaySession {
             deferredColumns.clear();
         }
         liveBlockEntities.clear();
+        pistons.clear();
+        itemFrames.clear();
+        emptyFrameBreak = null;
         synchronized (sentColumns) {
             sentColumns.clear();
             lightDirty.clear();
@@ -7421,6 +7462,11 @@ final class JavaPlaySession {
      */
     private void onJavaAttackEntity(int entityId, boolean attacking, Vector3f clickPosition) {
         if (!frontend.isOpen()) {
+            return;
+        }
+        Optional<BedrockItemFrames.Hit> frame = itemFrames.hit(entityId);
+        if (frame.isPresent()) {
+            onJavaItemFrame(frame.get(), attacking);
             return;
         }
         long target;
@@ -9531,6 +9577,12 @@ final class JavaPlaySession {
         // Remembered whatever it translates to, and remembered even when it is the client's own
         // prediction being confirmed: what a use names has to be what is really there.
         rememberBlock(x, y, z, runtimeId);
+        if (itemFrames.block(x, y, z, runtimeId, handshake.blockNetworkIdsHashed())) {
+            state = airStateId;
+        }
+        if (pistons.holding(x, y, z)) {
+            return;
+        }
         if (state != BedrockBlockMapping.UNMAPPED && !awaitingAckAt(x, y, z)
                 && !noteBlockUpdate(x, y, z, state)) {
             return;
@@ -9589,6 +9641,14 @@ final class JavaPlaySession {
                 .build();
         rememberChestlike(tag);
         liveBlockEntities.remember(at.getX(), at.getY(), at.getZ(), tag);
+        String id = tag.getString("id", "");
+        if (id.equals("PistonArm") || BedrockItemFrames.isFrameTag(tag)) {
+            logOnce("first block entity " + id, "first received " + tag);
+        }
+        itemFrames.blockEntity(tag);
+        pistons.change(at.getX(), at.getY(), at.getZ(), tag,
+                        javaStateAt(at.getX(), at.getY(), at.getZ()), System.nanoTime())
+                .ifPresent(motion -> sendBlockEvent(at, motion.action(), motion.direction()));
         int runtimeId = bedrockIdAt(at.getX(), at.getY(), at.getZ());
         if (runtimeId != 0) {
             writeBlockUpdate(at.getX(), at.getY(), at.getZ(), runtimeId);
@@ -9612,6 +9672,78 @@ final class JavaPlaySession {
             safeLog("Could not deliver block entity data: " + exception);
         }
     }
+
+    private void settlePistons() {
+        for (BedrockLiveBlockEntities.Position at : pistons.due(System.nanoTime())) {
+            int state = javaStateAt(at.x(), at.y(), at.z());
+            if (itemFrames.shape(bedrockIdAt(at.x(), at.y(), at.z()),
+                    handshake.blockNetworkIdsHashed()) != null) {
+                state = airStateId;
+            }
+            if (state == BedrockBlockMapping.UNMAPPED) {
+                continue;
+            }
+            state = liveBlockEntities.adjust(at.x(), at.y(), at.z(), state);
+            noteBlockUpdate(at.x(), at.y(), at.z(), state);
+            try {
+                channel.write(encoder.blockUpdate(at.x(), at.y(), at.z(), state));
+                sendBlockEntityData(at.x(), at.y(), at.z());
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not settle a piston: " + exception);
+            }
+        }
+    }
+
+    private ItemStack framedItem(NbtMap stored) {
+        ItemStack stack;
+        List<? extends BedrockPacket> requests;
+        synchronized (bedrockLock) {
+            ItemData item = trading.stored(stored);
+            stack = item == null ? null : inventory.translateForDisplay(item).orElse(null);
+            requests = inventory.maps().requests();
+        }
+        requests.forEach(frontend::sendToProxy);
+        return stack;
+    }
+
+    private void onJavaItemFrame(BedrockItemFrames.Hit frame, boolean attacking) {
+        Vector3i at = Vector3i.from(frame.at().x(), frame.at().y(), frame.at().z());
+        if (attacking) {
+            handshake.queueBlockAction(PlayerActionType.START_BREAK, at, frame.facing());
+            if (frame.filled()) {
+                handshake.queueBlockAction(PlayerActionType.ABORT_BREAK, at, frame.facing());
+            } else {
+                emptyFrameBreak = at;
+                emptyFrameFace = frame.facing();
+                emptyFrameBreakAt = System.nanoTime() + EMPTY_FRAME_BREAK_NANOS;
+            }
+            return;
+        }
+        int slot;
+        ItemData held;
+        int requestId;
+        synchronized (bedrockLock) {
+            slot = inventory.heldHotbarSlot();
+            held = inventory.rawHotbarItem(slot);
+            legacyRequestId = BedrockItemActions.nextLegacyRequestId(legacyRequestId);
+            requestId = legacyRequestId;
+        }
+        double[] click = BedrockItemFrames.faceCentre(frame.facing());
+        frontend.sendToProxy(BedrockItemActions.useOnBlock(requestId, slot, held, eyePosition(), at,
+                frame.runtimeId(), frame.facing(),
+                Vector3f.from(click[0], click[1], click[2])));
+        notePredictedInventoryChange();
+    }
+
+    private void settleEmptyFrameBreak() {
+        Vector3i at = emptyFrameBreak;
+        if (at != null && System.nanoTime() - emptyFrameBreakAt >= 0) {
+            emptyFrameBreak = null;
+            handshake.queueBlockAction(PlayerActionType.STOP_BREAK, at, emptyFrameFace);
+        }
+    }
+
+    private static final long EMPTY_FRAME_BREAK_NANOS = 600_000_000L;
 
     private int javaStateAt(int x, int y, int z) {
         int runtimeId = bedrockIdAt(x, y, z);
