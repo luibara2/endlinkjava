@@ -5371,7 +5371,8 @@ final class JavaPlaySession {
                 channel.write(encoder.textDisplay(
                         tracked.entityId(),
                         BedrockChatText.convert(appearance.name(), null),
-                        scale == null ? 1.0F : Math.min(scale, MAX_TEXT_DISPLAY_SCALE),
+                        (scale == null ? 1.0F : Math.min(scale, MAX_TEXT_DISPLAY_SCALE))
+                                * TEXT_DISPLAY_TAG_SCALE,
                         TEXT_DISPLAY_LINE_WIDTH));
                 return;
             }
@@ -5880,7 +5881,9 @@ final class JavaPlaySession {
         }
     }
 
-    private static final double DEFAULT_TEXT_DISPLAY_LIFT = 0.6;
+    private static final double DEFAULT_TEXT_DISPLAY_LIFT = 0.85;
+
+    private static final float TEXT_DISPLAY_TAG_SCALE = 1.15F;
 
     private void onEntityDelta(MoveEntityDeltaPacket packet) {
         Set<MoveEntityDeltaPacket.Flag> flags = packet.getFlags();
