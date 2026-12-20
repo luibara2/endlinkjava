@@ -65,6 +65,12 @@ final class MenuTests {
         check(donkey.columns() == 5 && donkey.slots().length == 17, "a donkey has a saddle and fifteen slots");
         check(!donkey.slots()[1].addressable(), "and no armour");
         check(donkey.slots()[2].requestIndex() == 1, "its chest follows the saddle");
+        BedrockHorseScreen.Layout chested = BedrockHorseScreen.layout(org.cloudburstmc.nbt.NbtMap.builder()
+                .putList("slots", org.cloudburstmc.nbt.NbtType.COMPOUND,
+                        org.cloudburstmc.nbt.NbtMap.builder().putInt("slotNumber", 1).build()).build(), 16)
+                .orElseThrow();
+        check(chested.columns() == 5 && chested.slots()[1].requestIndex() == 0
+                && chested.slots()[2].requestIndex() == 1, "a chested llama's carpet comes before its chest");
         BedrockHorseScreen.Layout horse = BedrockHorseScreen.layout(null, 2).orElseThrow();
         check(horse.columns() == 0 && horse.slots()[1].addressable(), "a horse has two slots");
         BedrockHorseScreen.Layout llama = BedrockHorseScreen.layout(org.cloudburstmc.nbt.NbtMap.builder()
