@@ -24,6 +24,24 @@ final class MenuTests {
         check(BedrockMenuCraft.cartography(table).isEmpty(), "a stick does nothing to a map");
     }
 
+    static void loom() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockContainerWindow loom = BedrockContainerWindow.open(3, 3, ContainerType.LOOM, 4,
+                BedrockContainerWindow.Chestlike.CHEST, facts, new BedrockInventory(facts)).orElseThrow();
+        check(loom.loomPatterns().size() == 32, "32 patterns need no item: " + loom.loomPatterns().size());
+        loom.set(0, item("minecraft:banner", 2));
+        loom.set(1, item("minecraft:red_dye", 2));
+        check(BedrockMenuCraft.loom(loom).isEmpty(), "nothing before a pattern is chosen");
+        loom.select(loom.loomPatterns().indexOf("stripe_bottom"));
+        BedrockStationCraft.Plan striped = BedrockMenuCraft.loom(loom).orElseThrow();
+        check(BedrockMenuCraft.loomPattern(loom).orElseThrow().equals("bs"), "bedrock names the stripe bs");
+        check(striped.result().getTag().getList("Patterns", org.cloudburstmc.nbt.NbtType.COMPOUND)
+                .get(0).getInt("Color") == 1, "red is bedrock colour 1");
+        loom.set(2, item("minecraft:creeper_banner_pattern", 1));
+        check(BedrockMenuCraft.loom(loom).isPresent(), "a client picks a pattern item's pattern unasked");
+        check(BedrockMenuCraft.loomPattern(loom).orElseThrow().equals("cre"), "the item's own pattern");
+    }
+
     static ItemData item(String identifier, int count) {
         return ItemData.builder()
                 .definition(new SimpleItemDefinition(identifier, 1, false))

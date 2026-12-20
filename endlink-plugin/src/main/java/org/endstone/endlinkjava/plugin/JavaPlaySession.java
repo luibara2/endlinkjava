@@ -7513,6 +7513,11 @@ final class JavaPlaySession {
                 BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
                 open.select(button.buttonId());
                 request = null;
+            } else if (open != null && open.javaWindowId() == button.containerId()
+                    && open.type() == ContainerType.LOOM) {
+                BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
+                open.select(button.buttonId());
+                return;
             } else if (open == null || open.javaWindowId() != button.containerId()
                     || open.type() != ContainerType.ENCHANTMENT) {
                 // A loom's patterns, a stonecutter's list and a beacon's effects are buttons too and
@@ -8085,7 +8090,10 @@ final class JavaPlaySession {
         int requestId = nextItemRequestId;
         List<ItemStackRequestAction> actions = new ArrayList<>();
         List<PositionBefore> undo = new ArrayList<>();
-        if (window.combiner().craft() == BedrockContainerWindow.Craft.CARTOGRAPHY) {
+        if (window.combiner().craft() == BedrockContainerWindow.Craft.LOOM) {
+            actions.add(new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftLoomAction(
+                    BedrockMenuCraft.loomPattern(window).orElseThrow(), 1));
+        } else if (window.combiner().craft() == BedrockContainerWindow.Craft.CARTOGRAPHY) {
             actions.add(BedrockItemActions.craftRecipeOptional(0, 0));
         } else if (window.combiner().craft() == BedrockContainerWindow.Craft.GRINDSTONE) {
             actions.add(BedrockItemActions.craftGrindstone(plan.recipeNetId(), plan.times()));

@@ -36,6 +36,7 @@ final class BedrockStationCraft {
             case STONECUTTER -> stonecutter(window, recipes, translate, all);
             case TRADE -> trade(window);
             case CARTOGRAPHY -> BedrockMenuCraft.cartography(window);
+            case LOOM -> BedrockMenuCraft.loom(window);
         };
     }
 

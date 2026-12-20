@@ -120,11 +120,11 @@ final class BedrockBlockEntities {
             Map.entry(0x5E7C16, "green"),
             Map.entry(0xB02E26, "red"));
 
-    private static final List<String> DYES = List.of("white", "orange", "magenta", "light_blue",
+    static final List<String> DYES = List.of("white", "orange", "magenta", "light_blue",
             "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown",
             "green", "red", "black");
 
-    private static final Map<String, String> BANNER_PATTERNS = Map.ofEntries(
+    static final Map<String, String> BANNER_PATTERNS = Map.ofEntries(
             Map.entry("bl", "square_bottom_left"), Map.entry("br", "square_bottom_right"),
             Map.entry("tl", "square_top_left"), Map.entry("tr", "square_top_right"),
             Map.entry("bs", "stripe_bottom"), Map.entry("ts", "stripe_top"),
