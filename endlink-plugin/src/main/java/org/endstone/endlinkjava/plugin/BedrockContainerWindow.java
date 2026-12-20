@@ -164,7 +164,24 @@ final class BedrockContainerWindow implements JavaWindow {
      * @param inputSlots the Java slots a craft spends, in the order the client's own request lists
      * @param named      whether the request carries the typed name beside it, which an anvil does
      */
-    record Combiner(int resultSlot, int[] inputSlots, boolean named) {
+    record Combiner(int resultSlot, int[] inputSlots, boolean named, Craft craft) {
+        Combiner(int resultSlot, int[] inputSlots, boolean named) {
+            this(resultSlot, inputSlots, named, Craft.ANVIL);
+        }
+    }
+
+    enum Craft {
+        ANVIL(false), GRINDSTONE(false), SMITHING(true), STONECUTTER(true), TRADE(true);
+
+        private final boolean computedHere;
+
+        Craft(boolean computedHere) {
+            this.computedHere = computedHere;
+        }
+
+        boolean computedHere() {
+            return computedHere;
+        }
     }
 
     /**
@@ -313,28 +330,6 @@ final class BedrockContainerWindow implements JavaWindow {
      * them and carry no request address, which makes a click on one a click this side refuses and
      * answers by sending the window back - not a move into a slot that means something else.
      *
-     * <h2>What is deliberately still refused</h2>
-     *
-     * <p>A brewing stand, a smithing table, a stonecutter and a merchant. Each is refused for a
-     * reason of its own and none of them is one line away:
-     *
-     * <ul>
-     *   <li>A <b>brewing stand</b> has five slots and none of its five request indices has been
-     *       seen. Elimination puts the run at 4 to 8 - the gap between the anvil's result and the
-     *       loom - but which of those five is the ingredient, which the three bottles and which the
-     *       fuel is not decided by that, and Java's own order (three bottles, then ingredient, then
-     *       fuel) is not Bedrock's.</li>
-     *   <li>A <b>smithing table</b> sends three contents where Java draws four slots, and although
-     *       all three request indices are measured ({@code SMITHING_TABLE_INPUT[51]},
-     *       {@code SMITHING_TABLE_MATERIAL[52]}, {@code SMITHING_TABLE_TEMPLATE[53]}), which of the
-     *       three contents is the template is not.</li>
-     *   <li>A <b>stonecutter</b> was never opened: on Bedrock the working block is
-     *       {@code stonecutter_block} and {@code stonecutter} is the inert legacy one, so the probe
-     *       that measured every other kind placed the wrong block.</li>
-     *   <li>A <b>merchant</b> needs its trades carried as well as its slots, and no villager has
-     *       been in front of this.</li>
-     * </ul>
-     *
      * <p>A shulker box is the one knowingly wrong case that is still drawn. Bedrock opens it as an
      * ordinary {@code CONTAINER} of 27 slots, exactly as it opens a chest, and nothing in the packet
      * distinguishes them - so it is drawn as a chest, which is the right shape and the wrong name.
@@ -367,6 +362,17 @@ final class BedrockContainerWindow implements JavaWindow {
             case SMOKER -> fixed(size, 3, () -> furnaceOf(
                     ContainerSlotType.SMOKER_INGREDIENT, "minecraft:smoker", "container.smoker",
                     FAST_COOK_TICKS));
+            case BREWING_STAND -> fixed(size, 5, () -> new Kind(
+                    "minecraft:brewing_stand", "container.brewing",
+                    new Address[] {
+                            new Address(ContainerSlotType.BREWING_RESULT, 1, 1),
+                            new Address(ContainerSlotType.BREWING_RESULT, 2, 2),
+                            new Address(ContainerSlotType.BREWING_RESULT, 3, 3),
+                            new Address(ContainerSlotType.BREWING_INPUT, 0, 0),
+                            new Address(ContainerSlotType.BREWING_FUEL, 4, 4),
+                    },
+                    5,
+                    new WindowData(new int[] {0, 1, WindowData.NOT_DRAWN}, new int[0])));
             // Two inputs and a result that is a craft rather than a slot.
             case ANVIL -> fixed(size, 3, () -> new Kind(
                     "minecraft:anvil", "container.repair",
@@ -390,7 +396,9 @@ final class BedrockContainerWindow implements JavaWindow {
                             new Address(ContainerSlotType.GRINDSTONE_ADDITIONAL, 17, 1),
                             Address.drawnOnly(2),
                     },
-                    3));
+                    3,
+                    WindowData.NONE,
+                    new Combiner(2, new int[] {0, 1}, false, Craft.GRINDSTONE)));
             case CARTOGRAPHY -> fixed(size, 3, () -> new Kind(
                     "minecraft:cartography_table", "container.cartography_table",
                     new Address[] {
@@ -432,7 +440,9 @@ final class BedrockContainerWindow implements JavaWindow {
                             new Address(ContainerSlotType.SMITHING_TABLE_MATERIAL, 52, 1),
                             Address.drawnOnly(Address.NOT_SENT),
                     },
-                    3));
+                    3,
+                    WindowData.NONE,
+                    new Combiner(3, new int[] {0, 1, 2}, false, Craft.SMITHING)));
             case BEACON -> fixed(size, 1, () -> new Kind(
                     "minecraft:beacon", "container.beacon",
                     new Address[] {
@@ -642,6 +652,69 @@ final class BedrockContainerWindow implements JavaWindow {
                 Java776Text.translatable("container.crafting", List.of()),
                 player,
                 WORKBENCH_GRID));
+    }
+
+    static Optional<BedrockContainerWindow> openStonecutter(
+            int bedrockContainerId, int javaWindowId, Java776Facts facts, BedrockInventory player) {
+        OptionalInt menuId = facts.menuId("minecraft:stonecutter");
+        if (menuId.isEmpty()) {
+            return Optional.empty();
+        }
+        Address[] layout = {
+                Address.requestedOnly(ContainerSlotType.STONECUTTER_INPUT, 3),
+                Address.drawnOnly(Address.NOT_SENT),
+        };
+        return Optional.of(new BedrockContainerWindow(
+                bedrockContainerId, ContainerType.STONECUTTER, javaWindowId, layout, menuId.getAsInt(),
+                WindowData.NONE, new Combiner(1, new int[] {0}, false, Craft.STONECUTTER),
+                Java776Text.translatable("container.stonecutter", List.of()), player, null));
+    }
+
+    static Optional<BedrockContainerWindow> openMerchant(
+            int bedrockContainerId, int javaWindowId, boolean newTradingUi, Java776Text title,
+            Java776Facts facts, BedrockInventory player) {
+        OptionalInt menuId = facts.menuId("minecraft:merchant");
+        if (menuId.isEmpty()) {
+            return Optional.empty();
+        }
+        Address[] layout = {
+                Address.requestedOnly(newTradingUi
+                        ? ContainerSlotType.TRADE2_INGREDIENT_1 : ContainerSlotType.TRADE_INGREDIENT_1, 4),
+                Address.requestedOnly(newTradingUi
+                        ? ContainerSlotType.TRADE2_INGREDIENT_2 : ContainerSlotType.TRADE_INGREDIENT_2, 5),
+                Address.drawnOnly(Address.NOT_SENT),
+        };
+        return Optional.of(new BedrockContainerWindow(
+                bedrockContainerId, ContainerType.TRADE,
+                javaWindowId, layout, menuId.getAsInt(), WindowData.NONE,
+                new Combiner(2, new int[] {0, 1}, false, Craft.TRADE), title, player, null));
+    }
+
+    private BedrockTrading.Offers offers = BedrockTrading.Offers.NONE;
+    private int selected = -1;
+    private String inputKind = "";
+
+    BedrockTrading.Offers offers() {
+        return offers;
+    }
+
+    void offers(BedrockTrading.Offers next) {
+        offers = next;
+    }
+
+    int selected() {
+        return selected;
+    }
+
+    void select(int index) {
+        selected = index;
+    }
+
+    void noteInput(String kind) {
+        if (!kind.equals(inputKind)) {
+            inputKind = kind;
+            selected = -1;
+        }
     }
 
     /** The id the backend addresses this container by, which is what its packets carry. */
@@ -882,7 +955,7 @@ final class BedrockContainerWindow implements JavaWindow {
          * and the result comes back, so before this an anvil could only ever repair something that
          * was also being renamed.
          */
-        if (combiner != null && predictedResult != null
+        if (combiner != null && !combiner.craft().computedHere() && predictedResult != null
                 && combiner.resultSlot() >= 0 && combiner.resultSlot() < all.size()) {
             all.set(combiner.resultSlot(), predictedResult);
         }

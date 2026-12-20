@@ -341,6 +341,9 @@ public final class Java776Packets {
     public record ContainerButtonClick(int containerId, int buttonId) implements Serverbound {
     }
 
+    public record SelectTrade(int index) implements Serverbound {
+    }
+
     /**
      * Hitting something, which 26.2 gives a packet of its own.
      *

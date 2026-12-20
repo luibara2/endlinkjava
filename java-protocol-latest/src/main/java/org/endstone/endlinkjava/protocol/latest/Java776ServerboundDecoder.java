@@ -171,6 +171,7 @@ public final class Java776ServerboundDecoder {
             case 0x11 -> new Java776Packets.ContainerButtonClick(
                     nonNegative(input.readVarInt(), "container id"),
                     nonNegative(input.readVarInt(), "button id"));
+            case 0x33 -> new Java776Packets.SelectTrade(nonNegative(input.readVarInt(), "trade index"));
             // The name typed into an anvil, which is one string and nothing else.
             case 0x30 -> new Java776Packets.RenameItem(
                     input.readString(Java776Packets.RenameItem.MAX_NAME_LENGTH));

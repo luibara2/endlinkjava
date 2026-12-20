@@ -14,6 +14,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequest;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ConsumeAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftGrindstoneAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftRecipeOptionalAction;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftResultsDeprecatedAction;
@@ -437,6 +438,10 @@ final class BedrockItemActions {
      */
     static ItemStackRequestAction craftRecipe(int recipeNetworkId, int crafts) {
         return new CraftRecipeAction(recipeNetworkId, crafts);
+    }
+
+    static ItemStackRequestAction craftGrindstone(int recipeNetworkId, int crafts) {
+        return new CraftGrindstoneAction(recipeNetworkId, crafts, 0);
     }
 
     /**
