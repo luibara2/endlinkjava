@@ -136,6 +136,29 @@ as a file of its own, but `geometry.humanoid.customSlim` - the slim-armed rig - 
 legacy `models/mobs.json`, which is the pre-1.12 shape this does not read; rewrapping that one entry
 as a `minecraft:geometry` list is enough. Without it, every client entity on the slim rig is refused.
 
+## Items, worn armour, plain cubes and glyphs
+
+- A behaviour-pack block without a geometry is a full cube. If all its faces name one Java block (or `--cube-block <texture>=minecraft:<block>` says so), it is that block. Otherwise it is a model on a display inside a barrier. `destructible_by_mining` becomes `block-seconds.<id>`, and the plugin finishes the dig after that time whatever the Java client thinks the block is.
+- Items come from both packs' `items/` and `item_texture.json`: a Java base item, an item model, a name from `en_US.lang` and a glint.
+- Armour attachables become Java equipment assets and `item-equipment.<id>` lines; a head attachable with its own geometry becomes a 3D item model.
+- `font/glyph_XX.png` pages become a bitmap font. Each page is cropped to the area its glyphs use.
+
+The SkyGen pack (`<in>` holds the six unpacked resource packs):
+
+```
+java tools/GenerateJavaPackFromBedrock.java \
+  --resource-pack <in>/RP_SkyGen_S5_addon --resource-pack <in>/casino --resource-pack <in>/crown_rp \
+  --resource-pack <in>/generators_rp --resource-pack <in>/rank_rp --resource-pack <in>/winter_rp \
+  --behaviour-pack path/to/behavior_pack \
+  --behaviour-pack "path/to/behavior_pack SkyGen S4 addon" \
+  --client-jar <26.2 client jar> --blocks-report <blocks.json of the 26.2 server report> \
+  --reserved-states endlink-plugin/src/main/resources/org/endstone/endlinkjava/plugin/bedrock-2168-blocks.txt \
+  --namespace skygen --pack-description "luibara2 SkyGen" \
+  --cube-block magma=minecraft:magma_block --cube-block wood=minecraft:oak_wood \
+  --texture-alias book_normal=minecraft:item/book --texture-alias icon_lock=minecraft:item/spyglass \
+  --pack-output 20-skygen.zip --mapping-output skygen.properties
+```
+
 ## The three things this had to work out rather than carry across
 
 **Which way each edition turns.** A Bedrock pack that answers `cardinal_direction == 'west'` with 90
