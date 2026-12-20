@@ -498,7 +498,7 @@ final class JavaPlaySession {
     private boolean columnsOpen;
     private static final long LIGHT_SETTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long LIGHT_SETTLE_LATEST_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
-    private static final int LIGHT_SETTLES_PER_PACKET = 4;
+    private static final int LIGHT_SETTLES_PER_PACKET = 1;
     private static final int MAX_HOT_COLUMNS = 48;
     private final java.util.LinkedHashSet<SentColumn> hotColumns = new java.util.LinkedHashSet<>();
     private final java.util.LinkedHashSet<Long> lightDirty = new java.util.LinkedHashSet<>();
