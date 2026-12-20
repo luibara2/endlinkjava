@@ -183,6 +183,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.Iterator;
@@ -6772,6 +6773,37 @@ final class JavaPlaySession {
             pendingContainer = new PendingContainer(containerId, packet.getType(),
                     chestlikeAt(packet.getBlockPosition()), System.nanoTime());
         }
+        int fixedSize = stationSize(packet.getType());
+        if (fixedSize > 0) {
+            java.util.concurrent.CompletableFuture.delayedExecutor(
+                    STATION_OPEN_GRACE_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS).execute(
+                    () -> openStationWithoutContents(containerId, fixedSize));
+        }
+    }
+
+    private static final long STATION_OPEN_GRACE_MILLIS = 200;
+
+    private void openStationWithoutContents(int containerId, int size) {
+        synchronized (bedrockLock) {
+            PendingContainer pending = pendingContainer;
+            if (pending == null || pending.bedrockContainerId() != containerId) {
+                return;
+            }
+        }
+        onBackendContainerContent(containerId,
+                new ArrayList<>(Collections.nCopies(size, ItemData.AIR)));
+    }
+
+    private static int stationSize(ContainerType type) {
+        if (type == null) {
+            return 0;
+        }
+        return switch (type) {
+            case ANVIL, GRINDSTONE, CARTOGRAPHY -> 3;
+            case LOOM -> 4;
+            case ENCHANTMENT -> 2;
+            default -> 0;
+        };
     }
 
     /**
