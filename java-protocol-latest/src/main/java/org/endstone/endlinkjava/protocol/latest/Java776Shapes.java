@@ -49,10 +49,17 @@ public final class Java776Shapes {
 
     private final Run[] runs;
     private final char[] flags;
+    private final boolean[] shaped;
 
     private Java776Shapes(Run[] runs, char[] flags) {
         this.runs = runs;
         this.flags = flags;
+        this.shaped = new boolean[flags.length];
+        for (Run run : runs) {
+            if (run.kind != Kind.HOOK && run.kind != Kind.FLOWER && run.kind != Kind.CHEST) {
+                java.util.Arrays.fill(shaped, run.minimum, run.minimum + run.count, true);
+            }
+        }
     }
 
     public static Java776Shapes load() throws JavaProtocolException {
@@ -69,8 +76,7 @@ public final class Java776Shapes {
     }
 
     public boolean shapes(int stateId) {
-        Run run = run(stateId);
-        return run != null && run.kind != Kind.HOOK && run.kind != Kind.FLOWER && run.kind != Kind.CHEST;
+        return stateId >= 0 && stateId < shaped.length && shaped[stateId];
     }
 
     public int shaped(Java776Neighbourhood around, int stateId, int x, int y, int z) {
