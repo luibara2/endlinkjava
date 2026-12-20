@@ -106,6 +106,30 @@ final class BedrockItemNames {
         named.put("minecraft:red_nether_brick", "minecraft:red_nether_bricks");
         named.put("minecraft:slime", "minecraft:slime_block");
         named.put("minecraft:waxed_copper", "minecraft:waxed_copper_block");
+        named.put("minecraft:wooden_door", "minecraft:oak_door");
+        named.put("minecraft:fence_gate", "minecraft:oak_fence_gate");
+        named.put("minecraft:wooden_button", "minecraft:oak_button");
+        named.put("minecraft:wooden_pressure_plate", "minecraft:oak_pressure_plate");
+        named.put("minecraft:trapdoor", "minecraft:oak_trapdoor");
+        named.put("minecraft:boat", "minecraft:oak_boat");
+        named.put("minecraft:sign", "minecraft:oak_sign");
+        named.put("minecraft:frame", "minecraft:item_frame");
+        named.put("minecraft:glow_frame", "minecraft:glow_item_frame");
+        named.put("minecraft:grass_path", "minecraft:dirt_path");
+        named.put("minecraft:lit_pumpkin", "minecraft:jack_o_lantern");
+        named.put("minecraft:melon_block", "minecraft:melon");
+        named.put("minecraft:noteblock", "minecraft:note_block");
+        named.put("minecraft:web", "minecraft:cobweb");
+        named.put("minecraft:deadbush", "minecraft:dead_bush");
+        named.put("minecraft:waterlily", "minecraft:lily_pad");
+        named.put("minecraft:golden_rail", "minecraft:powered_rail");
+        named.put("minecraft:magma", "minecraft:magma_block");
+        named.put("minecraft:snow_layer", "minecraft:snow");
+        named.put("minecraft:snow", "minecraft:snow_block");
+        named.put("minecraft:yellow_flower", "minecraft:dandelion");
+        named.put("minecraft:quartz_ore", "minecraft:nether_quartz_ore");
+        named.put("minecraft:silver_glazed_terracotta", "minecraft:light_gray_glazed_terracotta");
+        named.put("minecraft:undyed_shulker_box", "minecraft:shulker_box");
         return Map.copyOf(named);
     }
 
