@@ -269,13 +269,7 @@ final class BedrockChatText {
                         // Not a code at all: keep both characters rather than eating them.
                         current.append(SECTION).append(text.charAt(index));
                     } else {
-                        // A colour resets the formats alongside it, the way it does on both editions.
                         color = resolved;
-                        bold = false;
-                        italic = false;
-                        underlined = false;
-                        strikethrough = false;
-                        obfuscated = false;
                     }
                 }
             }

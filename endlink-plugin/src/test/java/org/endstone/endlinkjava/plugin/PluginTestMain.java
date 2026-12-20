@@ -2645,6 +2645,9 @@ public final class PluginTestMain {
         equal("<Steve> red then reset",
                 nbtTextOf(BedrockChatText.convert("§cred then §rreset", "Steve")),
                 "section codes become style rather than characters");
+        check(new String(BedrockChatText.convert("§l§6VIP+", "").toNbt(),
+                java.nio.charset.StandardCharsets.ISO_8859_1).contains("bold"),
+                "a colour after bold keeps the bold, because only a reset clears it on Bedrock");
         check(!nbtTextOf(BedrockChatText.convert("§cred", "§eSteve")).contains("§"),
                 "no section sign reaches the client");
 
