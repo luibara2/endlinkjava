@@ -581,8 +581,8 @@ final class JavaPlaySession {
     }
 
     private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
-    private final Map<Long, List<int[]>> blocksHeldForColumn = new java.util.HashMap<>();
-    private static final int MAX_BLOCKS_HELD_PER_COLUMN = 65_536;
+    private final Map<Long, List<Runnable>> heldForColumn = new java.util.HashMap<>();
+    private static final int MAX_HELD_PER_COLUMN = 65_536;
     private volatile boolean columnsDeferred;
     private long columnBuiltAt;
     static volatile long columnBuildDelayMillis = Long.getLong("vea.columnDelayMs", 0L);
@@ -1636,35 +1636,35 @@ final class JavaPlaySession {
             long key = columnKey(chunkX, chunkZ);
             queuedColumns.put(key, new QueuedColumn(chunkX, chunkZ,
                     bedrockDimension, decoded, bedrockDecoded, bedrockBlockEntities));
-            blocksHeldForColumn.remove(key);
+            heldForColumn.remove(key);
         }
     }
 
-    private boolean holdUntilColumnIsBuilt(int x, int y, int z, int runtimeId) {
+    private boolean holdUntilColumnIsBuilt(int x, int z, Runnable action) {
         long key = columnKey(chunkOf(x), chunkOf(z));
         synchronized (queuedColumns) {
             if (!queuedColumns.containsKey(key)) {
                 return false;
             }
-            List<int[]> held = blocksHeldForColumn.computeIfAbsent(key, ignored -> new ArrayList<>());
-            if (held.size() >= MAX_BLOCKS_HELD_PER_COLUMN) {
+            List<Runnable> held = heldForColumn.computeIfAbsent(key, ignored -> new ArrayList<>());
+            if (held.size() >= MAX_HELD_PER_COLUMN) {
                 return false;
             }
-            held.add(new int[] {x, y, z, runtimeId});
+            held.add(action);
             return true;
         }
     }
 
-    private void applyBlocksHeldForColumn(long key) {
-        List<int[]> held;
+    private void applyHeldForColumn(long key) {
+        List<Runnable> held;
         synchronized (queuedColumns) {
-            held = blocksHeldForColumn.remove(key);
+            held = heldForColumn.remove(key);
         }
         if (held == null) {
             return;
         }
-        for (int[] block : held) {
-            writeBlockUpdate(block[0], block[1], block[2], block[3]);
+        for (Runnable action : held) {
+            action.run();
         }
     }
 
@@ -1713,7 +1713,7 @@ final class JavaPlaySession {
         encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded(),
                 column.bedrockDecoded(), column.blockEntities());
         columnBuiltAt = System.nanoTime();
-        applyBlocksHeldForColumn(columnKey(column.chunkX(), column.chunkZ()));
+        applyHeldForColumn(columnKey(column.chunkX(), column.chunkZ()));
     }
 
     /** Encodes one assembled column and hands it to the Java client. */
@@ -1906,7 +1906,7 @@ final class JavaPlaySession {
         synchronized (queuedColumns) {
             List<Long> dropped = JavaChunkView.beyond(queuedColumns.keySet(), centreX, centreZ, reach);
             queuedColumns.keySet().removeAll(dropped);
-            blocksHeldForColumn.keySet().removeAll(dropped);
+            heldForColumn.keySet().removeAll(dropped);
         }
         synchronized (pendingColumns) {
             pendingColumns.keySet().removeAll(
@@ -6217,7 +6217,7 @@ final class JavaPlaySession {
         }
         synchronized (queuedColumns) {
             queuedColumns.clear();
-            blocksHeldForColumn.clear();
+            heldForColumn.clear();
         }
         liveBlockEntities.clear();
         pistons.clear();
@@ -10017,7 +10017,7 @@ final class JavaPlaySession {
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
         blockPhaseMark = System.nanoTime();
-        if (holdUntilColumnIsBuilt(x, y, z, runtimeId)) {
+        if (holdUntilColumnIsBuilt(x, z, () -> writeBlockUpdate(x, y, z, runtimeId))) {
             return;
         }
         buildColumnNow(chunkOf(x), chunkOf(z));
@@ -10179,7 +10179,9 @@ final class JavaPlaySession {
         if (at == null || data == null) {
             return;
         }
-        buildColumnNow(chunkOf(at.getX()), chunkOf(at.getZ()));
+        if (holdUntilColumnIsBuilt(at.getX(), at.getZ(), () -> onBackendBlockEntity(packet))) {
+            return;
+        }
         NbtMap tag = data.toBuilder()
                 .putInt("x", at.getX())
                 .putInt("y", at.getY())

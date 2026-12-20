@@ -389,6 +389,8 @@ public final class PluginTestMain {
                 this::bedrockMovementInputFromKeys);
         test("a teleport does not wait behind a view of columns", this::teleportOvertakesColumns);
         test("a block update waits for its column instead of building it", this::blockUpdatesWaitForQueuedColumns);
+        test("a block entity's data waits for its column instead of building it",
+                this::blockEntitiesWaitForQueuedColumns);
         test("a backend's latency probe is answered and a restated block costs nothing",
                 this::latencyProbeAndRestatedBlocks);
         test("a block of the backend's own placed while playing is drawn", this::liveCustomBlockUpdate);
@@ -4270,6 +4272,14 @@ public final class PluginTestMain {
     }
 
     private void blockUpdatesWaitForQueuedColumns() throws Exception {
+        changesWaitForQueuedColumns(false);
+    }
+
+    private void blockEntitiesWaitForQueuedColumns() throws Exception {
+        changesWaitForQueuedColumns(true);
+    }
+
+    private void changesWaitForQueuedColumns(boolean blockEntities) throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
                 Client client = Client.connect(listener.localAddress())) {
@@ -4309,12 +4319,20 @@ public final class PluginTestMain {
                 acceptor.transport.get().sendToFrontend(column);
             }
             for (int index = columns - updated; index < columns; index++) {
-                UpdateSubChunkBlocksPacket update = new UpdateSubChunkBlocksPacket();
-                update.setPosition(Vector3i.ZERO);
-                update.getStandardBlocks().add(new BlockChangeEntry(
-                        Vector3i.from((index % 6 - 3) * 16 + 1, -60, (index / 6 - 2) * 16 + 1),
-                        bedrockBlock(changed), 0, 0, BlockChangeEntry.MessageType.NONE));
-                acceptor.transport.get().sendToFrontend(update);
+                Vector3i at = Vector3i.from((index % 6 - 3) * 16 + 1, -60, (index / 6 - 2) * 16 + 1);
+                if (blockEntities) {
+                    org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket data =
+                            new org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket();
+                    data.setBlockPosition(at);
+                    data.setData(NbtMap.builder().putString("id", "Chest").build());
+                    acceptor.transport.get().sendToFrontend(data);
+                } else {
+                    UpdateSubChunkBlocksPacket update = new UpdateSubChunkBlocksPacket();
+                    update.setPosition(Vector3i.ZERO);
+                    update.getStandardBlocks().add(new BlockChangeEntry(at,
+                            bedrockBlock(changed), 0, 0, BlockChangeEntry.MessageType.NONE));
+                    acceptor.transport.get().sendToFrontend(update);
+                }
             }
             MovePlayerPacket teleport = new MovePlayerPacket();
             teleport.setRuntimeEntityId(42L);
