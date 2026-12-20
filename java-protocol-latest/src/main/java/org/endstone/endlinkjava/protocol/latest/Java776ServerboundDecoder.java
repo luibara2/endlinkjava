@@ -171,6 +171,8 @@ public final class Java776ServerboundDecoder {
             case 0x11 -> new Java776Packets.ContainerButtonClick(
                     nonNegative(input.readVarInt(), "container id"),
                     nonNegative(input.readVarInt(), "button id"));
+            case 0x18 -> decodeEditBook(input);
+            case 0x33 -> new Java776Packets.SelectTrade(nonNegative(input.readVarInt(), "trade index"));
             // The name typed into an anvil, which is one string and nothing else.
             case 0x30 -> new Java776Packets.RenameItem(
                     input.readString(Java776Packets.RenameItem.MAX_NAME_LENGTH));
@@ -233,6 +235,17 @@ public final class Java776ServerboundDecoder {
             // and disconnecting on the first unimplemented action would make play unusable.
             default -> new UnhandledPacket(packetId);
         };
+    }
+
+    private Java776Packets.EditBook decodeEditBook(JavaPacketReader input) throws JavaProtocolException {
+        int slot = nonNegative(input.readVarInt(), "book slot");
+        int count = range(input.readVarInt(), 0, 100, "book page count");
+        java.util.List<String> pages = new java.util.ArrayList<>(count);
+        for (int page = 0; page < count; page++) {
+            pages.add(input.readString(1024));
+        }
+        String title = input.readBoolean() ? input.readString(32) : null;
+        return new Java776Packets.EditBook(slot, pages, title);
     }
 
     /**

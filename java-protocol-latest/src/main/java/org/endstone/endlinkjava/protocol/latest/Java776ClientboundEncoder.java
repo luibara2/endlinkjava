@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -726,6 +727,23 @@ public final class Java776ClientboundEncoder {
         return packet(JavaConnectionPhase.PLAY, 0x11, output -> output.writeVarInt(containerId));
     }
 
+    public byte[] setDefaultSpawnPosition(String dimension, int x, int y, int z, float yaw, float pitch)
+            throws JavaProtocolException {
+        Objects.requireNonNull(dimension, "dimension");
+        return packet(JavaConnectionPhase.PLAY, 0x61, output -> output
+                .writeString(dimension, MAX_IDENTIFIER_CHARACTERS)
+                .writeLong(blockPosition(x, y, z))
+                .writeFloat(yaw)
+                .writeFloat(pitch));
+    }
+
+    public byte[] cooldown(String group, int ticks) throws JavaProtocolException {
+        Objects.requireNonNull(group, "group");
+        return packet(JavaConnectionPhase.PLAY, 0x16, output -> output
+                .writeString(group, MAX_IDENTIFIER_CHARACTERS)
+                .writeVarInt(Math.max(0, ticks)));
+    }
+
     /**
      * Sound {@code 0x75}: one sound, at a place in the world.
      *
@@ -1115,32 +1133,42 @@ public final class Java776ClientboundEncoder {
      */
     public byte[] createTeam(String teamName, Java776Text prefix, Java776Text suffix,
             List<String> players) throws JavaProtocolException {
-        return teamPacket(teamName, TEAM_CREATE, prefix, suffix, players);
+        return teamPacket(teamName, TEAM_CREATE, prefix, suffix, players, -1);
+    }
+
+    public byte[] createTeam(String teamName, Java776Text prefix, Java776Text suffix,
+            List<String> players, int colour) throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_CREATE, prefix, suffix, players, colour);
+    }
+
+    public byte[] updateTeam(String teamName, Java776Text prefix, Java776Text suffix, int colour)
+            throws JavaProtocolException {
+        return teamPacket(teamName, TEAM_UPDATE, prefix, suffix, null, colour);
     }
 
     /** Set Player Team {@code 0x6D}, updating a team's prefix and suffix. */
     public byte[] updateTeam(String teamName, Java776Text prefix, Java776Text suffix)
             throws JavaProtocolException {
-        return teamPacket(teamName, TEAM_UPDATE, prefix, suffix, null);
+        return teamPacket(teamName, TEAM_UPDATE, prefix, suffix, null, -1);
     }
 
     /** Set Player Team {@code 0x6D}, removing a team altogether. */
     public byte[] removeTeam(String teamName) throws JavaProtocolException {
-        return teamPacket(teamName, TEAM_REMOVE, null, null, null);
+        return teamPacket(teamName, TEAM_REMOVE, null, null, null, -1);
     }
 
     /** Set Player Team {@code 0x6D}, adding players to a team by profile name. */
     public byte[] teamAddPlayers(String teamName, List<String> players) throws JavaProtocolException {
-        return teamPacket(teamName, TEAM_ADD_PLAYERS, null, null, players);
+        return teamPacket(teamName, TEAM_ADD_PLAYERS, null, null, players, -1);
     }
 
     /** Set Player Team {@code 0x6D}, taking players out of a team by profile name. */
     public byte[] teamRemovePlayers(String teamName, List<String> players) throws JavaProtocolException {
-        return teamPacket(teamName, TEAM_REMOVE_PLAYERS, null, null, players);
+        return teamPacket(teamName, TEAM_REMOVE_PLAYERS, null, null, players, -1);
     }
 
     private byte[] teamPacket(String teamName, int method, Java776Text prefix, Java776Text suffix,
-            List<String> players) throws JavaProtocolException {
+            List<String> players, int colour) throws JavaProtocolException {
         Objects.requireNonNull(teamName, "teamName");
         if (teamName.isEmpty() || teamName.length() > MAX_TEAM_NAME_CHARACTERS) {
             throw new IllegalArgumentException(
@@ -1170,8 +1198,11 @@ public final class Java776ClientboundEncoder {
                         .writeBytes(suffixNbt)
                         .writeVarInt(0)                           // name tag visibility: always
                         .writeVarInt(1)                           // collision rule: never
-                        .writeBoolean(false)                      // no team colour
-                        .writeByte(0);                            // friendly flags: none
+                        .writeBoolean(colour >= 0);
+                if (colour >= 0) {
+                    output.writeVarInt(colour);
+                }
+                output.writeByte(0);
             }
             if (method == TEAM_CREATE || method == TEAM_ADD_PLAYERS || method == TEAM_REMOVE_PLAYERS) {
                 output.writeVarInt(members.size());
@@ -1669,6 +1700,79 @@ public final class Java776ClientboundEncoder {
         for (int itemId : itemIds) {
             output.writeVarInt(SLOT_DISPLAY_ITEM).writeVarInt(wire.item(itemId));
         }
+    }
+
+    private static final int SLOT_DISPLAY_ITEM_STACK = 5;
+
+    public record MerchantEntry(ItemStack costA, ItemStack costB, ItemStack result, int uses, int maxUses,
+            int experience) {
+        public MerchantEntry {
+            Objects.requireNonNull(costA, "costA");
+            Objects.requireNonNull(result, "result");
+        }
+    }
+
+    public byte[] merchantOffers(int containerId, List<MerchantEntry> offers, int level, int experience,
+            boolean showProgress, boolean canRestock) throws JavaProtocolException {
+        List<MerchantEntry> copy = List.copyOf(offers);
+        return packet(JavaConnectionPhase.PLAY, 0x34, output -> {
+            output.writeVarInt(containerId).writeVarInt(copy.size());
+            for (MerchantEntry offer : copy) {
+                writeItemCost(output, offer.costA());
+                writeItem(output, offer.result());
+                output.writeBoolean(offer.costB() != null);
+                if (offer.costB() != null) {
+                    writeItemCost(output, offer.costB());
+                }
+                output.writeBoolean(offer.uses() >= offer.maxUses())
+                        .writeInt(offer.uses())
+                        .writeInt(offer.maxUses())
+                        .writeInt(offer.experience())
+                        .writeInt(0)
+                        .writeFloat(0)
+                        .writeInt(0);
+            }
+            output.writeVarInt(level).writeVarInt(experience)
+                    .writeBoolean(showProgress).writeBoolean(canRestock);
+        });
+    }
+
+    private void writeItemCost(JavaPacketWriter output, ItemStack cost) throws JavaProtocolException {
+        output.writeVarInt(wire.item(cost.itemId())).writeVarInt(Math.max(1, cost.count())).writeVarInt(0);
+    }
+
+    public record StonecutterEntry(int[] inputItemIds, ItemStack result) {
+        public StonecutterEntry {
+            inputItemIds = inputItemIds.clone();
+            Objects.requireNonNull(result, "result");
+        }
+    }
+
+    public byte[] updateRecipes(Map<String, int[]> propertySets, List<StonecutterEntry> stonecutter)
+            throws JavaProtocolException {
+        Objects.requireNonNull(propertySets, "propertySets");
+        List<StonecutterEntry> cuts = List.copyOf(stonecutter);
+        return packet(JavaConnectionPhase.PLAY, 0x85, output -> {
+            output.writeVarInt(propertySets.size());
+            for (Map.Entry<String, int[]> set : propertySets.entrySet()) {
+                output.writeString(set.getKey(), MAX_IDENTIFIER_CHARACTERS).writeVarInt(set.getValue().length);
+                for (int itemId : set.getValue()) {
+                    output.writeVarInt(wire.item(itemId));
+                }
+            }
+            output.writeVarInt(cuts.size());
+            for (StonecutterEntry cut : cuts) {
+                output.writeVarInt(cut.inputItemIds.length + 1);
+                for (int itemId : cut.inputItemIds) {
+                    output.writeVarInt(wire.item(itemId));
+                }
+                output.writeVarInt(SLOT_DISPLAY_ITEM_STACK)
+                        .writeVarInt(wire.item(cut.result().itemId()))
+                        .writeVarInt(cut.result().count())
+                        .writeVarInt(0)
+                        .writeVarInt(0);
+            }
+        });
     }
 
     /**
@@ -3174,7 +3278,8 @@ public final class Java776ClientboundEncoder {
                 + (item.lore().isEmpty() ? 0 : 1)
                 + (item.itemModel() == null ? 0 : 1)
                 + (item.enchantments().isEmpty() ? 0 : 1)
-                + (item.damage() == 0 ? 0 : 1);
+                + (item.damage() == 0 ? 0 : 1)
+                + (item.extra() == null ? 0 : 1);
         if (added == 0) {
             output.writeVarInt(0).writeVarInt(0);
             return;
@@ -3198,6 +3303,9 @@ public final class Java776ClientboundEncoder {
         if (item.damage() != 0) {
             output.writeVarInt(component(DAMAGE_COMPONENT)).writeVarInt(item.damage());
         }
+        if (item.extra() != null) {
+            writeExtra(output, item.extra());
+        }
         if (!item.enchantments().isEmpty()) {
             output.writeVarInt(component(ENCHANTMENTS_COMPONENT)).writeVarInt(item.enchantments().size());
             for (ItemEnchantment enchantment : item.enchantments()) {
@@ -3205,6 +3313,92 @@ public final class Java776ClientboundEncoder {
                         .writeVarInt(enchantment.level());
             }
         }
+    }
+
+    private static final int MAP_ID_COMPONENT = 46;
+    private static final int WRITABLE_BOOK_COMPONENT = 54;
+    private static final int WRITTEN_BOOK_COMPONENT = 55;
+
+    public sealed interface ItemExtra {
+        record Map(int id) implements ItemExtra {
+        }
+
+        record WritableBook(List<String> pages) implements ItemExtra {
+            public WritableBook {
+                pages = List.copyOf(pages);
+            }
+        }
+
+        record WrittenBook(String title, String author, int generation, List<Java776Text> pages)
+                implements ItemExtra {
+            public WrittenBook {
+                pages = List.copyOf(pages);
+            }
+        }
+    }
+
+    private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
+        if (extra instanceof ItemExtra.Map map) {
+            output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
+        } else if (extra instanceof ItemExtra.WritableBook book) {
+            output.writeVarInt(component(WRITABLE_BOOK_COMPONENT)).writeVarInt(book.pages().size());
+            for (String page : book.pages()) {
+                output.writeString(page, 1024).writeBoolean(false);
+            }
+        } else if (extra instanceof ItemExtra.WrittenBook book) {
+            output.writeVarInt(component(WRITTEN_BOOK_COMPONENT))
+                    .writeString(book.title(), 32)
+                    .writeBoolean(false)
+                    .writeString(book.author(), MAX_IDENTIFIER_CHARACTERS)
+                    .writeVarInt(book.generation())
+                    .writeVarInt(book.pages().size());
+            for (Java776Text page : book.pages()) {
+                output.writeBytes(page.toNbt()).writeBoolean(false);
+            }
+            output.writeBoolean(true);
+        }
+    }
+
+    public record MapIcon(int type, byte x, byte y, int rotation) {
+    }
+
+    public record MapPatch(int startX, int startY, int width, int height, byte[] pixels) {
+        public MapPatch {
+            pixels = pixels.clone();
+        }
+
+        @Override
+        public byte[] pixels() {
+            return pixels.clone();
+        }
+    }
+
+    public byte[] mapItemData(int mapId, int scale, boolean locked, List<MapIcon> icons, MapPatch patch)
+            throws JavaProtocolException {
+        List<MapIcon> copy = List.copyOf(icons);
+        return packet(JavaConnectionPhase.PLAY, 0x33, output -> {
+            output.writeVarInt(mapId).writeByte(scale).writeBoolean(locked).writeBoolean(true)
+                    .writeVarInt(copy.size());
+            for (MapIcon icon : copy) {
+                output.writeVarInt(wire.map("minecraft:map_decoration_type", icon.type()))
+                        .writeByte(icon.x() & 0xff)
+                        .writeByte(icon.y() & 0xff)
+                        .writeByte(icon.rotation())
+                        .writeBoolean(false);
+            }
+            if (patch == null) {
+                output.writeByte(0);
+                return;
+            }
+            byte[] pixels = patch.pixels();
+            output.writeByte(patch.width()).writeByte(patch.height())
+                    .writeByte(patch.startX()).writeByte(patch.startY())
+                    .writeVarInt(pixels.length).writeBytes(pixels);
+        });
+    }
+
+    public byte[] openBook(int hand) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x3a, output -> output.writeVarInt(hand));
     }
 
     /** A data component's 776 id as this connection's release numbers it. */
@@ -3312,7 +3506,19 @@ public final class Java776ClientboundEncoder {
             List<Java776Text> lore,
             String itemModel,
             List<ItemEnchantment> enchantments,
-            int damage) {
+            int damage,
+            ItemExtra extra) {
+        public ItemStack(
+                int itemId,
+                int count,
+                Java776Text customName,
+                List<Java776Text> lore,
+                String itemModel,
+                List<ItemEnchantment> enchantments,
+                int damage) {
+            this(itemId, count, customName, lore, itemModel, enchantments, damage, null);
+        }
+
         public ItemStack(int itemId, int count) {
             this(itemId, count, null, List.of(), null, List.of(), 0);
         }

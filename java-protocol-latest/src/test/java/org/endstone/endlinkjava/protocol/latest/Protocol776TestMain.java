@@ -1037,14 +1037,14 @@ public final class Protocol776TestMain {
                 decoder.decode(JavaConnectionPhase.CONFIGURATION, configuration).packet());
         equal(0x40, unhandledConfiguration.packetId(), "unhandled configuration identifier");
 
-        // 0x33 is select_trade, a real protocol 776 identifier this does not translate. It was
+        // 0x34 is set_beacon, a real protocol 776 identifier this does not translate. It was
         // swing, then custom_click_action, then container_button_click, until each of those became
         // a packet this understands - which is what this test is really for. Every one of those
         // numbers came out of the game's own registration order, so this line is also a check that
         // the order is being read correctly: an identifier that is not a real one would be a test
         // that proves nothing.
-        byte[] play = {0x33, 0x00};
-        equal(0x33,
+        byte[] play = {0x34, 0x00};
+        equal(0x34,
                 require(UnhandledPacket.class,
                         decoder.decode(JavaConnectionPhase.PLAY, play).packet()).packetId(),
                 "unhandled play identifier");

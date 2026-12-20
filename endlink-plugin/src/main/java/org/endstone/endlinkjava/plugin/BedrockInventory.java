@@ -490,7 +490,21 @@ final class BedrockInventory implements JavaWindow {
                 BedrockItemText.lore(item),
                 null,
                 enchantments(item),
-                wear(item)));
+                wear(item),
+                extra(backendIdentifier, item)));
+    }
+
+    private final BedrockMaps maps = new BedrockMaps();
+
+    BedrockMaps maps() {
+        return maps;
+    }
+
+    private org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra extra(
+            String identifier, ItemData item) {
+        return BedrockMaps.FILLED_MAP.equals(identifier)
+                ? maps.extra(identifier, item)
+                : BedrockBooks.extra(identifier, item);
     }
 
     /**
