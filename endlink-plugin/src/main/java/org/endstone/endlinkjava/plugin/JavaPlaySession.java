@@ -4920,7 +4920,8 @@ final class JavaPlaySession {
                     // A glyph line is not a name tag: it is drawn where the backend put it.
                     position.getY() - BedrockVehicles.heightOffset(javaIdentifier)
                             + (textDisplay && content.entityText(backendIdentifier) == null
-                                    ? textDisplayLift() : 0),
+                                    ? textDisplayLift() : 0)
+                            + stackedNameRaise(appearance),
                     position.getZ(),
                     yaw,
                     pitch,
@@ -5371,8 +5372,7 @@ final class JavaPlaySession {
                 channel.write(encoder.textDisplay(
                         tracked.entityId(),
                         BedrockChatText.convert(appearance.name(), null),
-                        (scale == null ? 1.0F : Math.min(scale, MAX_TEXT_DISPLAY_SCALE))
-                                * TEXT_DISPLAY_TAG_SCALE,
+                        scale == null ? 1.0F : Math.min(scale, MAX_TEXT_DISPLAY_SCALE),
                         TEXT_DISPLAY_LINE_WIDTH));
                 return;
             }
@@ -5867,6 +5867,31 @@ final class JavaPlaySession {
      * that hangs its text off something taller wants a larger one.
      * {@code -Dendlinkjava.textDisplayLift=} sets it without a rebuild.
      */
+    private double stackedNameRaise(BedrockEntityAppearance appearance) {
+        if (!packLoaded || !appearance.hasName()) {
+            return 0;
+        }
+        Float height = appearance.height();
+        if (height == null || height > MAX_STACKED_NAME_BODY_HEIGHT) {
+            return 0;
+        }
+        int rows = 1;
+        String name = appearance.name();
+        for (int index = 0; index < name.length(); index++) {
+            if (name.charAt(index) == '\n') {
+                rows++;
+            }
+        }
+        return Math.min(rows, Java776TextRows.MAX_ROWS) <= 1
+                ? 0
+                : (Math.min(rows, Java776TextRows.MAX_ROWS) - 1)
+                        * Java776TextRows.LINE_HEIGHT * NAME_TAG_BLOCKS_PER_PIXEL;
+    }
+
+    private static final float MAX_STACKED_NAME_BODY_HEIGHT = 0.25F;
+
+    private static final double NAME_TAG_BLOCKS_PER_PIXEL = 0.016;
+
     private static double textDisplayLift() {
         String configured = System.getProperty("endlinkjava.textDisplayLift");
         if (configured == null) {
@@ -5881,9 +5906,7 @@ final class JavaPlaySession {
         }
     }
 
-    private static final double DEFAULT_TEXT_DISPLAY_LIFT = 0.85;
-
-    private static final float TEXT_DISPLAY_TAG_SCALE = 1.15F;
+    private static final double DEFAULT_TEXT_DISPLAY_LIFT = 0.6;
 
     private void onEntityDelta(MoveEntityDeltaPacket packet) {
         Set<MoveEntityDeltaPacket.Flag> flags = packet.getFlags();
