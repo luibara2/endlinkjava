@@ -581,6 +581,8 @@ final class JavaPlaySession {
     }
 
     private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
+    private final Map<Long, List<int[]>> blocksHeldForColumn = new java.util.HashMap<>();
+    private static final int MAX_BLOCKS_HELD_PER_COLUMN = 65_536;
     private volatile boolean columnsDeferred;
     private long columnBuiltAt;
     static volatile long columnBuildDelayMillis = Long.getLong("vea.columnDelayMs", 0L);
@@ -1631,8 +1633,38 @@ final class JavaPlaySession {
     private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
             int[][] bedrockDecoded, List<NbtMap> bedrockBlockEntities) {
         synchronized (queuedColumns) {
-            queuedColumns.put(columnKey(chunkX, chunkZ), new QueuedColumn(chunkX, chunkZ,
+            long key = columnKey(chunkX, chunkZ);
+            queuedColumns.put(key, new QueuedColumn(chunkX, chunkZ,
                     bedrockDimension, decoded, bedrockDecoded, bedrockBlockEntities));
+            blocksHeldForColumn.remove(key);
+        }
+    }
+
+    private boolean holdUntilColumnIsBuilt(int x, int y, int z, int runtimeId) {
+        long key = columnKey(chunkOf(x), chunkOf(z));
+        synchronized (queuedColumns) {
+            if (!queuedColumns.containsKey(key)) {
+                return false;
+            }
+            List<int[]> held = blocksHeldForColumn.computeIfAbsent(key, ignored -> new ArrayList<>());
+            if (held.size() >= MAX_BLOCKS_HELD_PER_COLUMN) {
+                return false;
+            }
+            held.add(new int[] {x, y, z, runtimeId});
+            return true;
+        }
+    }
+
+    private void applyBlocksHeldForColumn(long key) {
+        List<int[]> held;
+        synchronized (queuedColumns) {
+            held = blocksHeldForColumn.remove(key);
+        }
+        if (held == null) {
+            return;
+        }
+        for (int[] block : held) {
+            writeBlockUpdate(block[0], block[1], block[2], block[3]);
         }
     }
 
@@ -1681,6 +1713,7 @@ final class JavaPlaySession {
         encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded(),
                 column.bedrockDecoded(), column.blockEntities());
         columnBuiltAt = System.nanoTime();
+        applyBlocksHeldForColumn(columnKey(column.chunkX(), column.chunkZ()));
     }
 
     /** Encodes one assembled column and hands it to the Java client. */
@@ -1871,8 +1904,9 @@ final class JavaPlaySession {
         }
         unloadColumns(distant);
         synchronized (queuedColumns) {
-            queuedColumns.keySet().removeAll(
-                    JavaChunkView.beyond(queuedColumns.keySet(), centreX, centreZ, reach));
+            List<Long> dropped = JavaChunkView.beyond(queuedColumns.keySet(), centreX, centreZ, reach);
+            queuedColumns.keySet().removeAll(dropped);
+            blocksHeldForColumn.keySet().removeAll(dropped);
         }
         synchronized (pendingColumns) {
             pendingColumns.keySet().removeAll(
@@ -6183,6 +6217,7 @@ final class JavaPlaySession {
         }
         synchronized (queuedColumns) {
             queuedColumns.clear();
+            blocksHeldForColumn.clear();
         }
         liveBlockEntities.clear();
         pistons.clear();
@@ -9982,6 +10017,9 @@ final class JavaPlaySession {
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
         blockPhaseMark = System.nanoTime();
+        if (holdUntilColumnIsBuilt(x, y, z, runtimeId)) {
+            return;
+        }
         buildColumnNow(chunkOf(x), chunkOf(z));
         blockPhase(0);
         boolean restated = restatesKnownBlock(x, y, z, runtimeId);

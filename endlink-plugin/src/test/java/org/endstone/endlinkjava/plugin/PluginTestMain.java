@@ -388,6 +388,7 @@ public final class PluginTestMain {
         test("the keys a Java client is holding become the input the backend simulates from",
                 this::bedrockMovementInputFromKeys);
         test("a teleport does not wait behind a view of columns", this::teleportOvertakesColumns);
+        test("a block update waits for its column instead of building it", this::blockUpdatesWaitForQueuedColumns);
         test("a backend's latency probe is answered and a restated block costs nothing",
                 this::latencyProbeAndRestatedBlocks);
         test("a block of the backend's own placed while playing is drawn", this::liveCustomBlockUpdate);
@@ -4263,6 +4264,96 @@ public final class PluginTestMain {
             }
             check(before < columns / 2, "the teleport went out ahead of the columns, after " + before);
             equal(columns, before + after, "and every column still arrived");
+        } finally {
+            JavaPlaySession.columnBuildDelayMillis = 0;
+        }
+    }
+
+    private void blockUpdatesWaitForQueuedColumns() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
+
+            BedrockBlockMapping mapping = BedrockBlockMapping.load();
+            int changed = -1;
+            for (int index = 1; index < mapping.size() && changed < 0; index++) {
+                int state = mapping.javaStateForPaletteIndex(index);
+                if (state != BedrockBlockMapping.UNMAPPED && state != 0) {
+                    changed = index;
+                }
+            }
+
+            JavaPlaySession.columnBuildDelayMillis = 60;
+            int columns = 30;
+            int updated = 12;
+            byte[] sections = solidSections(8);
+            for (int index = 0; index < columns; index++) {
+                LevelChunkPacket column = new LevelChunkPacket();
+                column.setChunkX(index % 6 - 3);
+                column.setChunkZ(index / 6 - 2);
+                column.setSubChunksLength(8);
+                column.setData(Unpooled.wrappedBuffer(sections));
+                acceptor.transport.get().sendToFrontend(column);
+            }
+            for (int index = columns - updated; index < columns; index++) {
+                UpdateSubChunkBlocksPacket update = new UpdateSubChunkBlocksPacket();
+                update.setPosition(Vector3i.ZERO);
+                update.getStandardBlocks().add(new BlockChangeEntry(
+                        Vector3i.from((index % 6 - 3) * 16 + 1, -60, (index / 6 - 2) * 16 + 1),
+                        bedrockBlock(changed), 0, 0, BlockChangeEntry.MessageType.NONE));
+                acceptor.transport.get().sendToFrontend(update);
+            }
+            MovePlayerPacket teleport = new MovePlayerPacket();
+            teleport.setRuntimeEntityId(42L);
+            teleport.setMode(MovePlayerPacket.Mode.TELEPORT);
+            teleport.setPosition(Vector3f.from(20.5F, 65.62F, 20.5F));
+            teleport.setRotation(Vector3f.from(0F, 0F, 0F));
+            acceptor.transport.get().sendToFrontend(teleport);
+
+            java.util.Set<Long> seen = new java.util.HashSet<>();
+            int before = 0;
+            int arrived = 0;
+            int updates = 0;
+            boolean moved = false;
+            while (arrived < columns || updates < updated || !moved) {
+                JavaPacketReader packet = new JavaPacketReader(client.read(FRAME_BYTES));
+                int packetId = packet.readVarInt();
+                if (packetId == 0x48) {
+                    moved = true;
+                } else if (packetId == 0x2d) {
+                    int chunkX = packet.readInt();
+                    int chunkZ = packet.readInt();
+                    seen.add(((long) chunkX << 32) ^ (chunkZ & 0xFFFFFFFFL));
+                    arrived++;
+                    if (!moved) {
+                        before++;
+                    }
+                } else if (packetId == 0x08) {
+                    long position = packet.readLong();
+                    int blockX = (int) (position >> 38);
+                    int blockZ = (int) (position << 26 >> 38);
+                    long own = ((long) (blockX >> 4) << 32) ^ ((blockZ >> 4) & 0xFFFFFFFFL);
+                    check(seen.contains(own), "a block update came after the column it is in");
+                    updates++;
+                }
+            }
+            check(before < updated / 2,
+                    "the updates did not each build their column ahead of the teleport, after " + before);
+            equal(columns, arrived, "and every column still arrived");
+            equal(updated, updates, "and every update still arrived");
         } finally {
             JavaPlaySession.columnBuildDelayMillis = 0;
         }
@@ -8879,6 +8970,10 @@ public final class PluginTestMain {
     }
 
     private void test(String name, ThrowingRunnable operation) throws Exception {
+        String only = System.getenv("VEA_ONLY");
+        if (only != null && !name.contains(only)) {
+            return;
+        }
         try {
             operation.run();
             passed++;
