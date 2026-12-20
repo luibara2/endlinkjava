@@ -197,6 +197,13 @@ public final class Java776Packets {
     public record PlayerInput(int flags) implements Serverbound {
     }
 
+    public record MoveVehicle(double x, double y, double z, float yaw, float pitch,
+            boolean onGround) implements Serverbound {
+    }
+
+    public record PaddleBoat(boolean left, boolean right) implements Serverbound {
+    }
+
     /** Which of the nine hotbar slots the player has selected. */
     public record HeldSlot(int slot) implements Serverbound {
         public HeldSlot {
@@ -767,6 +774,7 @@ public final class Java776Packets {
      */
     public static final int ATTRIBUTE_MAX_HEALTH = 23;
     public static final int ATTRIBUTE_SCALE = 30;
+    public static final int ATTRIBUTE_JUMP_STRENGTH = 19;
     /** {@code minecraft:movement_speed}, which speed and slowness change on a Java client. */
     public static final int ATTRIBUTE_MOVEMENT_SPEED = 26;
     /** A player's own {@code movement_speed} before anything changes it. */
