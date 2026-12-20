@@ -1555,7 +1555,6 @@ final class JavaPlaySession {
 
     /** Files one batch of sections into its column, and renders the column once they have all landed. */
     private long lastColumnDiag;
-    private final java.util.HashMap<String, Integer> subChunkResultCounts = new java.util.HashMap<>();
 
     private void diagColumns(String where) {
         long now = System.nanoTime();
@@ -1616,14 +1615,6 @@ final class JavaPlaySession {
             }
             if (pending == null || sectionIndex < 0 || sectionIndex >= pending.sections.length) {
                 continue;
-            }
-            if (entry.getResult() != SubChunkRequestResult.SUCCESS
-                    && entry.getResult() != SubChunkRequestResult.SUCCESS_ALL_AIR) {
-                subChunkResultCounts.merge(String.valueOf(entry.getResult()), 1, Integer::sum);
-                if (subChunkResultCounts.get(String.valueOf(entry.getResult())) <= 5) {
-                    safeLog("DIAG sub-chunk result " + entry.getResult() + " for column " + chunkX + " "
-                            + chunkZ + " section " + sectionIndex + " counts " + subChunkResultCounts);
-                }
             }
             // Anything that is not a delivered section stays air: the backend is saying it has
             // nothing there, or nothing it will hand over, and either way there is no block to draw.
