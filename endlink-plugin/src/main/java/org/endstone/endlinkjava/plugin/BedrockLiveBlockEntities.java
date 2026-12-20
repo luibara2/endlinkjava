@@ -7,6 +7,7 @@ package org.endstone.endlinkjava.plugin;
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtMapBuilder;
 import org.endstone.endlinkjava.protocol.latest.Java776BlockEntityStates;
+import org.endstone.endlinkjava.protocol.latest.Java776Shapes;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.Arrays;
@@ -21,7 +22,7 @@ import java.util.Set;
 final class BedrockLiveBlockEntities {
     private static final int MAX_REMEMBERED = 8_192;
     private static final Set<String> REMEMBERED = Set.of("Banner", "Bed", "Campfire", "Chest",
-            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "MobSpawner", "PistonArm", "ShulkerBox",
+            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "Lectern", "MobSpawner", "PistonArm", "ShulkerBox",
             "Sign", "Skull");
     private static final Set<String> LIDDED = Set.of("Chest", "EnderChest", "ShulkerBox");
     private static final int[] SHULKER_FACING = {5, 4, 0, 2, 3, 1};
@@ -30,6 +31,7 @@ final class BedrockLiveBlockEntities {
             {0, 1, 2, 3, 4, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15};
 
     private final Java776BlockEntityStates states;
+    private final Java776Shapes shapes;
     private final int airStateId;
     private final Map<Position, NbtMap> tags = new LinkedHashMap<>();
     private final Set<Position> ringing = new HashSet<>();
@@ -43,6 +45,7 @@ final class BedrockLiveBlockEntities {
     BedrockLiveBlockEntities(int airStateId, BedrockPistons pistons) throws JavaProtocolException {
         this.pistons = pistons;
         this.states = Java776BlockEntityStates.load();
+        this.shapes = Java776Shapes.load();
         this.airStateId = airStateId;
     }
 
@@ -111,6 +114,9 @@ final class BedrockLiveBlockEntities {
                 yield facing >= 0 && facing < SHULKER_FACING.length
                         ? states.shulker(state, SHULKER_FACING[facing]) : state;
             }
+            case "Chest" -> tag.get("pairx") instanceof Number pairX && tag.get("pairz") instanceof Number pairZ
+                    ? shapes.pairedChest(state, pairX.intValue() - x, pairZ.intValue() - z) : state;
+            case "Lectern" -> shapes.lectern(state, tag.containsKey("book"));
             case "Skull" -> skull(tag, state);
             case "PistonArm" -> pistons == null ? state : pistons.extended(state, tag.getByte("State") != 0);
             case "FlowerPot" -> states.pot(state, plant(tag));

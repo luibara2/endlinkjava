@@ -63,6 +63,9 @@ public final class GenerateBedrockBlockMapping {
             "minecraft:lava", "minecraft:flowing_lava",
             "minecraft:flowing_lava", "minecraft:lava");
 
+    private static final Map<String, String> STAND_IN = Map.of(
+            "minecraft:invisible_bedrock", "minecraft:barrier");
+
     private static final int BEDROCK_PROTOCOL = 2168;
     private static final int JAVA_PROTOCOL = 776;
 
@@ -146,6 +149,17 @@ public final class GenerateBedrockBlockMapping {
             aliased++;
         }
 
+        for (int index = 0; index < palette.size(); index++) {
+            String standIn = STAND_IN.get(namespaced(palette.get(index).get("name").toString()));
+            if (standIn == null || javaForPalette[index] >= 0) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> states =
+                    (Map<String, Object>) palette.get(index).getOrDefault("states", Map.of());
+            javaForPalette[index] = javaForPalette[paletteIndex.get(key(standIn, states))];
+        }
+
         // A Bedrock state no Java state resolved to is very often the same block carrying a property
         // Java has no idea about - a leaf's update_bit, a stem's growth beyond Java's, a hanging
         // sign's Bedrock-only facings. Java has no state for it and never will, but it has a state
@@ -180,19 +194,28 @@ public final class GenerateBedrockBlockMapping {
                     (Map<String, Object>) palette.get(index).getOrDefault("states", Map.of());
             int best = -1;
             int bestAgreement = -1;
+            long bestDistance = Long.MAX_VALUE;
+            String blockName = palette.get(index).get("name").toString();
+            boolean deadFacing = blockName.endsWith("_stem") || blockName.endsWith("hanging_sign");
             for (int sibling : siblings) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> theirs =
                         (Map<String, Object>) palette.get(sibling).getOrDefault("states", Map.of());
                 int agreement = 0;
+                long distance = 0;
                 for (Map.Entry<String, Object> state : states.entrySet()) {
                     if (String.valueOf(theirs.get(state.getKey()))
                             .equals(String.valueOf(state.getValue()))) {
                         agreement++;
+                    } else if (!(deadFacing && state.getKey().equals("facing_direction"))
+                            && state.getValue() instanceof Number ours
+                            && theirs.get(state.getKey()) instanceof Number other) {
+                        distance += Math.abs(ours.longValue() - other.longValue());
                     }
                 }
-                if (agreement > bestAgreement) {
+                if (agreement > bestAgreement || agreement == bestAgreement && distance < bestDistance) {
                     bestAgreement = agreement;
+                    bestDistance = distance;
                     best = sibling;
                 }
             }

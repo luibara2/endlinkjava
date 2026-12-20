@@ -1,0 +1,59 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-generated-shapes",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-shapes.txt",
+  "description": "Two bytes of yes-or-no per Java 26.2 block state about what its neighbours take from it (redstone connection per side, conductor, sturdy faces, flammability, snow and chorus support), and the state runs and property strides of redstone wire, tripwire and its hook, chorus, fire, vines, snowy ground, chests and growing plants. No identifier, property name or report structure.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJava776Shapes.java",
+    "tool_revision": "generator:java-776-shapes-v1",
+    "command": "java -cp \"<server.jar bundle>/versions/26.2/server-26.2.jar;<server.jar bundle>/libraries/**/*.jar\" tools/GenerateJava776Shapes.java --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-shapes.txt",
+    "environment": "JDK 25 single-file source launch. The official server's classes are built for a newer Java than this project targets, so this runs under the JDK the Minecraft launcher installs beside the game; the project's own toolchain cannot read those class files.",
+    "steps": [
+      "Verify the input jar's SHA-1 against Mojang's published version manifest and unpack the bundled inner server jar and its libraries; neither is committed.",
+      "Run the official server's own start-up path and load the game's own block tags.",
+      "Ask the game's own redstone, fire, support and tag predicates about every block state and keep one bit for each answer.",
+      "Measure each listed block's run of state ids and property strides from the registry, refusing any that is not evenly numbered, and check the game still pairs a left chest half clockwise.",
+      "Emit numbers only, hexadecimal wrapped at a fixed width."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "28c9555490037dcd1a385d7187653643a3a4bee3ca1cf1bee63cc29683b227a0",
+    "size_bytes": 137251
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava generated-facts extraction review",
+    "reviewed_on": "2026-12-20",
+    "redistribution_approved": true,
+    "notes": "The output is positional yes-or-no and arithmetic: two bytes of bits per block state and a state run with strides per listed block. It carries no names, NBT, prose, asset or report structure, and no Mojang source was converted; the answers are read by running the official server's own predicates against its own registries and tags. MAINTAINER RATIFICATION IS STILL OUTSTANDING: this row records the engineering minimization review only, and the human distribution decision required by PROVENANCE_POLICY has not been signed off by a maintainer yet."
+  }
+}

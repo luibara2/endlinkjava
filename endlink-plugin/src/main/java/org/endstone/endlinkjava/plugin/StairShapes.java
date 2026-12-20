@@ -95,6 +95,11 @@ final class StairShapes {
         }
     }
 
+    static int settle(
+            ColumnNeighbourhood column, Java776BlockStates states, int stateId, int x, int y, int z) {
+        return states.withStairShape(stateId, shapeOf(column, states, stateId, x, y, z));
+    }
+
     private static int shapeOf(
             ColumnNeighbourhood column,
             Java776BlockStates states,
