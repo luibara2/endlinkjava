@@ -52,6 +52,29 @@ final class MenuTests {
         check(BedrockMenuCraft.beaconBases(BedrockBlockMapping.load()).size() == 5, "five base blocks");
     }
 
+    static void horse() throws Exception {
+        org.cloudburstmc.nbt.NbtMap saddle = org.cloudburstmc.nbt.NbtMap.builder()
+                .putInt("slotNumber", 0)
+                .putList("acceptedItems", org.cloudburstmc.nbt.NbtType.COMPOUND,
+                        org.cloudburstmc.nbt.NbtMap.builder().putCompound("slotItem",
+                                org.cloudburstmc.nbt.NbtMap.builder().putString("Name", "minecraft:saddle").build())
+                                .build())
+                .build();
+        BedrockHorseScreen.Layout donkey = BedrockHorseScreen.layout(org.cloudburstmc.nbt.NbtMap.builder()
+                .putList("slots", org.cloudburstmc.nbt.NbtType.COMPOUND, saddle).build(), 16).orElseThrow();
+        check(donkey.columns() == 5 && donkey.slots().length == 17, "a donkey has a saddle and fifteen slots");
+        check(!donkey.slots()[1].addressable(), "and no armour");
+        check(donkey.slots()[2].requestIndex() == 1, "its chest follows the saddle");
+        BedrockHorseScreen.Layout horse = BedrockHorseScreen.layout(null, 2).orElseThrow();
+        check(horse.columns() == 0 && horse.slots()[1].addressable(), "a horse has two slots");
+        Java776Facts facts = Java776Facts.load();
+        BedrockContainerWindow window = BedrockContainerWindow.openHorse(4, 4, donkey, 9, new BedrockInventory(facts));
+        check(window.slotCount() == 17 + 36 && window.mount().entityId() == 9, "with the player's slots under it");
+        byte[] packet = new org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder(1 << 16)
+                .mountScreenOpen(4, 5, 9);
+        check(java.util.Arrays.equals(packet, new byte[] {0x29, 4, 5, 0, 0, 0, 9}), "mount screen layout");
+    }
+
     static ItemData item(String identifier, int count) {
         return ItemData.builder()
                 .definition(new SimpleItemDefinition(identifier, 1, false))

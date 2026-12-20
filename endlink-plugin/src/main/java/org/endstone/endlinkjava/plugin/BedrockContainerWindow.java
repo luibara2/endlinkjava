@@ -701,6 +701,25 @@ final class BedrockContainerWindow implements JavaWindow {
                 new Combiner(2, new int[] {0, 1}, false, Craft.TRADE), title, player, null));
     }
 
+    record Mount(int columns, int entityId) {
+    }
+
+    private Mount mount;
+
+    Mount mount() {
+        return mount;
+    }
+
+    static BedrockContainerWindow openHorse(int bedrockContainerId, int javaWindowId,
+            BedrockHorseScreen.Layout layout, int entityId, BedrockInventory player) {
+        BedrockContainerWindow window = new BedrockContainerWindow(
+                bedrockContainerId, ContainerType.HORSE, javaWindowId, layout.slots(), -1,
+                WindowData.NONE, null, Java776Text.translatable("container.inventory", List.of()),
+                player, null);
+        window.mount = new Mount(layout.columns(), entityId);
+        return window;
+    }
+
     private BedrockTrading.Offers offers = BedrockTrading.Offers.NONE;
     private int selected = -1;
     private String inputKind = "";

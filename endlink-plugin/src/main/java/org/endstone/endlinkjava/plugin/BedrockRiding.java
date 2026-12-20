@@ -175,6 +175,13 @@ final class BedrockRiding {
         }
     }
 
+    long vehicleRuntimeId() {
+        synchronized (entityLock) {
+            BedrockEntityTracker.Tracked vehicle = vehicle();
+            return vehicle == null ? 0 : vehicle.runtimeEntityId();
+        }
+    }
+
     double[] seat() {
         synchronized (entityLock) {
             BedrockEntityTracker.Tracked vehicle = vehicle();

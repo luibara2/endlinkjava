@@ -841,6 +841,7 @@ final class JavaPlaySession {
      */
     private BedrockContainerWindow openWindow;
     private Vector3i beaconAt;
+    private final BedrockHorseScreen horseScreen = new BedrockHorseScreen();
     private final BedrockHud hud = new BedrockHud();
     private final BedrockTrading trading = new BedrockTrading();
     private BedrockStationRecipes stationRecipes = BedrockStationRecipes.NONE;
@@ -2637,8 +2638,60 @@ final class JavaPlaySession {
                 }
                 logOnce("player sprint", "is reading the Java client's own sprint, not its key");
             }
+            case OPEN_HORSE_INVENTORY -> openVehicleInventory();
             default -> logUnhandled("player command " + action.action());
         }
+    }
+
+    private void openVehicleInventory() {
+        long vehicle = riding.vehicleRuntimeId();
+        if (vehicle == 0 || !frontend.isOpen()) {
+            return;
+        }
+        InteractPacket open = new InteractPacket();
+        open.setAction(InteractPacket.Action.OPEN_INVENTORY);
+        open.setRuntimeEntityId(vehicle);
+        open.setMousePosition(Vector3f.ZERO);
+        frontend.sendToProxy(open);
+    }
+
+    private void onBackendHorseEquipment(org.cloudburstmc.protocol.bedrock.packet.UpdateEquipPacket packet) {
+        logOnce("horse equipment " + packet.getWindowType() + ' ' + packet.getSize(),
+                "was sent mount equipment of size " + packet.getSize() + ": " + packet.getTag());
+        synchronized (bedrockLock) {
+            if (openWindow != null && openWindow.bedrockContainerId() == (packet.getWindowId() & 0xff)) {
+                return;
+            }
+            horseScreen.equipment(packet);
+        }
+        openHorseWindow();
+    }
+
+    private void openHorseWindow() {
+        BedrockHorseScreen.Ready ready;
+        synchronized (bedrockLock) {
+            ready = horseScreen.take().orElse(null);
+        }
+        if (ready == null) {
+            return;
+        }
+        closeContainerWindow(false);
+        BedrockContainerWindow window = null;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked mount = entities.byUniqueId(ready.uniqueEntityId());
+            if (mount != null) {
+                window = BedrockContainerWindow.openHorse(ready.containerId(),
+                        javaWindowIdFor(ready.containerId()), ready.layout(), mount.entityId(), inventory);
+                openWindow = window;
+                pendingContainer = null;
+                fillContainerLocked(window, ready.contents());
+            }
+        }
+        if (window == null) {
+            refuseBackendContainer(ready.containerId(), ContainerType.HORSE);
+            return;
+        }
+        showContainerWindow(window, true);
     }
 
     /**
@@ -3094,6 +3147,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof ContainerSetDataPacket data) {
             onBackendContainerData(data);
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.UpdateEquipPacket equipment) {
+            onBackendHorseEquipment(equipment);
             return;
         }
         if (packet instanceof PlayerEnchantOptionsPacket options) {
@@ -6347,6 +6404,10 @@ final class JavaPlaySession {
                     && openWindow.combiner().craft() == BedrockContainerWindow.Craft.TRADE) {
                 return;
             }
+            if (openWindow != null && openWindow.bedrockContainerId() == containerId
+                    && openWindow.mount() != null) {
+                return;
+            }
         }
         // Whatever was open has been replaced. The backend opened this one itself, so it is not
         // told about the old one: it is the one that closed it.
@@ -6357,6 +6418,9 @@ final class JavaPlaySession {
         }
         if (packet.getType() == ContainerType.STONECUTTER) {
             openStonecutterWindow(containerId);
+            return;
+        }
+        if (packet.getType() == ContainerType.HORSE) {
             return;
         }
         synchronized (bedrockLock) {
@@ -6612,7 +6676,10 @@ final class JavaPlaySession {
             return;
         }
         if (window == null) {
-            logUnhandled("backend container " + containerId);
+            synchronized (bedrockLock) {
+                horseScreen.contents(containerId, contents);
+            }
+            openHorseWindow();
             return;
         }
         // Only a window that was not there already is opened. Sending Open Screen again for one on
@@ -6701,7 +6768,10 @@ final class JavaPlaySession {
             carried = inventory.cursorStack();
         }
         try {
-            if (open) {
+            if (open && window.mount() != null) {
+                channel.write(encoder.mountScreenOpen(
+                        window.javaWindowId(), window.mount().columns(), window.mount().entityId()));
+            } else if (open) {
                 channel.write(encoder.openScreen(
                         window.javaWindowId(), window.menuId(), window.title()));
             }

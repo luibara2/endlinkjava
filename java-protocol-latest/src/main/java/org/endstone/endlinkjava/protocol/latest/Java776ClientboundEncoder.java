@@ -603,6 +603,16 @@ public final class Java776ClientboundEncoder {
      * @param menuType the index of a {@code minecraft:menu} entry: {@code generic_9x1} is 0 and each
      *                 further row is one more, up to {@code generic_9x6} at 5
      */
+    public byte[] mountScreenOpen(int containerId, int columns, int entityId) throws JavaProtocolException {
+        if (containerId <= 0 || columns < 0) {
+            throw new IllegalArgumentException("a mount screen needs a container and columns");
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x29, output -> output
+                .writeVarInt(containerId)
+                .writeVarInt(columns)
+                .writeInt(entityId));
+    }
+
     public byte[] openScreen(int containerId, int menuType, Java776Text title)
             throws JavaProtocolException {
         if (containerId <= 0) {
