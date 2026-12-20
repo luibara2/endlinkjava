@@ -42,12 +42,13 @@ record BedrockEntityAppearance(
         Boolean silent,
         Boolean sneaking,
         Boolean sprinting,
-        Boolean swimming) {
+        Boolean swimming,
+        Boolean saddled) {
 
     /** Nothing was said about anything. */
     static final BedrockEntityAppearance NOTHING = new BedrockEntityAppearance(
             null, false, null, null, null, null, null, null, null, null, null, null, null, null,
-            null);
+            null, null);
 
     /** How long a name tag may be before it is cut, which is well past anything meant to be read. */
     private static final int MAX_NAME_LENGTH = 512;
@@ -93,7 +94,8 @@ record BedrockEntityAppearance(
                 flag(metadata, EntityFlag.SILENT),
                 flag(metadata, EntityFlag.SNEAKING),
                 flag(metadata, EntityFlag.SPRINTING),
-                flag(metadata, EntityFlag.SWIMMING));
+                flag(metadata, EntityFlag.SWIMMING),
+                flag(metadata, EntityFlag.SADDLED));
     }
 
     /** A flag's value, or null when this packet said nothing about it. */
@@ -111,7 +113,7 @@ record BedrockEntityAppearance(
         return !nameSet && scale == null && width == null && height == null && canShowName == null
                 && alwaysShowName == null && invisible == null && hasGravity == null
                 && onFire == null && baby == null && silent == null && sneaking == null
-                && sprinting == null && swimming == null;
+                && sprinting == null && swimming == null && saddled == null;
     }
 
     /** This, with everything the newer packet mentioned written over it. */
@@ -134,7 +136,8 @@ record BedrockEntityAppearance(
                 newer.silent != null ? newer.silent : silent,
                 newer.sneaking != null ? newer.sneaking : sneaking,
                 newer.sprinting != null ? newer.sprinting : sprinting,
-                newer.swimming != null ? newer.swimming : swimming);
+                newer.swimming != null ? newer.swimming : swimming,
+                newer.saddled != null ? newer.saddled : saddled);
     }
 
     /** Whether there is a name tag worth drawing. */

@@ -394,6 +394,7 @@ final class BedrockClientHandshake {
         }
         input.setPredictedVehicle(0);
         input.setTick(++tick);
+        vehicleInput.accept(input);
         int slot = Math.floorMod(tick, REPORTED_HISTORY);
         reported[slot] = input.getPosition();
         reportedTicks[slot] = tick;
@@ -497,6 +498,17 @@ final class BedrockClientHandshake {
      * simulation. The next tick's delta is then measured from where they now are rather than from
      * where they were, and it carries {@code HANDLE_TELEPORT} the way a real client's does.
      */
+    void reseat(double x, double y, double z) {
+        movement.reseat(x, y, z);
+    }
+
+    void vehicleInput(java.util.function.Consumer<PlayerAuthInputPacket> decorator) {
+        vehicleInput = decorator;
+    }
+
+    private volatile java.util.function.Consumer<PlayerAuthInputPacket> vehicleInput = input -> {
+    };
+
     void resettle(double x, double y, double z) {
         movement.resettle(x, y, z);
     }

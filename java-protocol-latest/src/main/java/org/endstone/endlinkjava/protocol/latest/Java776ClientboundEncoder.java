@@ -1218,6 +1218,48 @@ public final class Java776ClientboundEncoder {
     private static final int POSITION_PATH_LINEAR = 0;
 
     /** Rotate Head {@code 0x53}: which way an entity is looking, as one byte of a turn. */
+    public byte[] setPassengers(int vehicleId, int[] passengerIds) throws JavaProtocolException {
+        requireEntityId(vehicleId);
+        int[] riders = passengerIds.clone();
+        return packet(JavaConnectionPhase.PLAY, 0x6b, output -> {
+            output.writeVarInt(vehicleId).writeVarInt(riders.length);
+            for (int rider : riders) {
+                output.writeVarInt(rider);
+            }
+        });
+    }
+
+    public byte[] setEntityLink(int leashedId, int holderId) throws JavaProtocolException {
+        requireEntityId(leashedId);
+        return packet(JavaConnectionPhase.PLAY, 0x64, output -> output
+                .writeInt(leashedId)
+                .writeInt(holderId));
+    }
+
+    public byte[] moveVehicle(double x, double y, double z, float yaw, float pitch)
+            throws JavaProtocolException {
+        requireFinite(x, "x");
+        requireFinite(y, "y");
+        requireFinite(z, "z");
+        requireFinite(yaw, "yaw");
+        requireFinite(pitch, "pitch");
+        return packet(JavaConnectionPhase.PLAY, 0x39, output -> output
+                .writeDouble(x)
+                .writeDouble(y)
+                .writeDouble(z)
+                .writeFloat(yaw)
+                .writeFloat(pitch));
+    }
+
+    public byte[] entityBaby(int entityId, int index, boolean baby) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
+            output.writeVarInt(entityId);
+            writeBooleanField(output, index, baby);
+            output.writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
     public byte[] rotateHead(int entityId, float headYaw) throws JavaProtocolException {
         requireEntityId(entityId);
         requireFinite(headYaw, "headYaw");

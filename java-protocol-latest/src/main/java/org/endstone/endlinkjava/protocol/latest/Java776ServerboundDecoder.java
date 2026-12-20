@@ -204,6 +204,8 @@ public final class Java776ServerboundDecoder {
             case 0x1f -> decodePositionRotation(input);
             case 0x20 -> decodeRotation(input);
             case 0x21 -> decodeMovementStatus(input);
+            case 0x22 -> decodeMoveVehicle(input);
+            case 0x23 -> new Java776Packets.PaddleBoat(input.readBoolean(), input.readBoolean());
             // Picking a block, and picking an entity. Both are a plain flag after their subject,
             // and the block's position is the packed long rather than three VarInts.
             case 0x24 -> decodePickFromBlock(input);
@@ -273,6 +275,21 @@ public final class Java776ServerboundDecoder {
     private MovementStatus decodeMovementStatus(JavaPacketReader input) throws JavaProtocolException {
         int flags = movementFlags(input.readUnsignedByte());
         return new MovementStatus((flags & 1) != 0, (flags & 2) != 0);
+    }
+
+    private Java776Packets.MoveVehicle decodeMoveVehicle(JavaPacketReader input)
+            throws JavaProtocolException {
+        double x = input.readDouble();
+        double y = input.readDouble();
+        double z = input.readDouble();
+        float yaw = input.readFloat();
+        float pitch = input.readFloat();
+        boolean onGround = input.readBoolean();
+        if (!(Math.abs(x) <= MAX_COORDINATE && Math.abs(y) <= MAX_COORDINATE
+                && Math.abs(z) <= MAX_COORDINATE && Float.isFinite(yaw) && Float.isFinite(pitch))) {
+            throw new JavaProtocolException("Vehicle movement is out of range");
+        }
+        return new Java776Packets.MoveVehicle(x, y, z, yaw, pitch, onGround);
     }
 
     private EntityAction decodeEntityAction(JavaPacketReader input) throws JavaProtocolException {
