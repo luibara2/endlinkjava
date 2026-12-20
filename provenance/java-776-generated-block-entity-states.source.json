@@ -52,6 +52,6 @@
     "reviewer": "EndlinkJava generated-facts extraction review",
     "reviewed_on": "2026-12-20",
     "redistribution_approved": true,
-    "notes": "About a hundred state ids, needed because Bedrock keeps banner and bed colour, shulker facing, skull rotation and the potted plant in block entity data where Java keeps them in the block state. MAINTAINER RATIFICATION IS STILL OUTSTANDING."
+    "notes": "About a hundred state ids, needed because Bedrock keeps banner and bed colour, shulker facing, skull rotation and the potted plant in block entity data where Java keeps them in the block state. The maintainer ratified the distribution decision on 2026-12-20."
   }
 }

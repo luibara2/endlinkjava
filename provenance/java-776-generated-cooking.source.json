@@ -52,6 +52,6 @@
     "reviewer": "EndlinkJava generated-facts extraction review",
     "reviewed_on": "2026-12-20",
     "redistribution_approved": true,
-    "notes": "Item identifiers accepted by the four cooking blocks and nothing else: no results, times, experience, recipe identifiers or report structure. This records an engineering minimization review only. MAINTAINER RATIFICATION IS STILL OUTSTANDING: the human distribution decision required by PROVENANCE_POLICY has not been signed off by a maintainer."
+    "notes": "Item identifiers accepted by the four cooking blocks and nothing else: no results, times, experience, recipe identifiers or report structure. The engineering minimization review came first. The maintainer ratified the distribution decision on 2026-12-20."
   }
 }

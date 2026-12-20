@@ -54,6 +54,6 @@
     "reviewer": "EndlinkJava generated-facts extraction review",
     "reviewed_on": "2026-12-20",
     "redistribution_approved": true,
-    "notes": "The output is positional yes-or-no and arithmetic: two bytes of bits per block state and a state run with strides per listed block. It carries no names, NBT, prose, asset or report structure, and no Mojang source was converted; the answers are read by running the official server's own predicates against its own registries and tags. MAINTAINER RATIFICATION IS STILL OUTSTANDING: this row records the engineering minimization review only, and the human distribution decision required by PROVENANCE_POLICY has not been signed off by a maintainer yet."
+    "notes": "The output is positional yes-or-no and arithmetic: two bytes of bits per block state and a state run with strides per listed block. It carries no names, NBT, prose, asset or report structure, and no Mojang source was converted; the answers are read by running the official server's own predicates against its own registries and tags. The maintainer ratified the distribution decision on 2026-12-20."
   }
 }

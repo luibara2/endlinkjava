@@ -52,6 +52,6 @@
     "reviewer": "EndlinkJava generated-facts extraction review",
     "reviewed_on": "2026-12-20",
     "redistribution_approved": true,
-    "notes": "125 registry identifiers in id order with one marker each, needed to write the particle packet. No Mojang source, schema or asset is carried. MAINTAINER RATIFICATION IS STILL OUTSTANDING."
+    "notes": "125 registry identifiers in id order with one marker each, needed to write the particle packet. No Mojang source, schema or asset is carried. The maintainer ratified the distribution decision on 2026-12-20."
   }
 }
