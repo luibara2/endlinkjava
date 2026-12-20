@@ -3230,6 +3230,44 @@ public final class Java776ClientboundEncoder {
         }
     }
 
+    public record MapIcon(int type, byte x, byte y, int rotation) {
+    }
+
+    public record MapPatch(int startX, int startY, int width, int height, byte[] pixels) {
+        public MapPatch {
+            pixels = pixels.clone();
+        }
+
+        @Override
+        public byte[] pixels() {
+            return pixels.clone();
+        }
+    }
+
+    public byte[] mapItemData(int mapId, int scale, boolean locked, List<MapIcon> icons, MapPatch patch)
+            throws JavaProtocolException {
+        List<MapIcon> copy = List.copyOf(icons);
+        return packet(JavaConnectionPhase.PLAY, 0x33, output -> {
+            output.writeVarInt(mapId).writeByte(scale).writeBoolean(locked).writeBoolean(true)
+                    .writeVarInt(copy.size());
+            for (MapIcon icon : copy) {
+                output.writeVarInt(wire.map("minecraft:map_decoration_type", icon.type()))
+                        .writeByte(icon.x() & 0xff)
+                        .writeByte(icon.y() & 0xff)
+                        .writeByte(icon.rotation())
+                        .writeBoolean(false);
+            }
+            if (patch == null) {
+                output.writeByte(0);
+                return;
+            }
+            byte[] pixels = patch.pixels();
+            output.writeByte(patch.width()).writeByte(patch.height())
+                    .writeByte(patch.startX()).writeByte(patch.startY())
+                    .writeVarInt(pixels.length).writeBytes(pixels);
+        });
+    }
+
     public byte[] openBook(int hand) throws JavaProtocolException {
         return packet(JavaConnectionPhase.PLAY, 0x3a, output -> output.writeVarInt(hand));
     }

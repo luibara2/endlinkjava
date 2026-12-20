@@ -1216,6 +1216,7 @@ final class JavaPlaySession {
         sendCommandTree();
         sendRecipeBook();
         sendStationRecipes();
+        requestMaps();
         pushResourcePack();
     }
 
@@ -2894,6 +2895,7 @@ final class JavaPlaySession {
             bedrockRuntimeEntityId = handshake.runtimeEntityId();
             bedrockUniqueEntityId = start.getUniqueEntityId();
             learnBackendContent(start);
+            inventory.maps().forget();
             if (hud.learnSpawn(start.getDefaultSpawn())) {
                 writeCompassTarget();
             }
@@ -2991,6 +2993,10 @@ final class JavaPlaySession {
             onBackendItemCooldown(cooldown.getItemCategory(), cooldown.getCooldownDuration());
             return;
         }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.ClientboundMapItemDataPacket map) {
+            onBackendMap(map);
+            return;
+        }
         if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.UpdateTradePacket trade) {
             onBackendTrade(trade);
             return;
@@ -3013,10 +3019,12 @@ final class JavaPlaySession {
         }
         if (packet instanceof InventoryContentPacket content) {
             onInventoryContent(content);
+            requestMaps();
             return;
         }
         if (packet instanceof InventorySlotPacket slot) {
             onInventorySlot(slot);
+            requestMaps();
             return;
         }
         if (packet instanceof PlayerHotbarPacket hotbar) {
@@ -6192,6 +6200,33 @@ final class JavaPlaySession {
             return;
         }
         showContainerWindow(window, true);
+    }
+
+    private void requestMaps() {
+        synchronized (bedrockLock) {
+            if (!joined || !frontend.isOpen()) {
+                return;
+            }
+        }
+        for (BedrockPacket request : inventory.maps().requests()) {
+            frontend.sendToProxy(request);
+        }
+    }
+
+    private void onBackendMap(org.cloudburstmc.protocol.bedrock.packet.ClientboundMapItemDataPacket packet) {
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+        }
+        int mapId = inventory.maps().javaId(packet.getUniqueMapId());
+        Byte scale = packet.getScale();
+        try {
+            channel.write(encoder.mapItemData(mapId, scale == null ? 0 : scale, packet.isLocked(),
+                    BedrockMaps.icons(packet), inventory.maps().patch(packet)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a map: " + exception);
+        }
     }
 
     private void openStonecutterWindow(int containerId) {

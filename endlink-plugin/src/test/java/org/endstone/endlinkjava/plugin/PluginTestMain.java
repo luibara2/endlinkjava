@@ -374,6 +374,7 @@ public final class PluginTestMain {
                 this::shiftClickingAResultCraftsAllOfThem);
         test("a villager's offers are drawn and a trade is paid and taken", this::villagerTrade);
         test("a brewing stand keeps Bedrock's ingredient first", this::brewingStandSlots);
+        test("map colours land on Java's palette", this::mapPalette);
         test("the recipe book is encoded the way the game encodes it",
                 this::theRecipeBookIsEncodedTheWayTheGameEncodesIt);
         test("a click on a recipe book entry is read", this::aRecipeBookClickIsRead);
@@ -5916,6 +5917,12 @@ public final class PluginTestMain {
                     "and the result slot still holds what the client worked out, rather than the"
                             + " emptiness this side would otherwise assert over it");
         }
+    }
+
+    private void mapPalette() {
+        BedrockMaps maps = new BedrockMaps();
+        equal(34, maps.paletteIndex(0xffffffff) & 0xff, "white is the snow colour at full brightness");
+        equal(0, maps.paletteIndex(0x00ffffff) & 0xff, "a clear pixel stays clear");
     }
 
     private void brewingStandSlots() {
