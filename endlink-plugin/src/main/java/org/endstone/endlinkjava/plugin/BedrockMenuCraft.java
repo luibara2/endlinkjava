@@ -8,6 +8,8 @@ import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtMapBuilder;
 import org.cloudburstmc.nbt.NbtType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftLoomAction;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.ItemStackRequestAction;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 
@@ -154,6 +156,12 @@ final class BedrockMenuCraft {
                 .map(mapping::javaStateForNetworkId)
                 .filter(state -> state != BedrockBlockMapping.UNMAPPED)
                 .collect(Collectors.toSet());
+    }
+
+    static ItemStackRequestAction action(BedrockContainerWindow window) {
+        return window.combiner().craft() == BedrockContainerWindow.Craft.LOOM
+                ? new CraftLoomAction(loomPattern(window).orElseThrow(), 1)
+                : BedrockItemActions.craftRecipeOptional(0, 0);
     }
 
     static String[] filterStrings(BedrockContainerWindow.Craft craft) {

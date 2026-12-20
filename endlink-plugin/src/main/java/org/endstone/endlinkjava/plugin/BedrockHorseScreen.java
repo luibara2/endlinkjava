@@ -45,8 +45,8 @@ final class BedrockHorseScreen {
         if (equipment == null || contents == null || (equipment.getWindowId() & 0xff) != contentsId) {
             return Optional.empty();
         }
-        Optional<Ready> ready = layout(equipment.getTag(), contents.size())
-                .map(layout -> new Ready(contentsId, equipment.getUniqueEntityId(), layout, contents));
+        Optional<Ready> ready = Optional.of(new Ready(contentsId, equipment.getUniqueEntityId(),
+                layout(equipment.getTag(), contents.size()).orElse(null), contents));
         clear();
         return ready;
     }

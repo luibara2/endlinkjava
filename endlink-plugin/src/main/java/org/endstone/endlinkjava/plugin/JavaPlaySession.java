@@ -2667,15 +2667,21 @@ final class JavaPlaySession {
         openHorseWindow();
     }
 
-    private void openHorseWindow() {
+    private boolean openHorseWindow() {
         BedrockHorseScreen.Ready ready;
         synchronized (bedrockLock) {
             ready = horseScreen.take().orElse(null);
         }
         if (ready == null) {
-            return;
+            return false;
         }
         closeContainerWindow(false);
+        if (ready.layout() == null) {
+            safeLog("EndlinkJava cannot lay out a mount inventory of " + ready.contents().size()
+                    + " slots; " + describeRefusedContainer(ContainerType.HORSE, ready.contents()));
+            refuseBackendContainer(ready.containerId(), ContainerType.HORSE);
+            return true;
+        }
         BedrockContainerWindow window = null;
         synchronized (bedrockLock) {
             BedrockEntityTracker.Tracked mount = entities.byUniqueId(ready.uniqueEntityId());
@@ -2689,9 +2695,10 @@ final class JavaPlaySession {
         }
         if (window == null) {
             refuseBackendContainer(ready.containerId(), ContainerType.HORSE);
-            return;
+            return true;
         }
         showContainerWindow(window, true);
+        return true;
     }
 
     /**
@@ -6679,7 +6686,9 @@ final class JavaPlaySession {
             synchronized (bedrockLock) {
                 horseScreen.contents(containerId, contents);
             }
-            openHorseWindow();
+            if (!openHorseWindow()) {
+                logUnhandled("backend container " + containerId);
+            }
             return;
         }
         // Only a window that was not there already is opened. Sending Open Screen again for one on
@@ -8220,12 +8229,7 @@ final class JavaPlaySession {
         int requestId = nextItemRequestId;
         List<ItemStackRequestAction> actions = new ArrayList<>();
         List<PositionBefore> undo = new ArrayList<>();
-        if (window.combiner().craft() == BedrockContainerWindow.Craft.LOOM) {
-            actions.add(new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.CraftLoomAction(
-                    BedrockMenuCraft.loomPattern(window).orElseThrow(), 1));
-        } else if (window.combiner().craft() == BedrockContainerWindow.Craft.CARTOGRAPHY) {
-            actions.add(BedrockItemActions.craftRecipeOptional(0, 0));
-        } else if (window.combiner().craft() == BedrockContainerWindow.Craft.GRINDSTONE) {
+        if (window.combiner().craft() == BedrockContainerWindow.Craft.GRINDSTONE) {
             actions.add(BedrockItemActions.craftGrindstone(plan.recipeNetId(), plan.times()));
         } else {
             actions.add(BedrockItemActions.craftRecipe(plan.recipeNetId(), plan.times()));
@@ -8255,6 +8259,56 @@ final class JavaPlaySession {
                     remaining <= 0 ? null : held.toBuilder().count(remaining).build());
         }
         int already = landing == null || landing.isNull() ? 0 : landing.getCount();
+        setAtLocked(window, destination, plan.result().toBuilder().count(already + count).build());
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(requestId, actions.toArray(new ItemStackRequestAction[0]));
+    }
+
+    private BedrockPacket sendMenuCraftLocked(
+            BedrockContainerWindow window, WindowClickPlan.Move move) {
+        BedrockStationCraft.Plan plan = BedrockStationCraft.plan(window, stationRecipes,
+                inventory::translate, false).orElse(null);
+        if (plan == null) {
+            return null;
+        }
+        int destination = move.to() == WindowClickPlan.ANYWHERE
+                ? whereACraftFitsLocked(window, plan.result())
+                : move.to();
+        if (destination == NOWHERE) {
+            return null;
+        }
+        ItemData landing = itemAtLocked(window, destination);
+        ItemStackRequestSlotData to = addressLocked(window, destination, landing);
+        if (to == null) {
+            return null;
+        }
+        int requestId = nextItemRequestId;
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        actions.add(BedrockMenuCraft.action(window));
+        List<PositionBefore> undo = new ArrayList<>();
+        for (Map.Entry<Integer, Integer> spend : plan.spends().entrySet()) {
+            ItemData held = window.rawItem(spend.getKey());
+            ItemStackRequestSlotData from = addressLocked(window, spend.getKey(), held);
+            if (from == null) {
+                return null;
+            }
+            actions.add(BedrockItemActions.consume(spend.getValue(), from));
+            undo.add(new PositionBefore(spend.getKey(), held));
+        }
+        int count = plan.result().getCount();
+        actions.add(BedrockItemActions.transfer(count, BedrockItemActions.createdOutput(requestId), to));
+        undo.add(new PositionBefore(destination, landing));
+        for (PositionBefore before : undo.subList(0, undo.size() - 1)) {
+            ItemData held = before.item();
+            int remaining = held.getCount() - plan.spends().get(before.position());
+            setAtLocked(window, before.position(),
+                    remaining <= 0 ? null : held.toBuilder().count(remaining).build());
+        }
+        int already = isHeld(landing) ? landing.getCount() : 0;
         setAtLocked(window, destination, plan.result().toBuilder().count(already + count).build());
         nextItemRequestId -= 2;
         outstandingRequestId = requestId;
@@ -8320,9 +8374,11 @@ final class JavaPlaySession {
     private BedrockPacket sendMovesLocked(JavaWindow window, List<WindowClickPlan.Move> batch) {
         if (batch.size() == 1 && batch.get(0).from() == WindowClickPlan.CRAFTED) {
             if (window instanceof BedrockContainerWindow container && container.combiner() != null) {
-                return container.combiner().craft() == BedrockContainerWindow.Craft.ANVIL
-                        ? sendCombinerCraftLocked(container, batch.get(0))
-                        : sendStationCraftLocked(container, batch.get(0));
+                return switch (container.combiner().craft()) {
+                    case ANVIL -> sendCombinerCraftLocked(container, batch.get(0));
+                    case LOOM, CARTOGRAPHY -> sendMenuCraftLocked(container, batch.get(0));
+                    default -> sendStationCraftLocked(container, batch.get(0));
+                };
             }
             return sendCraftLocked(window, batch.get(0));
         }
