@@ -4,6 +4,9 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequest;
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.TextProcessingEventOrigin;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOriginType;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandOutputMessage;
@@ -683,6 +686,7 @@ final class JavaPlaySession {
     private final BedrockBlockEntities blockEntities;
     private final BedrockLiveBlockEntities liveBlockEntities;
     private final BedrockPistons pistons;
+    private final Map<UUID, Integer> multiRecipes = new java.util.HashMap<>();
     private final BedrockItemFrames itemFrames;
     private volatile Vector3i emptyFrameBreak;
     private int emptyFrameFace;
@@ -8465,7 +8469,7 @@ final class JavaPlaySession {
         }
         int requestId = nextItemRequestId;
         List<ItemStackRequestAction> actions = new ArrayList<>();
-        actions.add(BedrockMenuCraft.action(window));
+        actions.add(BedrockMenuCraft.action(window, multiRecipes));
         List<PositionBefore> undo = new ArrayList<>();
         for (Map.Entry<Integer, Integer> spend : plan.spends().entrySet()) {
             ItemData held = window.rawItem(spend.getKey());
@@ -8492,9 +8496,14 @@ final class JavaPlaySession {
         outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
         itemRequestSentAt = System.nanoTime();
         itemRequestsMovedSomething = true;
-        return BedrockItemActions.request(requestId,
-                BedrockMenuCraft.filterStrings(window.combiner().craft()),
-                actions.toArray(new ItemStackRequestAction[0]));
+        TextProcessingEventOrigin origin = BedrockMenuCraft.textOrigin(window.combiner().craft());
+        ItemStackRequestPacket request =
+                BedrockItemActions.request(requestId, actions.toArray(new ItemStackRequestAction[0]));
+        if (origin != null) {
+            request.getRequests().set(0, new ItemStackRequest(requestId,
+                    actions.toArray(new ItemStackRequestAction[0]), new String[0], origin));
+        }
+        return request;
     }
 
     /** One position of a window as a Java client would draw it, the cursor included. */
@@ -8769,6 +8778,8 @@ final class JavaPlaySession {
             recipes = read;
             stationRecipes = BedrockStationRecipes.read(packet, facts::itemTagMembers);
             inventory.banners(colours);
+            multiRecipes.clear();
+            packet.getMultiData().forEach(multi -> multiRecipes.put(multi.getUuid(), multi.getNetId()));
             packet.getMultiData().forEach(multi -> logOnce("multi recipe " + multi.getUuid(),
                     "was sent a multi recipe " + multi.getUuid() + " as " + multi.getNetId()));
             changed = refreshCraftingResultLocked();

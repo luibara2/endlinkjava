@@ -4,6 +4,8 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.TextProcessingEventOrigin;
+import java.util.UUID;
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtMapBuilder;
 import org.cloudburstmc.nbt.NbtType;
@@ -27,6 +29,9 @@ final class BedrockMenuCraft {
     private static final String PATTERNS = "minecraft:banner_pattern";
     private static final String PATTERN_ITEM = "_banner_pattern";
     private static final String DYE = "_dye";
+    private static final UUID CARTOGRAPHY_EXTEND = UUID.fromString("8b36268c-1829-483c-a0f1-993b7156a8f2");
+    private static final UUID CARTOGRAPHY_CLONE = UUID.fromString("442d85ed-8272-4543-a6f1-418f90ded05d");
+    private static final UUID CARTOGRAPHY_LOCK = UUID.fromString("602234e4-cac1-4353-8bb7-b1ebff70024b");
 
     private BedrockMenuCraft() {
     }
@@ -158,14 +163,22 @@ final class BedrockMenuCraft {
                 .collect(Collectors.toSet());
     }
 
-    static ItemStackRequestAction action(BedrockContainerWindow window) {
-        return window.combiner().craft() == BedrockContainerWindow.Craft.LOOM
-                ? new CraftLoomAction(loomPattern(window).orElseThrow(), 1)
-                : BedrockItemActions.craftRecipeOptional(0, 0);
+    static ItemStackRequestAction action(
+            BedrockContainerWindow window, Map<UUID, Integer> multiRecipes) {
+        if (window.combiner().craft() == BedrockContainerWindow.Craft.LOOM) {
+            return new CraftLoomAction(loomPattern(window).orElseThrow(), 1);
+        }
+        UUID recipe = switch (identifier(window.rawItem(1))) {
+            case "minecraft:empty_map" -> CARTOGRAPHY_CLONE;
+            case "minecraft:glass_pane" -> CARTOGRAPHY_LOCK;
+            default -> CARTOGRAPHY_EXTEND;
+        };
+        return BedrockItemActions.craftRecipeOptional(multiRecipes.getOrDefault(recipe, 0), 0);
     }
 
-    static String[] filterStrings(BedrockContainerWindow.Craft craft) {
-        return craft == BedrockContainerWindow.Craft.CARTOGRAPHY ? new String[] {""} : new String[0];
+    static TextProcessingEventOrigin textOrigin(BedrockContainerWindow.Craft craft) {
+        return craft == BedrockContainerWindow.Craft.CARTOGRAPHY
+                ? TextProcessingEventOrigin.CARTOGRAPHY_TEXT : null;
     }
 
     private static Map<Integer, Integer> bothInputs() {
