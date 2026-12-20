@@ -1923,8 +1923,11 @@ final class JavaPlaySession {
     }
 
     private void onBackendChunkPublisher(NetworkChunkPublisherUpdatePacket publisher) {
-        diagColumns("publisher radius=" + publisher.getRadius());
         Vector3i centre = publisher.getPosition();
+        safeLog("DIAG publisher centre=" + centre + " radiusBlocks=" + publisher.getRadius()
+                + " sentColumns=" + sentColumns.size());
+        lastColumnDiag = 0;
+        diagColumns("publisher");
         if (centre == null || publisher.getRadius() <= 0) {
             return;
         }
