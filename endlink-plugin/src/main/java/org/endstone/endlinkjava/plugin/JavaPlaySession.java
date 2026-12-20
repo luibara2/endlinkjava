@@ -1554,7 +1554,38 @@ final class JavaPlaySession {
     }
 
     /** Files one batch of sections into its column, and renders the column once they have all landed. */
+    private long lastColumnDiag;
+
+    private void diagColumns(String where) {
+        long now = System.nanoTime();
+        if (now - lastColumnDiag < 3_000_000_000L) {
+            return;
+        }
+        lastColumnDiag = now;
+        int pendingCount;
+        int deferredCount;
+        long oldest = 0;
+        int partial = 0;
+        synchronized (pendingColumns) {
+            pendingCount = pendingColumns.size();
+            deferredCount = deferredColumns.size();
+            for (PendingColumn column : pendingColumns.values()) {
+                oldest = Math.max(oldest, now - column.requestedAt);
+                if (column.answered > 0) {
+                    partial++;
+                }
+            }
+        }
+        int queuedCount;
+        synchronized (queuedColumns) {
+            queuedCount = queuedColumns.size();
+        }
+        safeLog("DIAG columns " + where + " pending=" + pendingCount + " partial=" + partial + " oldestMs="
+                + oldest / 1_000_000L + " deferred=" + deferredCount + " queued=" + queuedCount);
+    }
+
     private void onSubChunk(SubChunkPacket packet) {
+        diagColumns("subchunk");
         BedrockDimension bedrockDimension = dimension;
         if (bedrockDimension == null || packet.getCenterPosition() == null) {
             return;
@@ -1601,6 +1632,7 @@ final class JavaPlaySession {
                     safeLog("Could not translate a backend sub-chunk: " + exception);
                 }
             }
+            pending.answered++;
             if (--pending.outstanding > 0) {
                 continue;
             }
@@ -1891,6 +1923,7 @@ final class JavaPlaySession {
     }
 
     private void onBackendChunkPublisher(NetworkChunkPublisherUpdatePacket publisher) {
+        diagColumns("publisher radius=" + publisher.getRadius());
         Vector3i centre = publisher.getPosition();
         if (centre == null || publisher.getRadius() <= 0) {
             return;
@@ -2174,6 +2207,8 @@ final class JavaPlaySession {
         /** Every section's block entities, gathered as the sections land. */
         private final List<NbtMap> blockEntities = new ArrayList<>();
         private int outstanding;
+        private final long requestedAt = System.nanoTime();
+        private int answered;
 
         private PendingColumn(int[][] sections, int[][] bedrockSections, int outstanding) {
             this.sections = sections;
