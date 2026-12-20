@@ -5,12 +5,14 @@
 package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtType;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Font;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -118,6 +120,37 @@ final class BedrockBlockEntities {
             Map.entry(0x5E7C16, "green"),
             Map.entry(0xB02E26, "red"));
 
+    private static final List<String> DYES = List.of("white", "orange", "magenta", "light_blue",
+            "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown",
+            "green", "red", "black");
+
+    private static final Map<String, String> BANNER_PATTERNS = Map.ofEntries(
+            Map.entry("bl", "square_bottom_left"), Map.entry("br", "square_bottom_right"),
+            Map.entry("tl", "square_top_left"), Map.entry("tr", "square_top_right"),
+            Map.entry("bs", "stripe_bottom"), Map.entry("ts", "stripe_top"),
+            Map.entry("ls", "stripe_left"), Map.entry("rs", "stripe_right"),
+            Map.entry("cs", "stripe_center"), Map.entry("ms", "stripe_middle"),
+            Map.entry("drs", "stripe_downright"), Map.entry("dls", "stripe_downleft"),
+            Map.entry("ss", "small_stripes"), Map.entry("cr", "cross"),
+            Map.entry("sc", "straight_cross"), Map.entry("bt", "triangle_bottom"),
+            Map.entry("tt", "triangle_top"), Map.entry("bts", "triangles_bottom"),
+            Map.entry("tts", "triangles_top"), Map.entry("ld", "diagonal_left"),
+            Map.entry("rd", "diagonal_up_right"), Map.entry("lud", "diagonal_up_left"),
+            Map.entry("rud", "diagonal_right"), Map.entry("mc", "circle"),
+            Map.entry("mr", "rhombus"), Map.entry("vh", "half_vertical"),
+            Map.entry("hh", "half_horizontal"), Map.entry("vhr", "half_vertical_right"),
+            Map.entry("hhb", "half_horizontal_bottom"), Map.entry("bo", "border"),
+            Map.entry("cbo", "curly_border"), Map.entry("gra", "gradient"),
+            Map.entry("gru", "gradient_up"), Map.entry("bri", "bricks"),
+            Map.entry("glb", "globe"), Map.entry("cre", "creeper"), Map.entry("sku", "skull"),
+            Map.entry("flo", "flower"), Map.entry("moj", "mojang"), Map.entry("pig", "piglin"),
+            Map.entry("flw", "flow"), Map.entry("gus", "guster"));
+
+    private static final String[][] OMINOUS_LAYERS = {
+            {"rhombus", "cyan"}, {"stripe_bottom", "light_gray"}, {"stripe_center", "gray"},
+            {"border", "light_gray"}, {"stripe_middle", "black"}, {"half_horizontal", "light_gray"},
+            {"circle", "light_gray"}, {"border", "black"}};
+
     /** A whole NBT root that carries nothing: a bare {@code TAG_End}. */
     private static final byte[] NO_DATA = {0};
 
@@ -149,6 +182,10 @@ final class BedrockBlockEntities {
         }
         byte[] data = switch (bedrockId) {
             case "Sign", "HangingSign" -> sign(tag);
+            case "Banner" -> banner(tag);
+            case "DecoratedPot" -> decoratedPot(tag);
+            case "Campfire" -> campfire(tag);
+            case "MobSpawner" -> spawner(tag);
             default -> NO_DATA;
         };
         return Optional.of(new Java776Chunk.BlockEntity(
@@ -157,6 +194,64 @@ final class BedrockBlockEntities {
                 tag.getInt("z", 0) & 15,
                 typeId.getAsInt(),
                 data));
+    }
+
+    static boolean hasData(Java776Chunk.BlockEntity entity) {
+        return !Arrays.equals(entity.nbt(), NO_DATA);
+    }
+
+    private static byte[] banner(NbtMap tag) throws JavaProtocolException {
+        List<JavaNbt> layers = new ArrayList<>();
+        if (tag.getInt("Type", 0) == 1) {
+            for (String[] layer : OMINOUS_LAYERS) {
+                layers.add(layer(layer[0], layer[1]));
+            }
+        } else {
+            for (NbtMap stored : tag.getList("Patterns", NbtType.COMPOUND, List.of())) {
+                String pattern = BANNER_PATTERNS.get(stored.getString("Pattern", ""));
+                if (pattern != null) {
+                    layers.add(layer(pattern, DYES.get(15 - (stored.getInt("Color", 0) & 15))));
+                }
+            }
+        }
+        return JavaNbt.compound().putCompoundList("patterns", layers).toBytes();
+    }
+
+    private static JavaNbt layer(String pattern, String colour) throws JavaProtocolException {
+        return JavaNbt.compound().putString("pattern", "minecraft:" + pattern).putString("color", colour);
+    }
+
+    private byte[] decoratedPot(NbtMap tag) throws JavaProtocolException {
+        List<String> sherds = tag.getList("sherds", NbtType.STRING, List.of());
+        if (sherds.size() != 4 || !sherds.stream().allMatch(sherd -> facts.itemId(sherd).isPresent())) {
+            return NO_DATA;
+        }
+        return JavaNbt.compound().putStringList("sherds", sherds).toBytes();
+    }
+
+    private byte[] campfire(NbtMap tag) throws JavaProtocolException {
+        List<JavaNbt> items = new ArrayList<>();
+        for (int slot = 0; slot < 4; slot++) {
+            String name = tag.getCompound("Item" + (slot + 1)).getString("Name", "");
+            if (!name.isEmpty() && facts.itemId(name).isPresent()) {
+                items.add(JavaNbt.compound()
+                        .putByte("Slot", slot)
+                        .putString("id", name)
+                        .putInt("count", 1));
+            }
+        }
+        return JavaNbt.compound().putCompoundList("Items", items).toBytes();
+    }
+
+    private byte[] spawner(NbtMap tag) throws JavaProtocolException {
+        String entity = tag.getString("EntityIdentifier", "");
+        if (entity.isEmpty() || facts.entityTypeId(entity).isEmpty()) {
+            return NO_DATA;
+        }
+        return JavaNbt.compound()
+                .putCompound("SpawnData", JavaNbt.compound()
+                        .putCompound("entity", JavaNbt.compound().putString("id", entity)))
+                .toBytes();
     }
 
     /**

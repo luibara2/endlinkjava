@@ -72,6 +72,17 @@ final class JavaNbt {
     }
 
     /** The compound as a whole network NBT root: an unnamed compound, ready to be sent. */
+    JavaNbt putCompoundList(String name, List<JavaNbt> values) throws JavaProtocolException {
+        return write(TAG_LIST, name, () -> {
+            body.writeByte(values.isEmpty() ? TAG_END : TAG_COMPOUND);
+            body.writeInt(values.size());
+            for (JavaNbt value : values) {
+                body.write(value.bytes.toByteArray());
+                body.writeByte(TAG_END);
+            }
+        });
+    }
+
     byte[] toBytes() throws JavaProtocolException {
         ByteArrayOutputStream root = new ByteArrayOutputStream(bytes.size() + 2);
         root.write(TAG_COMPOUND);
