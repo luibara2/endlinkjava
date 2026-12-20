@@ -583,7 +583,7 @@ final class JavaPlaySession {
     private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
     private volatile boolean columnsDeferred;
     private long columnBuiltAt;
-    static volatile long columnBuildDelayMillis;
+    static volatile long columnBuildDelayMillis = Long.getLong("vea.columnDelayMs", 0L);
 
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
