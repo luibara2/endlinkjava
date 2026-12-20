@@ -368,10 +368,6 @@ final class BedrockEntityTracker {
         float jumpStrength = -1F;
     }
 
-    Tracked byUniqueId(long uniqueEntityId) {
-        return byUniqueId.get(uniqueEntityId);
-    }
-
     /**
      * Names a newly arrived entity, or answers null when it is already known or the cap is reached.
      *
