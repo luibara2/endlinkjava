@@ -7719,6 +7719,49 @@ final class JavaPlaySession {
         notePredictedInventoryChange();
     }
 
+    private void showLecternBook(int x, int y, int z, int hotbarSlot) {
+        Optional<NbtMap> tag = liveBlockEntities.tag(x, y, z);
+        if (tag.isEmpty() || !"Lectern".equals(tag.get().getString("id", ""))
+                || !(tag.get().get("book") instanceof NbtMap book)) {
+            return;
+        }
+        NbtMap bookTag = book.get("tag") instanceof NbtMap inner ? inner : NbtMap.EMPTY;
+        OptionalInt bookItem = facts.itemId(BedrockBooks.WRITTEN);
+        if (bookItem.isEmpty()) {
+            return;
+        }
+        int javaSlot = 36 + hotbarSlot;
+        ItemStack shown;
+        ItemStack real;
+        synchronized (bedrockLock) {
+            real = inventory.contents().get(javaSlot);
+        }
+        try {
+            shown = new ItemStack(bookItem.getAsInt(), 1, null, List.of(), null, List.of(), 0,
+                    BedrockBooks.lecternExtra(bookTag));
+            channel.write(encoder.containerSetSlot(PLAYER_WINDOW, inventoryStateId(), javaSlot, shown));
+            channel.write(encoder.openBook(Java776Packets.MAIN_HAND));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not open a lectern book: " + exception);
+            return;
+        }
+        java.util.concurrent.CompletableFuture.delayedExecutor(
+                LECTERN_RESTORE_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                    try {
+                        ItemStack current;
+                        synchronized (bedrockLock) {
+                            current = inventory.contents().get(javaSlot);
+                        }
+                        channel.write(encoder.containerSetSlot(
+                                PLAYER_WINDOW, inventoryStateId(), javaSlot, current));
+                    } catch (IOException | RuntimeException exception) {
+                        safeLog("Could not restore a slot after a lectern book: " + exception);
+                    }
+                });
+    }
+
+    private static final long LECTERN_RESTORE_MILLIS = 600;
+
     private void openHeldBook(ItemData held) {
         if (held == null || held.getDefinition() == null
                 || !BedrockBooks.WRITTEN.equals(held.getDefinition().getIdentifier())) {
@@ -7777,6 +7820,7 @@ final class JavaPlaySession {
             slot = inventory.heldHotbarSlot();
             held = inventory.rawHotbarItem(slot);
         }
+        showLecternBook(use.blockX(), use.blockY(), use.blockZ(), slot);
         // A real client names the block its ray hit and the backend's own id for it, and the
         // backend decides from there whether the new block goes into that block or onto the face -
         // into it for air, water, a plant or a snow layer. Naming the block is what makes it act:

@@ -46,6 +46,28 @@ final class BedrockBooks {
         return null;
     }
 
+    static ItemExtra lecternExtra(NbtMap tag) {
+        List<Java776Text> pages = new ArrayList<>();
+        for (String page : pages(tag)) {
+            pages.add(BedrockChatText.convert(page, null));
+        }
+        return new ItemExtra.WrittenBook(
+                clip(text(tag, "title"), MAX_TITLE_CHARACTERS), text(tag, "author"), 0, pages);
+    }
+
+    static List<String> pages(NbtMap tag) {
+        List<String> pages = new ArrayList<>();
+        if (tag != null && tag.get("pages") instanceof List<?> list) {
+            for (Object page : list) {
+                if (pages.size() >= MAX_PAGES) {
+                    break;
+                }
+                pages.add(page instanceof NbtMap map ? text(map, "text") : "");
+            }
+        }
+        return pages;
+    }
+
     static List<String> pages(ItemData item) {
         List<String> pages = new ArrayList<>();
         if (item != null && item.getTag() != null && item.getTag().get("pages") instanceof List<?> list) {
