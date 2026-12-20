@@ -3475,8 +3475,11 @@ public final class Java776ClientboundEncoder {
         } else if (extra instanceof ItemExtra.Equippable worn) {
             output.writeVarInt(component(EQUIPPABLE_COMPONENT)).writeVarInt(worn.slot());
             writeSound(output, "minecraft:item.armor.equip_generic");
-            output.writeBoolean(true).writeString(worn.asset(), MAX_IDENTIFIER_CHARACTERS)
-                    .writeBoolean(false).writeBoolean(false)
+            output.writeBoolean(worn.asset() != null);
+            if (worn.asset() != null) {
+                output.writeString(worn.asset(), MAX_IDENTIFIER_CHARACTERS);
+            }
+            output.writeBoolean(false).writeBoolean(false)
                     .writeBoolean(true).writeBoolean(true).writeBoolean(true)
                     .writeBoolean(false).writeBoolean(false);
             writeSound(output, "minecraft:item.shears.snip");

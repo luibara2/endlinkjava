@@ -469,6 +469,20 @@ public final class GenerateJavaPackFromBedrock {
             }
         }
 
+        private record BlockItem(String base, String model, String name) {
+        }
+
+        private final Map<String, BlockItem> blockItems = new LinkedHashMap<>();
+
+        private void noteBlockItem(String identifier, String base, String model, Map<String, Object> components) {
+            Object name = components.get("minecraft:display_name");
+            if (name != null && !(name instanceof String)) {
+                name = Json.get(name, "value");
+            }
+            blockItems.putIfAbsent(identifier,
+                    new BlockItem(base, model, name instanceof String text ? text : null));
+        }
+
         private void convertCube(BedrockBlock block, Map<String, Object> state,
                 Map<String, Object> components) {
             Map<String, String> faces = facesOf(components);
@@ -497,6 +511,7 @@ public final class GenerateJavaPackFromBedrock {
                 }
                 if (java != null) {
                     mappingLines.add("block." + described + " = " + defaultStateOf(javaBlocks, java));
+                    noteBlockItem(block.identifier(), java, null, components);
                     return;
                 }
             }
@@ -517,6 +532,7 @@ public final class GenerateJavaPackFromBedrock {
             mappingLines.add("block." + described + " = "
                     + (hasCollision(components) ? collisionState : NO_COLLISION_BLOCK));
             mappingLines.add("block-model." + described + " = " + options.namespace() + ":" + name);
+            noteBlockItem(block.identifier(), "minecraft:paper", options.namespace() + ":" + name, components);
         }
 
         private static byte[] itemDefinition(String model) {
@@ -600,6 +616,22 @@ public final class GenerateJavaPackFromBedrock {
                     continue;
                 }
                 convertItem(item, icons, words, attachables.get(item.identifier()));
+            }
+            for (Map.Entry<String, BlockItem> entry : blockItems.entrySet()) {
+                String identifier = entry.getKey();
+                String prefix = "item." + identifier + " = ";
+                if (mappingLines.stream().anyMatch(line -> line.startsWith(prefix))) {
+                    continue;
+                }
+                BlockItem item = entry.getValue();
+                mappingLines.add(prefix + item.base());
+                if (item.model() != null) {
+                    mappingLines.add("item-model." + identifier + " = " + item.model());
+                }
+                String name = item.name() == null ? words.get("tile." + identifier + ".name") : words.getOrDefault(item.name(), item.name());
+                if (name != null) {
+                    mappingLines.add("item-name." + identifier + " = " + name);
+                }
             }
         }
 
@@ -690,6 +722,8 @@ public final class GenerateJavaPackFromBedrock {
                                 + asset + "\"}]\n  }\n}\n").getBytes(StandardCharsets.UTF_8));
                 mappingLines.add("item-equipment." + item.identifier() + " = " + options.namespace() + ":" + asset
                         + " " + item.slot());
+            } else if (shaped) {
+                mappingLines.add("item-equipment." + item.identifier() + " = none head");
             }
             String flat = itemTexture(item.icon(), icons);
             String flatModel = "{\n  \"parent\": \"minecraft:item/" + (item.handHeld() ? "handheld" : "generated")

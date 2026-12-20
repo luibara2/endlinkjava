@@ -632,7 +632,7 @@ final class BedrockInventory implements JavaWindow {
             int slot = parts.length < 2 ? 0 : java.util.List.of("feet", "legs", "chest", "head").indexOf(parts[1]) + 1;
             if (slot > 0) {
                 return new org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra.Equippable(
-                        slot, parts[0]);
+                        slot, "none".equals(parts[0]) ? null : parts[0]);
             }
         }
         return content.itemGlint(identifier)

@@ -10207,6 +10207,8 @@ final class JavaPlaySession {
         }
     }
 
+    private static final long TIMED_BREAK_SLACK_NANOS = 150_000_000L;
+
     private void startTimedBreak(Vector3i block, int face) {
         timedBreak = null;
         if (abilities.gameType() == org.cloudburstmc.protocol.bedrock.data.GameType.CREATIVE) {
@@ -10218,7 +10220,7 @@ final class JavaPlaySession {
         if (seconds > 0) {
             timedBreak = block;
             timedBreakFace = face;
-            timedBreakAt = System.nanoTime() + (long) (seconds * 1_000_000_000L);
+            timedBreakAt = System.nanoTime() + (long) (seconds * 1_000_000_000L) + TIMED_BREAK_SLACK_NANOS;
         }
     }
 
