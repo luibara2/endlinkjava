@@ -10523,8 +10523,12 @@ final class JavaPlaySession {
                 logUnhandled("close of backend window " + close.containerId());
                 return;
             }
+            returnBeforeClosing(open);
             closeContainerWindow(true);
             return;
+        }
+        if (backendInventoryOpen && returnBeforeClosing(inventory)) {
+            sendWholeInventory();
         }
         boolean wasOpen;
         synchronized (bedrockLock) {
@@ -10541,6 +10545,62 @@ final class JavaPlaySession {
         closed.setType(ContainerType.INVENTORY);
         frontend.sendToProxy(closed);
     }
+
+    private boolean returnBeforeClosing(JavaWindow window) {
+        BedrockPacket request;
+        synchronized (bedrockLock) {
+            List<WindowClickPlan.Move> moves = returningMovesLocked(window);
+            request = moves.isEmpty() || !frontend.isOpen() ? null : sendMovesLocked(window, moves);
+        }
+        if (request == null) {
+            return false;
+        }
+        frontend.sendToProxy(request);
+        return true;
+    }
+
+    private List<WindowClickPlan.Move> returningMovesLocked(JavaWindow window) {
+        List<Integer> left = new ArrayList<>();
+        List<Integer> free = new ArrayList<>();
+        if (isHeld(itemAtLocked(window, WindowClickPlan.CURSOR))) {
+            left.add(WindowClickPlan.CURSOR);
+        }
+        for (int slot = 0; slot < window.slotCount(); slot++) {
+            ContainerSlotType type = window.slotAddress(slot)
+                    .map(BedrockInventory.BedrockSlot::container)
+                    .orElse(null);
+            if (type == ContainerSlotType.HOTBAR || type == ContainerSlotType.INVENTORY) {
+                if (!isHeld(window.rawItem(slot))) {
+                    free.add(slot);
+                }
+            } else if (type != null && RETURNED_ON_CLOSE.contains(type) && isHeld(window.rawItem(slot))) {
+                left.add(slot);
+            }
+        }
+        List<WindowClickPlan.Move> moves = new ArrayList<>(left.size());
+        int next = 0;
+        for (int from : left) {
+            int to = next < free.size() ? free.get(next++) : WindowClickPlan.DROPPED;
+            moves.add(new WindowClickPlan.Move(from, to, itemAtLocked(window, from).getCount(), false));
+        }
+        return moves;
+    }
+
+    private static boolean isHeld(ItemData item) {
+        return item != null && !item.isNull() && item.getCount() > 0;
+    }
+
+    private static final Set<ContainerSlotType> RETURNED_ON_CLOSE = Set.of(
+            ContainerSlotType.CRAFTING_INPUT, ContainerSlotType.STONECUTTER_INPUT,
+            ContainerSlotType.ANVIL_INPUT, ContainerSlotType.ANVIL_MATERIAL,
+            ContainerSlotType.GRINDSTONE_INPUT, ContainerSlotType.GRINDSTONE_ADDITIONAL,
+            ContainerSlotType.CARTOGRAPHY_INPUT, ContainerSlotType.CARTOGRAPHY_ADDITIONAL,
+            ContainerSlotType.LOOM_INPUT, ContainerSlotType.LOOM_DYE, ContainerSlotType.LOOM_MATERIAL,
+            ContainerSlotType.ENCHANTING_INPUT, ContainerSlotType.ENCHANTING_MATERIAL,
+            ContainerSlotType.SMITHING_TABLE_INPUT, ContainerSlotType.SMITHING_TABLE_MATERIAL,
+            ContainerSlotType.SMITHING_TABLE_TEMPLATE, ContainerSlotType.TRADE_INGREDIENT_1,
+            ContainerSlotType.TRADE_INGREDIENT_2, ContainerSlotType.TRADE2_INGREDIENT_1,
+            ContainerSlotType.TRADE2_INGREDIENT_2);
 
     /**
      * Answers the sequence a client attached to an interaction.
