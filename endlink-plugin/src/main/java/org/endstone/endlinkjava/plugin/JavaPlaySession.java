@@ -3073,6 +3073,10 @@ final class JavaPlaySession {
             onBackendMap(map);
             return;
         }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.ItemComponentPacket registry) {
+            learnBackendItems(registry.getItems());
+            return;
+        }
         if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.UpdateTradePacket trade) {
             onBackendTrade(trade);
             return;
