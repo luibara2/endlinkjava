@@ -697,6 +697,7 @@ final class JavaPlaySession {
     private final BedrockBlockEntities blockEntities;
     private final BedrockLiveBlockEntities liveBlockEntities;
     private volatile String[][] signShown;
+    private volatile boolean noteActionsSeen;
     private static final Set<String> STATE_ONLY_BLOCK_ENTITIES = Set.of("Bed", "FlowerPot");
     private static final int BEDROCK_LID_EVENT = 1;
     /** What the operator says the backend's own content should look like. Never null. */
@@ -8955,13 +8956,15 @@ final class JavaPlaySession {
                     channel.write(encoder.blockUpdate(at.getX(), at.getY(), at.getZ(),
                             liveBlockEntities.noteState(state, packet.getEventType(), packet.getEventData())));
                     sendBlockEvent(at, 0, 0);
+                    noteActionsSeen = true;
                 } catch (IOException | RuntimeException exception) {
                     safeLog("Could not deliver a note: " + exception);
                 }
             }
             return;
         }
-        if (packet.getEventType() == BEDROCK_LID_EVENT) {
+        if (packet.getEventType() == BEDROCK_LID_EVENT
+                && liveBlockEntities.hasLid(at.getX(), at.getY(), at.getZ())) {
             sendBlockEvent(at, 1, packet.getEventData() > 0 ? 1 : 0);
         }
     }
@@ -8975,7 +8978,7 @@ final class JavaPlaySession {
     }
 
     private boolean isNoteBlockSound(Vector3f at) {
-        return at != null && liveBlockEntities.isNoteBlock(javaStateAt(
+        return noteActionsSeen && at != null && liveBlockEntities.isNoteBlock(javaStateAt(
                 (int) Math.floor(at.getX()), (int) Math.floor(at.getY()), (int) Math.floor(at.getZ())));
     }
 

@@ -20,8 +20,10 @@ import java.util.Set;
 
 final class BedrockLiveBlockEntities {
     private static final int MAX_REMEMBERED = 8_192;
-    private static final Set<String> REMEMBERED = Set.of("Banner", "Bed", "Campfire", "DecoratedPot",
-            "FlowerPot", "HangingSign", "MobSpawner", "ShulkerBox", "Sign", "Skull");
+    private static final Set<String> REMEMBERED = Set.of("Banner", "Bed", "Campfire", "Chest",
+            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "MobSpawner", "ShulkerBox",
+            "Sign", "Skull");
+    private static final Set<String> LIDDED = Set.of("Chest", "EnderChest", "ShulkerBox");
     private static final int[] SHULKER_FACING = {5, 4, 0, 2, 3, 1};
     private static final int[] BELL_DIRECTION = {3, 4, 2, 5};
     private static final int[] NOTE_INSTRUMENT =
@@ -59,6 +61,11 @@ final class BedrockLiveBlockEntities {
 
     synchronized Optional<NbtMap> tag(int x, int y, int z) {
         return Optional.ofNullable(tags.get(new Position(x, y, z)));
+    }
+
+    synchronized boolean hasLid(int x, int y, int z) {
+        NbtMap tag = tags.get(new Position(x, y, z));
+        return tag != null && LIDDED.contains(tag.getString("id", ""));
     }
 
     synchronized void clear() {

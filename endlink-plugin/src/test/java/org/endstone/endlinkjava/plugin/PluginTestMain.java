@@ -240,6 +240,8 @@ public final class PluginTestMain {
         equal(10931 + 4, live.adjust(6, 2, 3, 10931), "a skull turns with its block entity");
         live.remember(7, 2, 3, NbtMap.builder().putString("id", "ShulkerBox").putByte("facing", (byte) 2).build());
         equal(14864, live.adjust(7, 2, 3, 14868), "a shulker box faces where its block entity says");
+        live.remember(9, 2, 3, NbtMap.builder().putString("id", "Chest").build());
+        check(live.hasLid(9, 2, 3) && !live.hasLid(1, 2, 3), "only a lidded block opens");
         equal(582 + 6 * 50 + 7 * 2, live.noteState(582, 5, 7), "Bedrock's glockenspiel is Java's bell");
         NbtMap ring = NbtMap.builder().putString("id", "Bell").putBoolean("Ringing", true)
                 .putInt("Direction", 2).putInt("Ticks", 0).build();

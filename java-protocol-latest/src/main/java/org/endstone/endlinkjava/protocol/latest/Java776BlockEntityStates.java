@@ -25,6 +25,8 @@ public final class Java776BlockEntityStates {
     private final int[] shulkers = new int[17];
     private final List<Integer> skulls = new ArrayList<>();
     private final Map<String, Integer> pots = new HashMap<>();
+    private static volatile Java776BlockEntityStates cached;
+
     private int noteFirst;
     private int noteCount;
 
@@ -32,6 +34,19 @@ public final class Java776BlockEntityStates {
     }
 
     public static Java776BlockEntityStates load() throws JavaProtocolException {
+        Java776BlockEntityStates local = cached;
+        if (local == null) {
+            synchronized (Java776BlockEntityStates.class) {
+                if (cached == null) {
+                    cached = parse();
+                }
+                local = cached;
+            }
+        }
+        return local;
+    }
+
+    private static Java776BlockEntityStates parse() throws JavaProtocolException {
         Java776BlockEntityStates states = new Java776BlockEntityStates();
         try (InputStream stream = Java776BlockEntityStates.class.getResourceAsStream(RESOURCE)) {
             if (stream == null) {
