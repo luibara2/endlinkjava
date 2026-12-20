@@ -351,6 +351,10 @@ public final class Java776Packets {
     public record ContainerButtonClick(int containerId, int buttonId) implements Serverbound {
     }
 
+    public record SetBeacon(int primary, int secondary) implements Serverbound {
+        public static final int NONE = -1;
+    }
+
     public record SelectTrade(int index) implements Serverbound {
     }
 

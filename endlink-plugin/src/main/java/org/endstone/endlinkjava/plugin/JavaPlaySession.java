@@ -840,6 +840,7 @@ final class JavaPlaySession {
      * most one other thing open.
      */
     private BedrockContainerWindow openWindow;
+    private Vector3i beaconAt;
     private final BedrockHud hud = new BedrockHud();
     private final BedrockTrading trading = new BedrockTrading();
     private BedrockStationRecipes stationRecipes = BedrockStationRecipes.NONE;
@@ -2370,6 +2371,8 @@ final class JavaPlaySession {
             onJavaRenameItem(rename);
         } else if (packet instanceof Java776Packets.EditBook book) {
             onJavaEditBook(book);
+        } else if (packet instanceof Java776Packets.SetBeacon beacon) {
+            onJavaSetBeacon(beacon);
         } else if (packet instanceof Java776Packets.SelectTrade trade) {
             onJavaSelectTrade(trade.index());
         } else if (packet instanceof Java776Packets.ContainerButtonClick button) {
@@ -6357,6 +6360,9 @@ final class JavaPlaySession {
             return;
         }
         synchronized (bedrockLock) {
+            if (packet.getType() == ContainerType.BEACON) {
+                beaconAt = packet.getBlockPosition();
+            }
             pendingContainer = new PendingContainer(containerId, packet.getType(),
                     chestlikeAt(packet.getBlockPosition()), System.nanoTime());
         }
@@ -6767,6 +6773,60 @@ final class JavaPlaySession {
         for (int index = 0; index + 1 < pairs.length; index += 2) {
             sendWindowData(window.javaWindowId(), pairs[index], pairs[index + 1]);
         }
+        if (window.type() == ContainerType.BEACON) {
+            sendBeaconData(window.javaWindowId());
+        }
+    }
+
+    private void sendBeaconData(int windowId) {
+        Vector3i at;
+        synchronized (bedrockLock) {
+            at = beaconAt;
+        }
+        if (at == null) {
+            return;
+        }
+        java.util.Set<Integer> bases = BedrockMenuCraft.beaconBases(blockMapping);
+        int levels = BedrockMenuCraft.beaconLevels((x, y, z) -> bases.contains(javaStateAt(x, y, z)),
+                at.getX(), at.getY(), at.getZ());
+        int[] data = BedrockMenuCraft.beaconData(levels,
+                liveBlockEntities.tag(at.getX(), at.getY(), at.getZ()).orElse(null));
+        for (int property = 0; property < data.length; property++) {
+            sendWindowData(windowId, property, data[property]);
+        }
+    }
+
+    private void onJavaSetBeacon(Java776Packets.SetBeacon beacon) {
+        BedrockPacket request;
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.type() != ContainerType.BEACON) {
+                return;
+            }
+            ItemData payment = open.rawItem(0);
+            if (!isHeld(payment)) {
+                return;
+            }
+            ItemStackRequestSlotData from = addressLocked(open, 0, payment);
+            if (from == null) {
+                return;
+            }
+            int requestId = nextItemRequestId;
+            nextItemRequestId -= 2;
+            outstandingRequestId = requestId;
+            outstandingUndo = new ItemRequestUndo(open, List.of(new PositionBefore(0, payment)));
+            itemRequestSentAt = System.nanoTime();
+            itemRequestsMovedSomething = true;
+            open.set(0, payment.getCount() <= 1 ? null
+                    : payment.toBuilder().count(payment.getCount() - 1).build());
+            request = BedrockItemActions.request(requestId,
+                    new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.BeaconPaymentAction(
+                            BedrockMenuCraft.bedrockEffect(beacon.primary()),
+                            BedrockMenuCraft.bedrockEffect(beacon.secondary())),
+                    new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.DestroyAction(1, from));
+        }
+        notePredictedInventoryChange();
+        frontend.sendToProxy(request);
     }
 
     /** Tells the backend a container it opened is closed, which is what a client that will not draw it owes. */
@@ -10607,6 +10667,7 @@ final class JavaPlaySession {
 
     private static final Set<ContainerSlotType> RETURNED_ON_CLOSE = Set.of(
             ContainerSlotType.CRAFTING_INPUT, ContainerSlotType.STONECUTTER_INPUT,
+            ContainerSlotType.BEACON_PAYMENT,
             ContainerSlotType.ANVIL_INPUT, ContainerSlotType.ANVIL_MATERIAL,
             ContainerSlotType.GRINDSTONE_INPUT, ContainerSlotType.GRINDSTONE_ADDITIONAL,
             ContainerSlotType.CARTOGRAPHY_INPUT, ContainerSlotType.CARTOGRAPHY_ADDITIONAL,

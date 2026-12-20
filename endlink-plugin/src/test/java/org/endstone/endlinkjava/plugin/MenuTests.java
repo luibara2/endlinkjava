@@ -42,6 +42,16 @@ final class MenuTests {
         check(BedrockMenuCraft.loomPattern(loom).orElseThrow().equals("cre"), "the item's own pattern");
     }
 
+    static void beacon() throws Exception {
+        check(BedrockMenuCraft.beaconLevels((x, y, z) -> y >= -2, 0, 0, 0) == 2, "two layers");
+        check(BedrockMenuCraft.beaconLevels((x, y, z) -> false, 0, 0, 0) == 0, "no pyramid");
+        check(BedrockMenuCraft.bedrockEffect(0) == 1, "speed is bedrock 1");
+        check(BedrockMenuCraft.bedrockEffect(-1) == 0, "no effect is 0");
+        int[] data = BedrockMenuCraft.beaconData(4, org.cloudburstmc.nbt.NbtMap.builder().putInt("primary", 1).build());
+        check(data[0] == 4 && data[1] == 1 && data[2] == 0, "menu effects count from one");
+        check(BedrockMenuCraft.beaconBases(BedrockBlockMapping.load()).size() == 5, "five base blocks");
+    }
+
     static ItemData item(String identifier, int count) {
         return ItemData.builder()
                 .definition(new SimpleItemDefinition(identifier, 1, false))

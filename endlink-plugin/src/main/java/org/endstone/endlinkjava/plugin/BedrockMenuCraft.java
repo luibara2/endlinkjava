@@ -16,6 +16,9 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.Optional;
 
 final class BedrockMenuCraft {
@@ -108,6 +111,49 @@ final class BedrockMenuCraft {
         int java = BedrockBlockEntities.DYES.indexOf(
                 identifier.substring("minecraft:".length(), identifier.length() - DYE.length()));
         return java < 0 ? -1 : BedrockBlockEntities.DYES.size() - 1 - java;
+    }
+
+    static int bedrockEffect(int javaEffectId) {
+        for (int bedrockId = 1; javaEffectId >= 0 && bedrockId < 64; bedrockId++) {
+            if (BedrockMobEffects.javaId(bedrockId) == javaEffectId) {
+                return bedrockId;
+            }
+        }
+        return 0;
+    }
+
+    static int[] beaconData(int levels, NbtMap tag) {
+        return new int[] {levels, menuEffect(tag, "primary"), menuEffect(tag, "secondary")};
+    }
+
+    private static int menuEffect(NbtMap tag, String key) {
+        int javaId = tag == null ? -1 : BedrockMobEffects.javaId(tag.getInt(key, 0));
+        return javaId + 1;
+    }
+
+    static int beaconLevels(BlockPredicate base, int x, int y, int z) {
+        for (int level = 1; level <= 4; level++) {
+            for (int dx = -level; dx <= level; dx++) {
+                for (int dz = -level; dz <= level; dz++) {
+                    if (!base.test(x + dx, y - level, z + dz)) {
+                        return level - 1;
+                    }
+                }
+            }
+        }
+        return 4;
+    }
+
+    interface BlockPredicate {
+        boolean test(int x, int y, int z);
+    }
+
+    static Set<Integer> beaconBases(BedrockBlockMapping mapping) {
+        return Stream.of("iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block")
+                .map(name -> BedrockBlockHash.of("minecraft:" + name, Map.of()))
+                .map(mapping::javaStateForNetworkId)
+                .filter(state -> state != BedrockBlockMapping.UNMAPPED)
+                .collect(Collectors.toSet());
     }
 
     static String[] filterStrings(BedrockContainerWindow.Craft craft) {
