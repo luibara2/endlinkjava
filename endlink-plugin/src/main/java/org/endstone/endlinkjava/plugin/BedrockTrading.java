@@ -38,11 +38,12 @@ final class BedrockTrading {
     private volatile Map<String, ItemDefinition> items = Map.of();
 
     void learn(List<ItemDefinition> definitions) {
-        Map<String, ItemDefinition> byName = new HashMap<>();
-        if (definitions != null) {
-            for (ItemDefinition definition : definitions) {
-                byName.put(definition.getIdentifier(), definition);
-            }
+        if (definitions == null || definitions.isEmpty()) {
+            return;
+        }
+        Map<String, ItemDefinition> byName = new HashMap<>(items);
+        for (ItemDefinition definition : definitions) {
+            byName.put(definition.getIdentifier(), definition);
         }
         items = byName;
     }
