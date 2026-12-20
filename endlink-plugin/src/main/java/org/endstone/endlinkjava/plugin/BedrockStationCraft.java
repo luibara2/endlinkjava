@@ -65,7 +65,7 @@ final class BedrockStationCraft {
             return Optional.empty();
         }
         ItemData base = BedrockTrading.empty(first) ? second : first;
-        return Optional.of(new Plan(0, 1, spends, disenchanted(base)));
+        return Optional.of(new Plan(base.getNetId(), 1, spends, disenchanted(base)));
     }
 
     private static ItemData disenchanted(ItemData item) {
