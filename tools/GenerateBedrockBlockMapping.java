@@ -63,6 +63,9 @@ public final class GenerateBedrockBlockMapping {
             "minecraft:lava", "minecraft:flowing_lava",
             "minecraft:flowing_lava", "minecraft:lava");
 
+    private static final Map<String, String> STAND_IN = Map.of(
+            "minecraft:invisible_bedrock", "minecraft:barrier");
+
     private static final int BEDROCK_PROTOCOL = 2168;
     private static final int JAVA_PROTOCOL = 776;
 
@@ -144,6 +147,17 @@ public final class GenerateBedrockBlockMapping {
             }
             javaForPalette[index] = javaForPalette[twin];
             aliased++;
+        }
+
+        for (int index = 0; index < palette.size(); index++) {
+            String standIn = STAND_IN.get(namespaced(palette.get(index).get("name").toString()));
+            if (standIn == null || javaForPalette[index] >= 0) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> states =
+                    (Map<String, Object>) palette.get(index).getOrDefault("states", Map.of());
+            javaForPalette[index] = javaForPalette[paletteIndex.get(key(standIn, states))];
         }
 
         // A Bedrock state no Java state resolved to is very often the same block carrying a property

@@ -77,13 +77,14 @@
       "Give each Bedrock liquid state the answer its twin got. Bedrock names each liquid twice - minecraft:water and minecraft:flowing_water are one block, and so are the two lavas - and Mojang's Java-to-Bedrock mapping only ever produces one of the two per depth, so resolving Java states alone leaves the other half of every pair with no Java state. That half is not unused: BDS sends flowing water as minecraft:water with a depth, which arrived as nothing and rendered as air, so only the source of a waterfall drew. Refuse to emit while any liquid state is still unresolved.",
       "Emit one line per Bedrock palette entry, in palette order, carrying only the network id and the Java state id; a Bedrock state with no Java counterpart emits -1.",
       "Discard every identifier, state name, version field and input file structure.",
+      "Give Bedrock's invisible bedrock the Java barrier, the one stand-in by name, so a Java client is told there is something solid where the server has one.",
       "Draw a Bedrock state no Java state resolved to as another state of the same block that did: the one agreeing with it about the most properties, lowest palette id among equals. Such a state is nearly always the same block carrying a property Java has no idea about - a leaf's update bit, a stem's growth beyond Java's, a hanging sign's Bedrock-only facings - and Java has no state for it and never will, but it has one for the block. A block with no resolved state at all keeps nothing, because there is nothing of it to keep: every chemistry element, the education blocks, the deprecated ones. This lifts the palette from 66% to 94%."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "c28233c8305022b855044507d9bd17b927c4d68d323924b2b0e66dd4cc110378",
-    "size_bytes": 321308
+    "sha256": "c4bf3065d469ee4eb92c2e3b5f49bec0dd4ef24420cc65c4bb1736b6ac1e3f88",
+    "size_bytes": 321311
   },
   "review": {
     "status": "approved",
