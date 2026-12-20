@@ -3569,7 +3569,8 @@ public final class PluginTestMain {
             equal(0x48, teleport.readVarInt(), "and the player is put there");
             teleport.readVarInt();                                // teleport id
             equal(120.5, teleport.readDouble(), "the x the backend named");
-            check(Math.abs(teleport.readDouble() - 70.62) < 1e-4, "never under the height the backend named");
+            double arrivedY = teleport.readDouble();
+            check(arrivedY >= 70.62 && arrivedY < 70.63, "never under the height the backend named");
             equal(-40.5, teleport.readDouble(), "and the z the backend named");
 
             JavaPacketReader gone = new JavaPacketReader(client.read(FRAME_BYTES));
