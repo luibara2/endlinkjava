@@ -67,7 +67,7 @@ final class BedrockHorseScreen {
                 if (number >= 0 && index >= 0) {
                     int kind = acceptsSaddle(slot) ? SADDLE : BODY;
                     equipped[kind] = index;
-                    requested[kind] = number;
+                    requested[kind] = index;
                 }
             }
         }

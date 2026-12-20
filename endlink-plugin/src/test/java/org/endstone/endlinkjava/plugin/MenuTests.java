@@ -71,8 +71,8 @@ final class MenuTests {
                 .putList("slots", org.cloudburstmc.nbt.NbtType.COMPOUND,
                         org.cloudburstmc.nbt.NbtMap.builder().putInt("slotNumber", 1).build()).build(), 1)
                 .orElseThrow();
-        check(!llama.slots()[0].addressable() && llama.slots()[1].requestIndex() == 1
-                && llama.slots()[1].contentIndex() == 0, "a llama's only slot is numbered one and listed first");
+        check(!llama.slots()[0].addressable() && llama.slots()[1].requestIndex() == 0
+                && llama.slots()[1].contentIndex() == 0, "a llama's only slot is the one its contents list first");
         Java776Facts facts = Java776Facts.load();
         BedrockContainerWindow window = BedrockContainerWindow.openHorse(4, 4, donkey, 9, new BedrockInventory(facts));
         check(window.slotCount() == 17 + 36 && window.mount().entityId() == 9, "with the player's slots under it");
