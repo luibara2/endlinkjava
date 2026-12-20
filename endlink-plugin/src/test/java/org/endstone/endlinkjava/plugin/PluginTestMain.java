@@ -230,6 +230,9 @@ public final class PluginTestMain {
     }
 
     private void runAll() throws Exception {
+        test("Bedrock particles encode as Java particles", WorldEventsTests::particles);
+        test("block sound states exist in the Bedrock palette", WorldEventsTests::blockSoundHashes);
+        test("block cracking, weather and own actions", WorldEventsTests::cracksWeatherAndOwnActions);
         test("default configuration is materialized and bounded", this::defaultConfig);
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);

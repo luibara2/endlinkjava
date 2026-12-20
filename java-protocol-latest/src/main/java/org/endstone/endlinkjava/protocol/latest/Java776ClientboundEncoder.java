@@ -423,6 +423,93 @@ public final class Java776ClientboundEncoder {
                 .writeFloat(walkingSpeed));
     }
 
+    public byte[] levelEvent(int type, int x, int y, int z, int data, boolean global)
+            throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x2e, output -> output
+                .writeInt(type)
+                .writeLong(blockPosition(x, y, z))
+                .writeInt(data)
+                .writeBoolean(global));
+    }
+
+    public byte[] blockBreakEffect(int x, int y, int z, int blockStateId) throws JavaProtocolException {
+        return levelEvent(LEVEL_EVENT_DESTROY_BLOCK, x, y, z, wire.blockState(blockStateId), false);
+    }
+
+    public static final int LEVEL_EVENT_DESTROY_BLOCK = 2001;
+
+    public byte[] blockDestruction(int breakerId, int x, int y, int z, int stage)
+            throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x05, output -> output
+                .writeVarInt(breakerId)
+                .writeLong(blockPosition(x, y, z))
+                .writeByte(stage));
+    }
+
+    public byte[] levelParticles(Particle particle, double x, double y, double z,
+            float spreadX, float spreadY, float spreadZ, float speed, int count)
+            throws JavaProtocolException {
+        Java776ParticleTypes.Type type = Java776ParticleTypes.byName(particle.name());
+        if (type == null) {
+            throw new IllegalArgumentException("unknown particle " + particle.name());
+        }
+        FieldEncoder option = particleOption(particle, type);
+        return packet(JavaConnectionPhase.PLAY, 0x2f, output -> {
+            output.writeBoolean(false)
+                    .writeBoolean(false)
+                    .writeDouble(x)
+                    .writeDouble(y)
+                    .writeDouble(z)
+                    .writeFloat(spreadX)
+                    .writeFloat(spreadY)
+                    .writeFloat(spreadZ)
+                    .writeFloat(speed)
+                    .writeInt(count)
+                    .writeVarInt(wire.map("minecraft:particle_type", type.id()));
+            option.write(output);
+        });
+    }
+
+    private FieldEncoder particleOption(Particle particle, Java776ParticleTypes.Type type) {
+        return switch (particle.name()) {
+            case "block", "block_marker", "falling_dust", "dust_pillar", "block_crumble" ->
+                    output -> output.writeVarInt(wire.blockState(particle.argument()));
+            case "dust", "effect", "instant_effect" ->
+                    output -> output.writeInt(particle.argument()).writeFloat(particle.amount());
+            case "entity_effect", "tinted_leaves", "flash" -> output -> output.writeInt(particle.argument());
+            case "dragon_breath", "sculk_charge" -> output -> output.writeFloat(particle.amount());
+            case "shriek" -> output -> output.writeVarInt(particle.argument());
+            default -> {
+                if (type.options()) {
+                    throw new IllegalArgumentException("unsupported particle options " + particle.name());
+                }
+                yield output -> { };
+            }
+        };
+    }
+
+    public record Particle(String name, int argument, float amount) {
+        public static Particle of(String name) {
+            return new Particle(name, 0, 1F);
+        }
+    }
+
+    public byte[] stopSound(String soundId, int source) throws JavaProtocolException {
+        if (source > MAX_SOUND_SOURCE) {
+            throw new IllegalArgumentException("source is outside 0.." + MAX_SOUND_SOURCE);
+        }
+        int flags = (source >= 0 ? 1 : 0) | (soundId != null ? 2 : 0);
+        return packet(JavaConnectionPhase.PLAY, 0x77, output -> {
+            output.writeByte(flags);
+            if (source >= 0) {
+                output.writeVarInt(source);
+            }
+            if (soundId != null) {
+                output.writeString(soundId, MAX_IDENTIFIER_CHARACTERS);
+            }
+        });
+    }
+
     /** View Position {@code 0x5E} ({@code PLAY-017}). */
     public byte[] setChunkCacheCenter(int chunkX, int chunkZ) throws JavaProtocolException {
         return packet(JavaConnectionPhase.PLAY, 0x5e, output -> output.writeVarInt(chunkX).writeVarInt(chunkZ));

@@ -1,0 +1,57 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-generated-particles",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-particles.txt",
+  "description": "The Java 26.2 particle type identifiers in protocol id order, each marked as taking options or not. Nothing else.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJava776Particles.java",
+    "tool_revision": "generator:java-776-particles-v1",
+    "command": "java tools/GenerateJava776Particles.java --server-jar <server-26.2.jar> --allow-inner-jar true --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-particles.txt",
+    "environment": "Any JDK with javap; the official classes are read as text and never loaded. The inner server jar unpacked from the official bundle needs --allow-inner-jar true.",
+    "steps": [
+      "Disassemble net.minecraft.core.particles.ParticleTypes from the official server jar with javap.",
+      "Read, in static initialiser order, each registered name and whether its registration takes option codecs.",
+      "Emit one name and one marker per line. No code, prose or asset is written."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "dd67730f492fcdc132f1eac818614c4e8c55b80535de0c16301b355fb2bcf26f",
+    "size_bytes": 2630
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava generated-facts extraction review",
+    "reviewed_on": "2026-12-20",
+    "redistribution_approved": true,
+    "notes": "125 registry identifiers in id order with one marker each, needed to write the particle packet. No Mojang source, schema or asset is carried. MAINTAINER RATIFICATION IS STILL OUTSTANDING."
+  }
+}

@@ -422,6 +422,10 @@ final class BedrockEntityTracker {
         return nextEntityId == Integer.MAX_VALUE ? -1 : nextEntityId++;
     }
 
+    Tracked byUniqueId(long uniqueEntityId) {
+        return byUniqueId.get(uniqueEntityId);
+    }
+
     /** The entity a movement packet is talking about, or null when it was never spawned here. */
     Tracked byRuntimeId(long runtimeEntityId) {
         return byRuntimeId.get(runtimeEntityId);
