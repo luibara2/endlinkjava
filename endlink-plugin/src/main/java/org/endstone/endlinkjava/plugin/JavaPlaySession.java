@@ -6550,8 +6550,9 @@ final class JavaPlaySession {
             stationRecipesSent = true;
         }
         try {
-            channel.write(encoder.updateRecipes(
-                    read.propertySets(inventory::translate), read.entries(inventory::translate)));
+            Map<String, int[]> sets = new LinkedHashMap<>(read.propertySets(inventory::translate));
+            sets.putAll(CookingInputs.sets(facts::itemId));
+            channel.write(encoder.updateRecipes(sets, read.entries(inventory::translate)));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver the stonecutter and smithing recipes: " + exception);
         }

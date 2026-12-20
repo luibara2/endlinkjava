@@ -1,0 +1,57 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-776-generated-cooking",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-cooking.txt",
+  "description": "Which Java 26.2 items a furnace, blast furnace, smoker and campfire accept as input. Item identifiers only, no results, times or experience.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/generate_java776_cooking.py",
+    "tool_revision": "generator:java-776-cooking-v1",
+    "command": "python -I tools/generate_java776_cooking.py <server-26.2.jar> java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-cooking.txt",
+    "environment": "Python 3, standard library only, reading the inner server jar of the official server bundle.",
+    "steps": [
+      "Verify the server bundle SHA-1 and unpack the inner server jar; neither is committed.",
+      "Read every recipe of the four cooking types and keep only its ingredient, expanding item tags.",
+      "Emit one line per set and item identifier, sorted."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "f0f33e03f87f52b715d7665e96888b3fe7d00dcd2a01ecbd27f9055f7746a8dc",
+    "size_bytes": 11692
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava generated-facts extraction review",
+    "reviewed_on": "2026-12-20",
+    "redistribution_approved": true,
+    "notes": "Item identifiers accepted by the four cooking blocks and nothing else: no results, times, experience, recipe identifiers or report structure. This records an engineering minimization review only. MAINTAINER RATIFICATION IS STILL OUTSTANDING: the human distribution decision required by PROVENANCE_POLICY has not been signed off by a maintainer."
+  }
+}
