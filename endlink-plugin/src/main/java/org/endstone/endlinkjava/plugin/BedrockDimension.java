@@ -63,6 +63,10 @@ enum BedrockDimension {
         return sections;
     }
 
+    int javaSections() {
+        return this == NETHER ? END.sections : sections;
+    }
+
     int seaLevel() {
         return seaLevel;
     }

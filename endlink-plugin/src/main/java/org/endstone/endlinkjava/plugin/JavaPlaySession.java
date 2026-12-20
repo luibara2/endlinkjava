@@ -6009,7 +6009,9 @@ final class JavaPlaySession {
      */
     private void onBackendDimensionChange(ChangeDimensionPacket change) {
         BedrockDimension target = BedrockDimension.of(change.getDimension());
-        Vector3f position = change.getPosition();
+        Vector3f feet = change.getPosition();
+        Vector3f position = feet == null ? null
+                : Vector3f.from(feet.getX(), feet.getY() + BEDROCK_EYE_HEIGHT, feet.getZ());
         arrivingInBackendWorld = change.getDimension() == handshake.dimension();
         try {
             enterWorld(target, position);
