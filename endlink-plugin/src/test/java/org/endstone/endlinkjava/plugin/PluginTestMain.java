@@ -2012,12 +2012,12 @@ public final class PluginTestMain {
         hologram.putType(EntityDataTypes.NAME, "Welcome");
         hologram.putType(EntityDataTypes.WIDTH, 0.01F);
         hologram.putType(EntityDataTypes.HEIGHT, 0.01F);
-        hologram.setFlag(EntityFlag.CAN_SHOW_NAME, true);
+        hologram.setFlag(EntityFlag.ALWAYS_SHOW_NAME, true);
         BedrockEntityAppearance text = BedrockEntityAppearance.read(hologram);
         equal("Welcome", text.name(), "the name is carried");
         equal(0.01F, text.width(), "and so is the box the backend declared");
         equal(Boolean.TRUE, text.wantsNameShown(),
-                "a backend that says the name may be shown gets a visible Java name tag, because"
+                "a backend that says the name always shows gets a visible Java name tag, because"
                         + " that is what its own player sees");
         equal(0, text.javaSharedFlags(),
                 "and nothing is raised that the backend did not raise - a hologram this backend"
@@ -2037,6 +2037,13 @@ public final class PluginTestMain {
                         + " either way, so Java's own default stands and the tag hides until it is"
                         + " looked at - which is what its own player sees");
         equal(Boolean.FALSE, visible.javaNoGravity(), "and an entity that falls is told it falls");
+
+        EntityDataMap lookedAt = new EntityDataMap();
+        lookedAt.putType(EntityDataTypes.NAME, "Sell Prices");
+        lookedAt.setFlag(EntityFlag.CAN_SHOW_NAME, true);
+        equal(Boolean.FALSE, BedrockEntityAppearance.read(lookedAt).wantsNameShown(),
+                "and a name the backend only allows is hidden until it is looked at, which is"
+                        + " what the Bedrock client does with it");
 
         EntityDataMap floating = new EntityDataMap();
         floating.setFlag(EntityFlag.HAS_GRAVITY, false);

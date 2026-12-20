@@ -168,7 +168,7 @@ record BedrockEntityAppearance(
             // with it rather than leaving the type name standing where the name used to be.
             return alwaysShowName == null && canShowName == null ? null : Boolean.FALSE;
         }
-        if (Boolean.TRUE.equals(alwaysShowName) || Boolean.TRUE.equals(canShowName)) {
+        if (Boolean.TRUE.equals(alwaysShowName)) {
             return Boolean.TRUE;
         }
         if (alwaysShowName == null && canShowName == null) {
