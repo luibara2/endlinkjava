@@ -4218,6 +4218,7 @@ public final class PluginTestMain {
             client.send(tickEnd(), FRAME_BYTES);
             awaitPacket(acceptor, PlayerAuthInputPacket.class, "the player's own movement");
 
+            JavaPlaySession.columnBuildDelayMillis = 60;
             int columns = 30;
             byte[] sections = solidSections(8);
             for (int index = 0; index < columns; index++) {
@@ -4250,6 +4251,8 @@ public final class PluginTestMain {
             }
             check(before < columns / 2, "the teleport went out ahead of the columns, after " + before);
             equal(columns, before + after, "and every column still arrived");
+        } finally {
+            JavaPlaySession.columnBuildDelayMillis = 0;
         }
     }
 

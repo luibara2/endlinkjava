@@ -581,6 +581,7 @@ final class JavaPlaySession {
     private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
     private volatile boolean columnsDeferred;
     private long columnBuiltAt;
+    static volatile long columnBuildDelayMillis;
 
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
@@ -1669,9 +1670,12 @@ final class JavaPlaySession {
     }
 
     private void encodeColumn(QueuedColumn column) {
-        columnBuiltAt = System.nanoTime();
+        if (columnBuildDelayMillis > 0) {
+            java.util.concurrent.locks.LockSupport.parkNanos(columnBuildDelayMillis * 1_000_000L);
+        }
         encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded(),
                 column.bedrockDecoded(), column.blockEntities());
+        columnBuiltAt = System.nanoTime();
     }
 
     /** Encodes one assembled column and hands it to the Java client. */
