@@ -1622,8 +1622,8 @@ final class JavaPlaySession {
             blockShapes.resolve(around);
             stairAndJointNanos += System.nanoTime() - stagedAt;
             stagedAt = System.nanoTime();
-            List<Section> sections = new ArrayList<>(bedrockDimension.sections());
-            for (int index = 0; index < bedrockDimension.sections(); index++) {
+            List<Section> sections = new ArrayList<>(bedrockDimension.javaSections());
+            for (int index = 0; index < bedrockDimension.javaSections(); index++) {
                 int[] blocks = index < decoded.length ? decoded[index] : null;
                 sections.add(blocks == null
                         ? new Uniform(airStateId, biomeId)
@@ -1935,8 +1935,8 @@ final class JavaPlaySession {
     private void settleLight(
             int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] sections) {
         try {
-            List<Section> encoded = new ArrayList<>(bedrockDimension.sections());
-            for (int index = 0; index < bedrockDimension.sections(); index++) {
+            List<Section> encoded = new ArrayList<>(bedrockDimension.javaSections());
+            for (int index = 0; index < bedrockDimension.javaSections(); index++) {
                 int[] blocks = index < sections.length ? sections[index] : null;
                 encoded.add(blocks == null
                         ? new Uniform(airStateId, biomeId)
