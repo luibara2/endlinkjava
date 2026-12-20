@@ -4,6 +4,7 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import java.util.ArrayList;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -293,6 +294,8 @@ public final class PluginTestMain {
         test("sign text wraps at the sign width like Bedrock", this::signWrap);
         test("Bedrock language lines become Java fallback formats", this::bedrockLang);
         test("block entity data picks the Java state", this::blockEntityStates);
+        test("frame blocks become item frame entities", this::itemFrames);
+        test("pistons extend, animate once and settle", this::pistons);
         test("live block entity data becomes Java NBT", this::blockEntityData);
         test("an edited sign keeps the face that was not touched", this::signEdit);
         test("status and ping round trip over a real socket", this::statusRoundTrip);
@@ -9699,6 +9702,50 @@ public final class PluginTestMain {
         check(lines.get("commands.give.successRecipient").equals("You have been given %1$s * %2$s"),
                 "numbered arguments keep their place");
         check(lines.get("a.percent").equals("100%% sure, %s"), "a bare percent sign is escaped");
+    }
+
+    private void itemFrames() throws Exception {
+        List<byte[]> written = new ArrayList<>();
+        int[] ids = {10};
+        BedrockItemFrames frames = new BedrockItemFrames(BedrockBlockMapping.load(),
+                new Java776ClientboundEncoder(1 << 16), 1, 2, () -> ids[0]++, stored -> null,
+                () -> true, written::add, message -> {
+                });
+        Map<String, Object> states = Map.of("facing_direction", 3, "item_frame_map_bit", false,
+                "item_frame_photo_bit", false);
+        int frame = BedrockBlockHash.of("minecraft:frame", states);
+        check(frames.shape(frame, true).facing() == 3, "frame facing from the block state");
+        int[][] sections = new int[1][4096];
+        sections[0][ColumnNeighbourhood.index(1, 2, 3)] = frame;
+        NbtMap tag = NbtMap.builder().putString("id", "ItemFrame").putInt("x", 17).putInt("y", 2)
+                .putInt("z", -13).putFloat("ItemRotation", 90F)
+                .putCompound("Item", NbtMap.builder().putString("Name", "minecraft:stone").build())
+                .build();
+        frames.column(1, -1, 0, sections, List.of(tag), true);
+        equal(2, written.size(), "spawn and metadata");
+        BedrockItemFrames.Hit hit = frames.hit(10).orElseThrow();
+        check(hit.at().x() == 17 && hit.at().y() == 2 && hit.at().z() == -13, "frame position");
+        check(hit.filled(), "frame holds an item");
+        equal(2, BedrockItemFrames.rotation(tag), "rotation step");
+        check(!frames.block(17, 2, -13, 0, true), "other block is not a frame");
+        equal(3, written.size(), "frame removed");
+        check(frames.hit(10).isEmpty(), "frame gone");
+    }
+
+    private void pistons() throws Exception {
+        BedrockPistons pistons = new BedrockPistons(2263, 2241);
+        equal(2257, pistons.extended(2263, true), "extended north piston");
+        equal(2263, pistons.extended(2263, false), "retracted piston");
+        equal(1, pistons.direction(2261).orElseThrow(), "up is Java direction 1");
+        NbtMap expanding = NbtMap.builder().putString("id", "PistonArm").putByte("State", (byte) 1)
+                .putList("AttachedBlocks", NbtType.INT, List.of(0, 1, 0)).build();
+        BedrockPistons.Motion motion = pistons.change(0, 0, 0, expanding, 2267, 0).orElseThrow();
+        check(motion.action() == 0 && motion.direction() == 1, "extend upwards");
+        check(pistons.change(0, 0, 0, expanding, 2267, 0).isEmpty(), "one event per change");
+        check(pistons.holding(0, 3, 0), "pushed block destination is held");
+        check(pistons.due(BedrockPistons.SETTLE_NANOS - 1).isEmpty(), "not due yet");
+        equal(4, pistons.due(BedrockPistons.SETTLE_NANOS).size(), "positions to restate");
+        check(!pistons.holding(0, 0, 0), "released");
     }
 
     private void signWrap() throws Exception {

@@ -85,6 +85,10 @@ final class BedrockTrading {
                 wandering);
     }
 
+    ItemData stored(NbtMap stack) {
+        return item(NbtMap.builder().putCompound("item", stack).build(), "item", 0);
+    }
+
     private ItemData item(NbtMap recipe, String key, int count) {
         if (!(recipe.get(key) instanceof NbtMap stack) || !(stack.get("Name") instanceof String name)) {
             return null;
