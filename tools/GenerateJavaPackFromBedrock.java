@@ -395,6 +395,7 @@ public final class GenerateJavaPackFromBedrock {
                 convertItems();
             }
             convertFonts();
+            carryVanillaBlockTextures();
             if (options.entities()) {
                 convertEntities();
             }
@@ -796,6 +797,28 @@ public final class GenerateJavaPackFromBedrock {
             output.put("assets/" + options.namespace() + "/textures/item/" + name + ".png",
                     Files.readAllBytes(file));
             return options.namespace() + ":item/" + name;
+        }
+
+        private void carryVanillaBlockTextures() throws IOException {
+            int carried = 0;
+            for (Map.Entry<String, Path> entry : packFiles.entrySet()) {
+                String path = entry.getKey();
+                if (!path.startsWith("textures/blocks/") || !path.endsWith(".png")
+                        || path.indexOf('/', "textures/blocks/".length()) >= 0) {
+                    continue;
+                }
+                String vanilla = vanillaBlockTexture(path.substring(0, path.length() - 4));
+                if (vanilla == null) {
+                    continue;
+                }
+                String name = vanilla.substring("minecraft:block/".length());
+                output.put("assets/minecraft/textures/block/" + name + ".png",
+                        Files.readAllBytes(entry.getValue()));
+                carried++;
+            }
+            if (carried > 0) {
+                System.out.println("Carried " + carried + " overridden vanilla block textures.");
+            }
         }
 
         private void convertFonts() throws IOException {
