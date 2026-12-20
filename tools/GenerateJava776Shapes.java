@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.FireBlock;
+import net.minecraft.world.level.block.MultifaceBlock;
 import net.minecraft.world.level.block.RedStoneWireBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -86,6 +87,7 @@ public final class GenerateJava776Shapes {
         for (Block block : List.of(Blocks.GRASS_BLOCK, Blocks.MYCELIUM, Blocks.PODZOL)) {
             run(text, "snowy", block, stride(block, "snowy", FLAG));
         }
+        run(text, "lectern", Blocks.LECTERN, stride(Blocks.LECTERN, "has_book", FLAG));
         for (Block block : BuiltInRegistries.BLOCK) {
             if (block instanceof ChestBlock) {
                 requireLeftIsClockwise(block);
@@ -139,7 +141,8 @@ public final class GenerateJava776Shapes {
             bits |= up ? 1 << 12 : 0;
             bits |= state.is(BlockTags.SNOW) ? 1 << 13 : 0;
             bits |= state.is(BlockTags.SUPPORTS_CHORUS_PLANT) ? 1 << 14 : 0;
-            bits |= sturdy(state, Direction.DOWN) ? 1 << 15 : 0;
+            bits |= MultifaceBlock.canAttachTo(EmptyBlockGetter.INSTANCE, Direction.UP, BlockPos.ZERO, state)
+                    ? 1 << 15 : 0;
             packed[2 * id] = (byte) (bits >> 8);
             packed[2 * id + 1] = (byte) bits;
         }

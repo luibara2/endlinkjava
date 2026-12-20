@@ -115,6 +115,24 @@ final class BlockShapesTests {
         world.put(9, 2, 9, block("minecraft:snow_layer", "covered_bit", false, "height", 0));
         world.resolve();
         equal(grass - 1, world.get(9, 1, 9), "grass under snow is snowy");
+
+        int fire = block("minecraft:fire", "age", 0);
+        world.put(12, 2, 12, fire);
+        world.put(13, 2, 12, block("minecraft:oak_planks"));
+        world.resolve();
+        equal(false, world.get(12, 2, 12) == fire, "fire over air clings to the planks beside it");
+
+        int vine = block("minecraft:vine", "vine_direction_bits", 0);
+        world.put(12, 1, 3, vine);
+        world.put(12, 2, 3, world.stone);
+        world.resolve();
+        equal(false, world.get(12, 1, 3) == vine, "a vine under stone has a top face");
+
+        BedrockLiveBlockEntities live = new BedrockLiveBlockEntities(world.air);
+        live.remember(1, 2, 3, org.cloudburstmc.nbt.NbtMap.builder().putString("id", "Lectern")
+                .putCompound("book", org.cloudburstmc.nbt.NbtMap.EMPTY).build());
+        int lectern = block("minecraft:lectern", "minecraft:cardinal_direction", "north", "powered_bit", false);
+        equal(false, live.adjust(1, 2, 3, lectern) == lectern, "a lectern shows its book");
     }
 
     static void doubleChest() throws Exception {

@@ -40,7 +40,7 @@ public final class Java776Shapes {
     private static final int SUPPORTS_CHORUS = 1 << 14;
     private static final int STURDY_DOWN = 1 << 15;
 
-    private enum Kind { WIRE, TRIPWIRE, HOOK, CHORUS, FLOWER, FIRE, VINE, SNOWY, CHEST, PLANT_HEAD, PLANT_BODY }
+    private enum Kind { WIRE, TRIPWIRE, HOOK, CHORUS, FLOWER, FIRE, VINE, SNOWY, CHEST, LECTERN, PLANT_HEAD, PLANT_BODY }
 
     private record Run(Kind kind, int minimum, int count, int[] values) {
     }
@@ -56,7 +56,8 @@ public final class Java776Shapes {
         this.flags = flags;
         this.shaped = new boolean[flags.length];
         for (Run run : runs) {
-            if (run.kind != Kind.HOOK && run.kind != Kind.FLOWER && run.kind != Kind.CHEST) {
+            if (run.kind != Kind.HOOK && run.kind != Kind.FLOWER && run.kind != Kind.CHEST
+                    && run.kind != Kind.LECTERN) {
                 java.util.Arrays.fill(shaped, run.minimum, run.minimum + run.count, true);
             }
         }
@@ -92,8 +93,13 @@ public final class Java776Shapes {
             case VINE -> booleanAt(run, stateId, 4, (flags(around.at(x, y + 1, z)) & STURDY_DOWN) != 0);
             case SNOWY -> booleanAt(run, stateId, 0, (flags(around.at(x, y + 1, z)) & SNOW) != 0);
             case PLANT_HEAD, PLANT_BODY -> plant(around, run, stateId, x, y, z);
-            case HOOK, FLOWER, CHEST -> stateId;
+            case HOOK, FLOWER, CHEST, LECTERN -> stateId;
         };
+    }
+
+    public int lectern(int stateId, boolean hasBook) {
+        Run run = run(stateId);
+        return run == null || run.kind != Kind.LECTERN ? stateId : booleanAt(run, stateId, 0, hasBook);
     }
 
     public int pairedChest(int stateId, int partnerX, int partnerZ) {

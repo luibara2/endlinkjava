@@ -22,7 +22,7 @@ import java.util.Set;
 final class BedrockLiveBlockEntities {
     private static final int MAX_REMEMBERED = 8_192;
     private static final Set<String> REMEMBERED = Set.of("Banner", "Bed", "Campfire", "Chest",
-            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "MobSpawner", "ShulkerBox",
+            "DecoratedPot", "EnderChest", "FlowerPot", "HangingSign", "Lectern", "MobSpawner", "ShulkerBox",
             "Sign", "Skull");
     private static final Set<String> LIDDED = Set.of("Chest", "EnderChest", "ShulkerBox");
     private static final int[] SHULKER_FACING = {5, 4, 0, 2, 3, 1};
@@ -102,6 +102,7 @@ final class BedrockLiveBlockEntities {
             }
             case "Chest" -> tag.get("pairx") instanceof Number pairX && tag.get("pairz") instanceof Number pairZ
                     ? shapes.pairedChest(state, pairX.intValue() - x, pairZ.intValue() - z) : state;
+            case "Lectern" -> shapes.lectern(state, tag.containsKey("book"));
             case "Skull" -> skull(tag, state);
             case "FlowerPot" -> states.pot(state, plant(tag));
             default -> state;
