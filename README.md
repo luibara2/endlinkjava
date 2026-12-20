@@ -71,6 +71,12 @@ ledger role/status/source metadata, resolves real artifact paths, requires every
 harness and test resource to be manifested, and verifies sizes and SHA-256 values. Test-only
 synthetic vectors are not packaged into `EndlinkJava.jar`.
 
+## Bedrock text for Java clients
+
+Some backend messages arrive as Bedrock translation keys that a Java client cannot look up. Copy the vanilla language file from
+a Bedrock Dedicated Server (`resource_packs/vanilla/texts/en_US.lang`) to `plugins/EndlinkJava/lang/en_US.lang` to show them as
+text. The file is Mojang's and is not part of this project.
+
 ## Licence
 
 Copyright 2026 luibara2
