@@ -4952,7 +4952,7 @@ public final class PluginTestMain {
 
         // Every kind still without a slot mapping stays refused. Drawing one as a chest would let a
         // player put an item into a slot that means something else.
-        for (ContainerType unmodelled : List.of(ContainerType.BREWING_STAND,
+        for (ContainerType unmodelled : List.of(
                 ContainerType.STONECUTTER, ContainerType.TRADE)) {
             for (int size = 1; size <= 5; size++) {
                 check(BedrockContainerWindow.open(3, 3, unmodelled, size, BedrockContainerWindow.Chestlike.CHEST, facts, player).isEmpty(),

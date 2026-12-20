@@ -34,8 +34,19 @@ final class BedrockStationCraft {
             case GRINDSTONE -> grindstone(window);
             case SMITHING -> smithing(window, recipes, translate);
             case STONECUTTER -> stonecutter(window, recipes, translate, all);
-            case TRADE -> trade(window, all);
+            case TRADE -> trade(window);
         };
+    }
+
+    static Plan fitting(Plan plan, int alreadyThere) {
+        int perCraft = Math.max(1, plan.result().getCount());
+        int times = Math.max(1, Math.min(plan.times(), (STACK - alreadyThere) / perCraft));
+        if (times == plan.times()) {
+            return plan;
+        }
+        Map<Integer, Integer> spends = new LinkedHashMap<>();
+        plan.spends().forEach((slot, count) -> spends.put(slot, count / plan.times() * times));
+        return new Plan(plan.recipeNetId(), times, spends, plan.result());
     }
 
     private static Optional<Plan> grindstone(BedrockContainerWindow window) {
@@ -110,7 +121,7 @@ final class BedrockStationCraft {
                 cut.result().toBuilder().usingNetId(false).netId(0).build()));
     }
 
-    private static Optional<Plan> trade(BedrockContainerWindow window, boolean all) {
+    private static Optional<Plan> trade(BedrockContainerWindow window) {
         ItemData first = window.rawItem(BedrockTrading.PAYMENT_A);
         ItemData second = window.rawItem(BedrockTrading.PAYMENT_B);
         BedrockTrading.Offer offer = BedrockTrading.matching(
@@ -118,21 +129,12 @@ final class BedrockStationCraft {
         if (offer == null) {
             return Optional.empty();
         }
-        int times = 1;
-        if (all) {
-            times = Math.min(offer.maxUses() - offer.uses(), STACK / Math.max(1, offer.sell().getCount()));
-            times = Math.min(times, first.getCount() / offer.buyA().getCount());
-            if (offer.buyB() != null) {
-                times = Math.min(times, second.getCount() / offer.buyB().getCount());
-            }
-            times = Math.max(1, times);
-        }
         Map<Integer, Integer> spends = new LinkedHashMap<>();
-        spends.put(BedrockTrading.PAYMENT_A, offer.buyA().getCount() * times);
+        spends.put(BedrockTrading.PAYMENT_A, offer.buyA().getCount());
         if (offer.buyB() != null) {
-            spends.put(BedrockTrading.PAYMENT_B, offer.buyB().getCount() * times);
+            spends.put(BedrockTrading.PAYMENT_B, offer.buyB().getCount());
         }
-        return Optional.of(new Plan(offer.netId(), times, spends,
+        return Optional.of(new Plan(offer.netId(), 1, spends,
                 offer.sell().toBuilder().usingNetId(false).netId(0).build()));
     }
 }

@@ -671,7 +671,8 @@ final class BedrockContainerWindow implements JavaWindow {
     }
 
     static Optional<BedrockContainerWindow> openMerchant(
-            int bedrockContainerId, int javaWindowId, boolean newTradingUi, Java776Text title,
+            int bedrockContainerId, int javaWindowId, ContainerType type, boolean newTradingUi,
+            Java776Text title,
             Java776Facts facts, BedrockInventory player) {
         OptionalInt menuId = facts.menuId("minecraft:merchant");
         if (menuId.isEmpty()) {
@@ -679,13 +680,15 @@ final class BedrockContainerWindow implements JavaWindow {
         }
         Address[] layout = {
                 Address.requestedOnly(newTradingUi
-                        ? ContainerSlotType.TRADE2_INGREDIENT_1 : ContainerSlotType.TRADE_INGREDIENT_1, 4),
+                        ? ContainerSlotType.TRADE2_INGREDIENT_1 : ContainerSlotType.TRADE_INGREDIENT_1,
+                        newTradingUi ? 4 : 6),
                 Address.requestedOnly(newTradingUi
-                        ? ContainerSlotType.TRADE2_INGREDIENT_2 : ContainerSlotType.TRADE_INGREDIENT_2, 5),
+                        ? ContainerSlotType.TRADE2_INGREDIENT_2 : ContainerSlotType.TRADE_INGREDIENT_2,
+                        newTradingUi ? 5 : 7),
                 Address.drawnOnly(Address.NOT_SENT),
         };
         return Optional.of(new BedrockContainerWindow(
-                bedrockContainerId, ContainerType.TRADE,
+                bedrockContainerId, type == null ? ContainerType.TRADE : type,
                 javaWindowId, layout, menuId.getAsInt(), WindowData.NONE,
                 new Combiner(2, new int[] {0, 1}, false, Craft.TRADE), title, player, null));
     }

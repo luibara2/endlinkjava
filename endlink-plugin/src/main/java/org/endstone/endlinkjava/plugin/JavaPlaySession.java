@@ -829,6 +829,7 @@ final class JavaPlaySession {
     private final BedrockTrading trading = new BedrockTrading();
     private BedrockStationRecipes stationRecipes = BedrockStationRecipes.NONE;
     private int pendingTradeSelection = -1;
+    private boolean stationRecipesSent;
     /**
      * The last name typed into an anvil, which is remembered rather than sent - see
      * {@link #onJavaRenameItem}. Cleared with the window, because a name belongs to the window it
@@ -6156,6 +6157,13 @@ final class JavaPlaySession {
         // player clicks and nothing happens.
         logOnce("container kind " + packet.getType(),
                 "was shown a backend container of kind " + packet.getType());
+        synchronized (bedrockLock) {
+            if (openWindow != null && openWindow.bedrockContainerId() == containerId
+                    && openWindow.combiner() != null
+                    && openWindow.combiner().craft() == BedrockContainerWindow.Craft.TRADE) {
+                return;
+            }
+        }
         // Whatever was open has been replaced. The backend opened this one itself, so it is not
         // told about the old one: it is the one that closed it.
         closeContainerWindow(false);
@@ -6251,6 +6259,9 @@ final class JavaPlaySession {
         String name = packet.getDisplayName();
         boolean wandering = name != null && name.contains("wandering_trader");
         BedrockTrading.Offers offers = trading.read(packet.getOffers(), packet.getTradeTier(), wandering);
+        logOnce("trade offers", "was sent trade data with keys "
+                + (packet.getOffers() == null ? "none" : packet.getOffers().keySet().toString())
+                + ", of which " + offers.offers().size() + " offers are drawn");
         BedrockContainerWindow window = null;
         synchronized (bedrockLock) {
             BedrockContainerWindow open = openWindow;
@@ -6264,7 +6275,8 @@ final class JavaPlaySession {
             closeContainerWindow(false);
             synchronized (bedrockLock) {
                 window = BedrockContainerWindow.openMerchant(containerId, javaWindowIdFor(containerId),
-                        packet.isNewTradingUi(), BedrockTrading.title(name), facts, inventory).orElse(null);
+                        packet.getContainerType(), packet.isNewTradingUi(), BedrockTrading.title(name),
+                        facts, inventory).orElse(null);
                 if (window != null) {
                     openWindow = window;
                     pendingContainer = null;
@@ -6351,6 +6363,10 @@ final class JavaPlaySession {
                 return;
             }
             read = stationRecipes;
+            if (!stationRecipesSent && read.cuts().isEmpty() && read.smithing().isEmpty()) {
+                return;
+            }
+            stationRecipesSent = true;
         }
         try {
             channel.write(encoder.updateRecipes(
@@ -7872,6 +7888,8 @@ final class JavaPlaySession {
         if (to == null) {
             return null;
         }
+        plan = BedrockStationCraft.fitting(plan,
+                landing == null || landing.isNull() ? 0 : landing.getCount());
         int requestId = nextItemRequestId;
         List<ItemStackRequestAction> actions = new ArrayList<>();
         List<PositionBefore> undo = new ArrayList<>();
@@ -7892,12 +7910,13 @@ final class JavaPlaySession {
             undo.add(new PositionBefore(spend.getKey(), held));
             spent.put(spend.getKey(), held);
         }
+        Map<Integer, Integer> planned = plan.spends();
         int count = plan.result().getCount() * plan.times();
         actions.add(BedrockItemActions.transfer(count, BedrockItemActions.createdOutput(requestId), to));
         undo.add(new PositionBefore(destination, landing));
         for (Map.Entry<Integer, ItemData> before : spent.entrySet()) {
             ItemData held = before.getValue();
-            int remaining = held.getCount() - plan.spends().get(before.getKey());
+            int remaining = held.getCount() - planned.get(before.getKey());
             setAtLocked(window, before.getKey(),
                     remaining <= 0 ? null : held.toBuilder().count(remaining).build());
         }
@@ -8188,6 +8207,10 @@ final class JavaPlaySession {
         // is the only thing that tells the two apart.
         safeLog("EndlinkJava " + read.summary());
         safeLog("EndlinkJava " + colours.summary());
+        safeLog("EndlinkJava read " + stationRecipes.cuts().size() + " stonecutter and "
+                + stationRecipes.smithing().size() + " smithing recipes, of "
+                + packet.getSmithingTransformData().size() + " transforms and "
+                + packet.getSmithingTrimData().size() + " trims sent");
         if (changed) {
             sendOpenWindows();
         }
