@@ -64,6 +64,7 @@ public final class Protocol776TestMain {
         test("generated light table", this::lightTable);
         test("generated joining table", this::joiningTable);
         test("block update position packing", this::blockUpdateVector);
+        test("block entity, block action and sign packets", this::blockEntityPackets);
         test("packed palette values pack low bits first", this::packedValues);
         test("serverbound plugin messages decode", this::serverboundPluginMessages);
         test("unknown identifiers are tolerated only after authentication", this::unknownIdentifiers);
@@ -818,6 +819,19 @@ public final class Protocol776TestMain {
         equal(15, light.dampening(-1), "an unknown state is opaque");
         equal(15, light.dampening(light.size()), "and so is one past the end");
         equal(0, light.emission(-1), "an unknown state gives off nothing");
+    }
+
+    private void blockEntityPackets() throws Exception {
+        equal(0x06, new JavaPacketReader(encoder.blockEntityData(1, 2, 3, 7, new byte[] {10, 0}))
+                .readVarInt(), "block entity data packet id");
+        JavaPacketReader action = new JavaPacketReader(encoder.blockEvent(1, 2, 3, 1, 1));
+        equal(0x07, action.readVarInt(), "block event packet id");
+        action.readLong();
+        equal(1, action.readUnsignedByte(), "action");
+        equal(1, action.readUnsignedByte(), "parameter");
+        equal(0, action.readVarInt(), "block");
+        equal(0x3c, new JavaPacketReader(encoder.openSignEditor(1, 2, 3, true)).readVarInt(),
+                "open sign editor packet id");
     }
 
     /**

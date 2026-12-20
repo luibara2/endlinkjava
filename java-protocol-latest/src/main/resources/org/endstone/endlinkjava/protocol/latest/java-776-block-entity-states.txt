@@ -1,0 +1,100 @@
+# EndlinkJava Java block state runs that depend on block entity data. Generated: do not edit by hand.
+# Generator: tools/GenerateJava776BlockEntityStates.java
+version 26.2
+protocol 776
+banner 0 12927 13183
+bed 0 1931
+banner 1 12943 13187
+bed 1 1947
+banner 2 12959 13191
+bed 2 1963
+banner 3 12975 13195
+bed 3 1979
+banner 4 12991 13199
+bed 4 1995
+banner 5 13007 13203
+bed 5 2011
+banner 6 13023 13207
+bed 6 2027
+banner 7 13039 13211
+bed 7 2043
+banner 8 13055 13215
+bed 8 2059
+banner 9 13071 13219
+bed 9 2075
+banner 10 13087 13223
+bed 10 2091
+banner 11 13103 13227
+bed 11 2107
+banner 12 13119 13231
+bed 12 2123
+banner 13 13135 13235
+bed 13 2139
+banner 14 13151 13239
+bed 14 2155
+banner 15 13167 13243
+bed 15 2171
+shulker 0 14870
+shulker 1 14876
+shulker 2 14882
+shulker 3 14888
+shulker 4 14894
+shulker 5 14900
+shulker 6 14906
+shulker 7 14912
+shulker 8 14918
+shulker 9 14924
+shulker 10 14930
+shulker 11 14936
+shulker 12 14942
+shulker 13 14948
+shulker 14 14954
+shulker 15 14960
+shulker 16 14864
+skull 10915
+skull 10955
+skull 10995
+skull 11035
+skull 11075
+skull 11115
+skull 11155
+note 581 1350
+pot empty 10629
+pot acacia_sapling 10635
+pot allium 10645
+pot azalea_bush 32073
+pot azure_bluet 10646
+pot bamboo 15291
+pot birch_sapling 10633
+pot blue_orchid 10644
+pot brown_mushroom 10656
+pot cactus 10658
+pot cherry_sapling 10636
+pot closed_eyeblossom 32364
+pot cornflower 10652
+pot crimson_fungus 21826
+pot crimson_roots 21828
+pot dandelion 10641
+pot dark_oak_sapling 10637
+pot dead_bush 10657
+pot fern 10640
+pot flowering_azalea_bush 32074
+pot golden_dandelion 10642
+pot jungle_sapling 10634
+pot lily_of_the_valley 10653
+pot mangrove_propagule 10639
+pot oak_sapling 10631
+pot open_eyeblossom 32363
+pot orange_tulip 10648
+pot oxeye_daisy 10651
+pot pale_oak_sapling 10638
+pot pink_tulip 10650
+pot poppy 10643
+pot red_mushroom 10655
+pot red_tulip 10647
+pot spruce_sapling 10632
+pot torchflower 10630
+pot warped_fungus 21827
+pot warped_roots 21829
+pot white_tulip 10649
+pot wither_rose 10654

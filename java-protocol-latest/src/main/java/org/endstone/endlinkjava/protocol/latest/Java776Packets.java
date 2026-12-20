@@ -154,6 +154,9 @@ public final class Java776Packets {
      * and rate-limited, and refusing every unimplemented packet would disconnect a vanilla client the
      * moment it swings an arm.
      */
+    public record SignUpdate(int x, int y, int z, boolean front, List<String> lines) implements Serverbound {
+    }
+
     public record UnhandledPacket(int packetId) implements Serverbound {
     }
 
