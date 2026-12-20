@@ -135,6 +135,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldC
 import org.endstone.endlinkjava.protocol.latest.Java776Connections;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Light;
+import org.endstone.endlinkjava.protocol.latest.Java776Shapes;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
 import org.endstone.endlinkjava.protocol.latest.Java776Font;
 import org.endstone.endlinkjava.protocol.latest.Java776TextRows;
@@ -503,6 +504,7 @@ final class JavaPlaySession {
 
     private final Java776ChunkEncoder chunkEncoder;
     private final Java776Connections joints;
+    private final BlockShapes blockShapes;
     /**
      * Columns the client already has, kept until the seam on each of their four sides has been
      * settled against a delivered neighbour. One at the edge of the view never gets all four, so
@@ -1097,6 +1099,7 @@ final class JavaPlaySession {
         // renumbered as it is written.
         this.chunkEncoder.useWire(encoder.wire());
         this.joints = Java776Connections.load();
+        this.blockShapes = new BlockShapes(facts.blockStates(), joints, Java776Shapes.load(), airStateId);
         this.playerEntityType = facts.requireEntityTypeId("minecraft:player");
         this.itemEntityType = facts.requireEntityTypeId("minecraft:item");
         this.genericDamageTypeId = facts.catalog()
@@ -1610,6 +1613,7 @@ final class JavaPlaySession {
             // them, so the stairs it has just settled are what the joints are resolved against.
             BlockJoints.resolve(around, joints);
             DoorStates.resolve(around, Java776Light.load());
+            blockShapes.resolve(around);
             stairAndJointNanos += System.nanoTime() - stagedAt;
             stagedAt = System.nanoTime();
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
@@ -1806,6 +1810,7 @@ final class JavaPlaySession {
         };
         StairShapes.resolveEdge(column, facts.blockStates(), face, moved);
         BlockJoints.resolveEdge(column, joints, face, moved);
+        blockShapes.resolveEdge(column, face, moved);
         if (settled[0] > 0) {
             // Once, so a session says whether this ran on real terrain at all rather than only in
             // its tests. A seam that settles nothing is the common case and says nothing.
@@ -9427,6 +9432,9 @@ final class JavaPlaySession {
         // Remembered whatever it translates to, and remembered even when it is the client's own
         // prediction being confirmed: what a use names has to be what is really there.
         rememberBlock(x, y, z, runtimeId);
+        if (state != BedrockBlockMapping.UNMAPPED) {
+            state = shapedBlock(x, y, z, state);
+        }
         if (state != BedrockBlockMapping.UNMAPPED && !awaitingAckAt(x, y, z)
                 && !noteBlockUpdate(x, y, z, state)) {
             return;
@@ -9453,8 +9461,44 @@ final class JavaPlaySession {
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver a block update: " + exception);
         }
+        settleShapesAround(x, y, z);
         // Now that the client knows what is really there, the prediction it is holding can go.
         releaseHeldAck(x, y, z);
+    }
+
+    private int shapedBlock(int x, int y, int z, int state) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null) {
+            return state;
+        }
+        synchronized (sentColumns) {
+            return blockShapes.place(this::sentNeighbourhood,
+                    x, y - bedrockDimension.minimumY(), z, state);
+        }
+    }
+
+    private void settleShapesAround(int x, int y, int z) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null) {
+            return;
+        }
+        int baseY = bedrockDimension.minimumY();
+        synchronized (sentColumns) {
+            blockShapes.settleAround(this::sentNeighbourhood, x, y - baseY, z, (atX, atY, atZ, stateId) -> {
+                try {
+                    if (noteBlockUpdate(atX, baseY + atY, atZ, stateId)) {
+                        channel.write(encoder.blockUpdate(atX, baseY + atY, atZ, stateId));
+                    }
+                } catch (IOException | RuntimeException exception) {
+                    safeLog("Could not reshape a neighbouring block: " + exception);
+                }
+            });
+        }
+    }
+
+    private ColumnNeighbourhood sentNeighbourhood(int chunkX, int chunkZ) {
+        int[][] sections = sectionsOf(chunkX, chunkZ);
+        return sections == null ? null : neighbourhood(chunkX, chunkZ, sections);
     }
 
     private int[] doorAt(int x, int y, int z, int state) throws JavaProtocolException {

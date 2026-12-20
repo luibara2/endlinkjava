@@ -287,6 +287,10 @@ public final class PluginTestMain {
         test("Bedrock particles encode as Java particles", WorldEventsTests::particles);
         test("block sound states exist in the Bedrock palette", WorldEventsTests::blockSoundHashes);
         test("block cracking, weather and own actions", WorldEventsTests::cracksWeatherAndOwnActions);
+        test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
+        test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
+        test("tripwire, chorus, kelp and snowy grass take their neighbours' shape", BlockShapesTests::otherShapes);
+        test("paired chests and invisible bedrock", BlockShapesTests::doubleChest);
         test("default configuration is materialized and bounded", this::defaultConfig);
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);

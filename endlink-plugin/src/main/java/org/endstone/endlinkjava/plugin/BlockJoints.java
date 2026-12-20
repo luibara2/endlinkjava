@@ -128,6 +128,11 @@ final class BlockJoints {
         }
     }
 
+    static int settle(
+            ColumnNeighbourhood column, Java776Connections joints, int stateId, int x, int y, int z) {
+        return armed(column, joints, stateId, armsOf(column, joints, stateId, x, y, z), x, y, z);
+    }
+
     /** Which sides this block reaches out on, one bit per side. */
     private static int armsOf(
             ColumnNeighbourhood column, Java776Connections joints, int stateId, int x, int y, int z) {
