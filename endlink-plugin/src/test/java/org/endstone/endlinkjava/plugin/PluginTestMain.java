@@ -3145,10 +3145,14 @@ public final class PluginTestMain {
     }
 
     private static byte[] clientInformation(int packetId) throws Exception {
+        return clientInformation(packetId, 12);
+    }
+
+    private static byte[] clientInformation(int packetId, int viewDistance) throws Exception {
         JavaPacketWriter packet = new JavaPacketWriter(128);
         packet.writeVarInt(packetId)
                 .writeString("en_US", 32)
-                .writeByte(12)
+                .writeByte(viewDistance)
                 .writeVarInt(0)
                 .writeBoolean(true)
                 .writeByte(0x7f)
@@ -7067,6 +7071,13 @@ public final class PluginTestMain {
             acceptor.transport.get().sendToFrontend(granted);
             JavaPacketReader radius = new JavaPacketReader(readUntil(client, 0x5f));
             equal(4, radius.readVarInt(), "the client is told the granted radius");
+
+            client.send(clientInformation(0x0e, 6), FRAME_BYTES);
+            RequestChunkRadiusPacket asked = awaitPacket(
+                    acceptor, RequestChunkRadiusPacket.class, "the new view distance");
+            equal(6, asked.getRadius(), "the backend is asked for the client's new distance");
+            equal(6, new JavaPacketReader(readUntil(client, 0x5f)).readVarInt(),
+                    "and the client is told it");
 
             deliverAirColumn(acceptor, client, -1, 2);
             NetworkChunkPublisherUpdatePacket publisher = new NetworkChunkPublisherUpdatePacket();

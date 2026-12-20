@@ -1710,8 +1710,10 @@ final class JavaPlaySession {
     }
 
     private void unloadColumns(List<Long> distant) {
-        if (distant.isEmpty()) {
-            return;
+        synchronized (positionLock) {
+            if (distant.isEmpty() || centreChunk == Long.MIN_VALUE) {
+                return;
+            }
         }
         Set<Long> gone = new java.util.HashSet<>(distant);
         synchronized (sentColumns) {
