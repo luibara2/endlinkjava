@@ -59,17 +59,23 @@ final class BedrockHorseScreen {
 
     static Optional<Layout> layout(NbtMap tag, int size) {
         int[] equipped = {-1, -1};
+        int[] requested = {-1, -1};
         if (tag != null) {
             for (NbtMap slot : tag.getList("slots", NbtType.COMPOUND, List.of())) {
                 int number = slot.getInt("slotNumber", -1);
-                if (number >= 0 && number < size) {
-                    equipped[acceptsSaddle(slot) ? SADDLE : BODY] = number;
+                int index = number < size ? number : size == 1 ? 0 : -1;
+                if (number >= 0 && index >= 0) {
+                    int kind = acceptsSaddle(slot) ? SADDLE : BODY;
+                    equipped[kind] = index;
+                    requested[kind] = number;
                 }
             }
         }
         if (equipped[SADDLE] < 0 && equipped[BODY] < 0) {
             equipped[SADDLE] = 0;
             equipped[BODY] = size == EQUIPMENT ? 1 : -1;
+            requested[SADDLE] = equipped[SADDLE];
+            requested[BODY] = equipped[BODY];
         }
         List<Integer> chest = new ArrayList<>();
         for (int index = 0; index < size; index++) {
@@ -86,7 +92,7 @@ final class BedrockHorseScreen {
         for (int slot = 0; slot < EQUIPMENT; slot++) {
             if (equipped[slot] >= 0) {
                 slots[slot] = new BedrockContainerWindow.Address(
-                        ContainerSlotType.HORSE_EQUIP, equipped[slot], equipped[slot]);
+                        ContainerSlotType.HORSE_EQUIP, requested[slot], equipped[slot]);
             }
         }
         for (int index = 0; index < chest.size(); index++) {

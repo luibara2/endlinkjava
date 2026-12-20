@@ -67,6 +67,12 @@ final class MenuTests {
         check(donkey.slots()[2].requestIndex() == 1, "its chest follows the saddle");
         BedrockHorseScreen.Layout horse = BedrockHorseScreen.layout(null, 2).orElseThrow();
         check(horse.columns() == 0 && horse.slots()[1].addressable(), "a horse has two slots");
+        BedrockHorseScreen.Layout llama = BedrockHorseScreen.layout(org.cloudburstmc.nbt.NbtMap.builder()
+                .putList("slots", org.cloudburstmc.nbt.NbtType.COMPOUND,
+                        org.cloudburstmc.nbt.NbtMap.builder().putInt("slotNumber", 1).build()).build(), 1)
+                .orElseThrow();
+        check(!llama.slots()[0].addressable() && llama.slots()[1].requestIndex() == 1
+                && llama.slots()[1].contentIndex() == 0, "a llama's only slot is numbered one and listed first");
         Java776Facts facts = Java776Facts.load();
         BedrockContainerWindow window = BedrockContainerWindow.openHorse(4, 4, donkey, 9, new BedrockInventory(facts));
         check(window.slotCount() == 17 + 36 && window.mount().entityId() == 9, "with the player's slots under it");
