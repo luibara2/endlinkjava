@@ -220,9 +220,14 @@ final class BedrockWorldEvents {
         }
     }
 
+    private static final int SOURCE_MUSIC = 1;
+
+    private static final int SOURCE_RECORDS = 2;
+
     synchronized void onStopSound(StopSoundPacket packet) {
         if (packet.isStoppingAllSound()) {
-            write(() -> encoder.stopSound(null, -1));
+            write(() -> encoder.stopSound(null, SOURCE_MUSIC));
+            write(() -> encoder.stopSound(null, SOURCE_RECORDS));
             return;
         }
         BedrockSounds.forName(packet.getSoundName()).ifPresent(
