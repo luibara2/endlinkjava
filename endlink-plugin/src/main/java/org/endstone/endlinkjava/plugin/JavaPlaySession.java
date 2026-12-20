@@ -7652,6 +7652,12 @@ final class JavaPlaySession {
             target = tracked.runtimeEntityId();
             slot = inventory.heldHotbarSlot();
             held = inventory.rawHotbarItem(slot);
+            if (clickPosition != null) {
+                clickPosition = Vector3f.from(
+                        tracked.x() + clickPosition.getX(),
+                        tracked.y() + clickPosition.getY(),
+                        tracked.z() + clickPosition.getZ());
+            }
         }
         frontend.sendToProxy(BedrockItemActions.useOnEntity(
                 target, attacking, slot, held, eyePosition(), clickPosition));
