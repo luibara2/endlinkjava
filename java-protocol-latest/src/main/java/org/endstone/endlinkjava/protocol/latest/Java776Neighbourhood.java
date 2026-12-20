@@ -52,4 +52,20 @@ public interface Java776Neighbourhood {
      * about a neighbour.
      */
     boolean knows(int x, int z);
+
+    /** A height, at most {@code height}, from which everything known is empty. */
+    default int top(int height) {
+        return height;
+    }
+
+    /**
+     * Copies a run of one column's row along {@code x}, with air where there is no block. The run must
+     * not cross a column's edge.
+     */
+    default void copyRow(int x, int y, int z, int length, int[] into, int offset) {
+        for (int index = 0; index < length; index++) {
+            int state = at(x + index, y, z);
+            into[offset + index] = state == NOTHING ? 0 : state;
+        }
+    }
 }

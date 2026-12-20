@@ -325,11 +325,12 @@ public final class Java776ChunkEncoder {
         // (CHUNK-016).
         int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
-        int[] window = lightWindow(states, height, around);
+        int rows = Math.min(height, Math.max(occupiedRows(states), around.top(height)) + LIGHT_REACH + 2);
+        int[] window = lightWindow(states, rows, around);
         int ceiling = lightCeiling(window, height);
-        byte[] sky = centre(skyLight(window, ceiling), height);
+        byte[] sky = centre(skyLight(window, ceiling), height, rows);
         Arrays.fill(sky, ceiling * HEIGHTMAP_COLUMNS, sky.length, MAX_LIGHT);
-        byte[] block = centre(blockLight(window, ceiling), height);
+        byte[] block = centre(blockLight(window, ceiling), height, rows);
 
         long[] mask = new long[(lightSections + 63) / 64];
         for (int index = 0; index < lightSections; index++) {
@@ -372,20 +373,31 @@ public final class Java776ChunkEncoder {
             }
         }
         for (int wz = 0; wz < WINDOW; wz++) {
-            for (int wx = 0; wx < WINDOW; wx++) {
-                int x = wx - LIGHT_REACH;
-                int z = wz - LIGHT_REACH;
-                if ((x >= 0 && x < 16 && z >= 0 && z < 16) || !around.knows(x, z)) {
+            int z = wz - LIGHT_REACH;
+            for (int[] run : NEIGHBOUR_RUNS) {
+                int x = run[0];
+                boolean own = x == 0 && z >= 0 && z < 16;
+                if (own || !around.knows(x, z)) {
                     continue;
                 }
-                int strip = wz * WINDOW + wx;
+                int strip = wz * WINDOW + x + LIGHT_REACH;
                 for (int y = 0; y < height; y++) {
-                    int state = around.at(x, y, z);
-                    window[y * plane + strip] = state == Java776Neighbourhood.NOTHING ? 0 : state;
+                    around.copyRow(x, y, z, run[1], window, y * plane + strip);
                 }
             }
         }
         return window;
+    }
+
+    private static final int[][] NEIGHBOUR_RUNS = {{-LIGHT_REACH, LIGHT_REACH}, {0, 16}, {16, LIGHT_REACH}};
+
+    private static int occupiedRows(int[] states) {
+        for (int at = states.length - 1; at >= 0; at--) {
+            if (states[at] != 0) {
+                return at / HEIGHTMAP_COLUMNS + 1;
+            }
+        }
+        return 0;
     }
 
     private int lightCeiling(int[] window, int height) {
@@ -492,10 +504,10 @@ public final class Java776ChunkEncoder {
         return levels;
     }
 
-    private static byte[] centre(byte[] levels, int height) {
+    private static byte[] centre(byte[] levels, int height, int rows) {
         int plane = WINDOW * WINDOW;
         byte[] out = new byte[height * HEIGHTMAP_COLUMNS];
-        for (int y = 0; y < height; y++) {
+        for (int y = 0; y < rows; y++) {
             for (int z = 0; z < 16; z++) {
                 System.arraycopy(levels, y * plane + (z + LIGHT_REACH) * WINDOW + LIGHT_REACH, out,
                         y * HEIGHTMAP_COLUMNS + (z << 4), 16);

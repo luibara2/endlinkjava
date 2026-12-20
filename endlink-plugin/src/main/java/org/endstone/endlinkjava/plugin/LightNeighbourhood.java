@@ -48,6 +48,36 @@ final class LightNeighbourhood implements Java776Neighbourhood {
     }
 
     @Override
+    public int top(int limit) {
+        int sections = 0;
+        for (int[][] column : columns) {
+            if (column == null) {
+                continue;
+            }
+            for (int index = column.length - 1; index >= sections; index--) {
+                if (column[index] != null) {
+                    sections = index + 1;
+                    break;
+                }
+            }
+        }
+        return Math.min(limit, sections * WIDTH);
+    }
+
+    @Override
+    public void copyRow(int x, int y, int z, int length, int[] into, int offset) {
+        int[][] column = columnAt(x, z);
+        int section = y >> 4;
+        if (y < 0 || y >= height || column == null || section >= column.length || column[section] == null) {
+            java.util.Arrays.fill(into, offset, offset + length, 0);
+            return;
+        }
+        System.arraycopy(column[section],
+                ((y & 15) << 8) | (Math.floorMod(z, WIDTH) << 4) | Math.floorMod(x, WIDTH),
+                into, offset, length);
+    }
+
+    @Override
     public boolean knows(int x, int z) {
         return inReach(x, z);
     }
