@@ -3303,10 +3303,12 @@ public final class PluginTestMain {
                 .isEmpty(), "a player already listed under the same name is not added twice");
         equal(3, roster.snapshot().size(), "and the roster still holds three");
 
+        BedrockTabList.Update renamed = roster.apply(
+                playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")));
+        equal(1, renamed.updated().size(), "a re-sent list entry with a new name changes the tab entry");
+        equal("Cool_Guy_42", renamed.updated().get(0).name(), "but not the profile name it is known by");
         check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
-                .isEmpty(), "a re-sent list entry carrying a name tag does not change the tab entry");
-        TabListEntry plain = roster.showPlainName(gamertag, "Cool Guy 42");
-        check(plain == null, "and the plain gamertag is already what the entry draws");
+                .isEmpty(), "and the same name sent again changes nothing");
 
         UUID arriving = UUID.randomUUID();
         BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));
@@ -3860,7 +3862,6 @@ public final class PluginTestMain {
             tag.setMetadata(metadata);
             acceptor.transport.get().sendToFrontend(tag);
 
-            // The tab list stays on the plain gamertag; the tag only drives the head team.
             JavaPacketReader team = new JavaPacketReader(readUntil(client, 0x6D));
             equal("ve_" + other.toString().substring(0, 8), team.readString(16),
                     "their own scoreboard team carries the tag above the head");

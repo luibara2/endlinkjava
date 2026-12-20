@@ -4549,9 +4549,6 @@ final class JavaPlaySession {
                         redrawn.put(source.getUuid(), source.getName());
                     }
                 }
-                for (TabListEntry entry : update.updated()) {
-                    syncPlayerTeam(entry.playerId(), entry.name(), redrawn.get(entry.playerId()));
-                }
             }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not forward a tab list change: " + exception);
@@ -4782,7 +4779,6 @@ final class JavaPlaySession {
 
         BedrockEntityTracker.Tracked tracked;
         TabListEntry listing;
-        TabListEntry plainName;
         synchronized (bedrockLock) {
             tracked = entities.spawn(
                     packet.getRuntimeEntityId(),
@@ -4817,7 +4813,6 @@ final class JavaPlaySession {
             // change it: sendSpawn draws it.
             tracked.equip(Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND, packet.getHand());
             listing = tabList.ensureListed(packet.getUuid(), packet.getUsername());
-            plainName = tabList.showPlainName(packet.getUuid(), packet.getUsername());
             if (profileNames.size() < BedrockEntityTracker.MAX_ENTITIES) {
                 // What a scoreboard line owned by this player has to be addressed to.
                 profileNames.put(
@@ -4831,13 +4826,6 @@ final class JavaPlaySession {
         }
         if (listing != null) {
             sendTabListAdditions(List.of(listing));
-        }
-        if (plainName != null) {
-            try {
-                channel.write(encoder.playerInfoUpdateDisplayNames(List.of(plainName)));
-            } catch (IOException | RuntimeException exception) {
-                safeLog("Could not deliver the plain name: " + exception);
-            }
         }
         sendSpawn(tracked);
         synchronized (bedrockLock) {
