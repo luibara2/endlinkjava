@@ -10075,6 +10075,10 @@ final class JavaPlaySession {
                             liveBlockEntities.noteState(state, packet.getEventType(), packet.getEventData())));
                     sendBlockEvent(at, 0, 0);
                     noteActionsSeen = true;
+                    playSound(BedrockSounds.note(BedrockLiveBlockEntities
+                                    .noteSound(packet.getEventType()).orElseThrow()),
+                            Vector3f.from(at.getX() + 0.5F, at.getY() + 0.5F, at.getZ() + 0.5F),
+                            3F, BedrockLiveBlockEntities.notePitch(packet.getEventData()));
                 } catch (IOException | RuntimeException exception) {
                     safeLog("Could not deliver a note: " + exception);
                 }

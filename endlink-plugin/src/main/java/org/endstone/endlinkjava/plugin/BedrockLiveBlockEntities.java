@@ -29,6 +29,20 @@ final class BedrockLiveBlockEntities {
     private static final int[] BELL_DIRECTION = {3, 4, 2, 5};
     private static final int[] NOTE_INSTRUMENT =
             {0, 1, 2, 3, 4, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15};
+    private static final String[] NOTE_SOUNDS = {
+            "harp", "basedrum", "snare", "hat", "bass", "flute", "bell", "guitar", "chime", "xylophone",
+            "iron_xylophone", "cow_bell", "didgeridoo", "bit", "banjo", "pling"};
+
+    static Optional<String> noteSound(int bedrockInstrument) {
+        OptionalInt instrument = javaInstrument(bedrockInstrument);
+        return instrument.isPresent()
+                ? Optional.of("minecraft:block.note_block." + NOTE_SOUNDS[instrument.getAsInt()])
+                : Optional.empty();
+    }
+
+    static float notePitch(int note) {
+        return (float) Math.pow(2, (note - 12) / 12.0);
+    }
 
     private final Java776BlockEntityStates states;
     private final Java776Shapes shapes;

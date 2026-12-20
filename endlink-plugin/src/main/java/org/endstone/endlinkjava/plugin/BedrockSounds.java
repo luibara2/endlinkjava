@@ -428,6 +428,10 @@ final class BedrockSounds {
     );
 
     /** The Java sound one of Bedrock's own events is, or empty for one with no counterpart here. */
+    static Sound note(String id) {
+        return new Sound(id, RECORDS);
+    }
+
     static Optional<Sound> forEvent(String eventName) {
         return eventName == null ? Optional.empty() : Optional.ofNullable(BY_EVENT.get(eventName));
     }
