@@ -372,6 +372,8 @@ public final class PluginTestMain {
                 this::aRepairSpendsWhatTheClientSaysItSpends);
         test("shift-clicking a crafting result makes as many as the grid allows",
                 this::shiftClickingAResultCraftsAllOfThem);
+        test("a villager's offers are drawn and a trade is paid and taken", this::villagerTrade);
+        test("a brewing stand keeps Bedrock's ingredient first", this::brewingStandSlots);
         test("the recipe book is encoded the way the game encodes it",
                 this::theRecipeBookIsEncodedTheWayTheGameEncodesIt);
         test("a click on a recipe book entry is read", this::aRecipeBookClickIsRead);
@@ -5913,6 +5915,108 @@ public final class PluginTestMain {
             check(readOptionalItemCount(back) > 0,
                     "and the result slot still holds what the client worked out, rather than the"
                             + " emptiness this side would otherwise assert over it");
+        }
+    }
+
+    private void brewingStandSlots() {
+        BedrockContainerWindow.Kind kind = BedrockContainerWindow.kindOf(
+                ContainerType.BREWING_STAND, 5, BedrockContainerWindow.Chestlike.CHEST).orElseThrow();
+        equal(0, kind.slots()[3].contentIndex(), "Java's ingredient is Bedrock's first slot");
+        equal(ContainerSlotType.BREWING_INPUT, kind.slots()[3].requestType(), "named as the input");
+        equal(1, kind.slots()[0].contentIndex(), "the first bottle is Bedrock's second slot");
+        equal(4, kind.slots()[4].contentIndex(), "and the fuel stays last");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void villagerTrade() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            StartGamePacket start = new StartGamePacket();
+            start.setRuntimeEntityId(42L);
+            start.setDimensionId(0);
+            start.setBlockNetworkIdsHashed(false);
+            start.setPlayerPosition(org.cloudburstmc.math.vector.Vector3f.from(8.5F, 65.62F, 8.5F));
+            start.setRotation(org.cloudburstmc.math.vector.Vector2f.ZERO);
+            start.setItemDefinitions(List.of(
+                    new SimpleItemDefinition("minecraft:emerald", 1, false),
+                    new SimpleItemDefinition("minecraft:bread", 2, false)));
+            acceptor.transport.get().sendToFrontend(start);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> carried = new java.util.ArrayList<>();
+            carried.add(itemWithNetId("minecraft:emerald", 10, 700));
+            for (int slot = 1; slot < 36; slot++) {
+                carried.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(carried);
+            acceptor.transport.get().sendToFrontend(inventory);
+            equal(0x12, new JavaPacketReader(client.read(FRAME_BYTES)).readVarInt(),
+                    "the player's own window arrives first");
+
+            NbtMap offer = NbtMap.builder()
+                    .putCompound("buyA", NbtMap.builder()
+                            .putString("Name", "minecraft:emerald")
+                            .putByte("Count", (byte) 1).build())
+                    .putInt("buyCountA", 3)
+                    .putCompound("sell", NbtMap.builder()
+                            .putString("Name", "minecraft:bread")
+                            .putByte("Count", (byte) 6).build())
+                    .putInt("netId", 77)
+                    .putInt("maxUses", 16)
+                    .putInt("tier", 0)
+                    .build();
+            org.cloudburstmc.protocol.bedrock.packet.UpdateTradePacket trade =
+                    new org.cloudburstmc.protocol.bedrock.packet.UpdateTradePacket();
+            trade.setContainerId(6);
+            trade.setContainerType(ContainerType.TRADE);
+            trade.setNewTradingUi(true);
+            trade.setDisplayName("entity.villager.farmer");
+            trade.setTradeTier(0);
+            trade.setOffers(NbtMap.builder().putList("Recipes", NbtType.COMPOUND, List.of(offer)).build());
+            acceptor.transport.get().sendToFrontend(trade);
+            expectPacketId(client, 0x3b, "the merchant window");
+            expectPacketId(client, 0x12, "its contents");
+            JavaPacketReader offers = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x34, offers.readVarInt(), "merchant offers id");
+            equal(6, offers.readVarInt(), "for the open window");
+            equal(1, offers.readVarInt(), "one offer");
+            Java776Facts facts = Java776Facts.load();
+            equal(facts.itemId("minecraft:emerald").getAsInt(), offers.readVarInt(), "it costs emeralds");
+            equal(3, offers.readVarInt(), "at the adjusted price");
+
+            JavaPacketWriter select = new JavaPacketWriter(16);
+            select.writeVarInt(0x33).writeVarInt(0);
+            client.send(select.toByteArray(), FRAME_BYTES);
+            ItemStackRequestPacket payment = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "selecting a trade moves the payment in");
+            PlaceAction place = (PlaceAction) payment.getRequests().get(0).getActions()[0];
+            equal(10, place.getCount(), "every emerald");
+            equal(ContainerSlotType.TRADE2_INGREDIENT_1,
+                    place.getDestination().getContainerName().getContainer(), "into the first ingredient");
+            equal(4, place.getDestination().getSlot(), "at the game-wide index");
+            acceptor.transport.get().sendToFrontend(accepted(payment.getRequests().get(0).getRequestId()));
+            windowFor(client, 6);
+
+            int bread = facts.itemId("minecraft:bread").getAsInt();
+            client.send(containerClick(6, 2, 0, Java776Packets.ContainerClickKind.PICKUP,
+                    new int[][] {{2, 0, 0}}, new int[] {bread, 6}), FRAME_BYTES);
+            ItemStackRequestPacket taken = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "taking the result is a craft");
+            ItemStackRequestAction[] actions = taken.getRequests().get(0).getActions();
+            equal(77, ((CraftRecipeAction) actions[0]).getRecipeNetworkId(), "of that offer");
+            equal(3, ((org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
+                    .ConsumeAction) actions[2]).getCount(), "paying its price");
         }
     }
 
