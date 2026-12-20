@@ -9903,7 +9903,7 @@ final class JavaPlaySession {
     private void storeSent(int x, int localY, int z, int state) {
         SentColumn sent = sentColumns.get(columnKey(chunkOf(x), chunkOf(z)));
         if (sent != null && localY >= 0) {
-            sent.store(localY >> 4, ColumnNeighbourhood.index(x, localY, z), state, airStateId);
+            sent.store(localY >> 4, ColumnNeighbourhood.index(x & 15, localY, z & 15), state, airStateId);
         }
     }
 
