@@ -107,6 +107,7 @@ import org.cloudburstmc.protocol.bedrock.packet.AddItemEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.EntityEventPacket;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType;
 import org.cloudburstmc.protocol.bedrock.packet.AddPlayerPacket;
+import org.cloudburstmc.protocol.bedrock.packet.NetworkStackLatencyPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
@@ -2068,6 +2069,13 @@ final class JavaPlaySession {
             return open != null ? open : packed.unpack();
         }
 
+        private int get(int section, int offset, int air) {
+            if (open != null) {
+                return section < open.length && open[section] != null ? open[section][offset] : air;
+            }
+            return packed.holds(section) ? packed.get(section, offset) : air;
+        }
+
         private int[][] around(int section) {
             return open != null ? open : packed.unpack(section - 1, section + 1);
         }
@@ -3346,6 +3354,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof OpenSignPacket openSign) {
             onBackendOpenSign(openSign);
+            return;
+        }
+        if (packet instanceof NetworkStackLatencyPacket latency) {
+            onBackendLatency(latency);
             return;
         }
         if (packet instanceof UpdateBlockPacket blockUpdate) {
@@ -4717,7 +4729,7 @@ final class JavaPlaySession {
                     packet.getUniqueEntityId(),
                     packet.getUuid(),
                     position.getX(),
-                    position.getY() - BEDROCK_EYE_HEIGHT,
+                    position.getY(),
                     position.getZ(),
                     yaw,
                     pitch,
@@ -9878,6 +9890,24 @@ final class JavaPlaySession {
     }
 
     /** A run of blocks in one section, which is how a backend sends an explosion or a piston. */
+    private void onBackendLatency(NetworkStackLatencyPacket latency) {
+        if (!latency.isFromServer()) {
+            return;
+        }
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                buildColumnNow(centreX + dx, centreZ + dz);
+            }
+        }
+        handshake.answerLatency(latency.getTimestamp());
+    }
+
     private void onBackendSubChunkBlocks(UpdateSubChunkBlocksPacket packet) {
         for (BlockChangeEntry entry : packet.getStandardBlocks()) {
             Vector3i at = entry.getPosition();
@@ -9901,6 +9931,9 @@ final class JavaPlaySession {
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
         buildColumnNow(chunkOf(x), chunkOf(z));
+        if (restatesKnownBlock(x, y, z, runtimeId)) {
+            return;
+        }
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
         if (state == BedrockBlockMapping.UNMAPPED) {
             state = educationState(runtimeId);
@@ -11527,6 +11560,48 @@ final class JavaPlaySession {
                 column.set(section, ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15), runtimeId);
             }
         }
+    }
+
+    private boolean restatesKnownBlock(int blockX, int blockY, int blockZ, int runtimeId) {
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null) {
+            return false;
+        }
+        int local = blockY - bedrockDimension.minimumY();
+        int section = local >> 4;
+        if (local < 0 || section >= bedrockDimension.sections() || awaitingAckAt(blockX, blockY, blockZ)) {
+            return false;
+        }
+        long columnKey = columnKey(chunkOf(blockX), chunkOf(blockZ));
+        int offset = ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15);
+        synchronized (bedrockColumns) {
+            PackedColumn column = bedrockColumns.get(columnKey);
+            if (column == null || !column.holds(section) || column.get(section, offset) != runtimeId) {
+                return false;
+            }
+        }
+        if (pistons.holding(blockX, blockY, blockZ)
+                || blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed()) == BedrockBlockMapping.UNMAPPED
+                        && educationState(runtimeId) == BedrockBlockMapping.UNMAPPED) {
+            return true;
+        }
+        int held;
+        synchronized (sentColumns) {
+            SentColumn sent = sentColumns.get(columnKey);
+            if (sent == null) {
+                return false;
+            }
+            held = sent.get(section, offset, airStateId);
+        }
+        if (noteBlockUpdate(blockX, blockY, blockZ, held)) {
+            try {
+                channel.write(encoder.blockUpdate(blockX, blockY, blockZ, held));
+                sendBlockEntityData(blockX, blockY, blockZ);
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver a block update: " + exception);
+            }
+        }
+        return true;
     }
 
     /** Sends a held acknowledgement, if the position it was waiting on is the one that changed. */

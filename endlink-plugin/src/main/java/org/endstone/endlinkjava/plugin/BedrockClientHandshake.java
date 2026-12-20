@@ -15,6 +15,7 @@ import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.ServerboundLoadingScreenPacketType;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ClientCacheStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.NetworkStackLatencyPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ServerboundLoadingScreenPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
 import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
@@ -576,6 +577,13 @@ final class BedrockClientHandshake {
         screen.setType(type);
         screen.setLoadingScreenId(null);
         toBackend.test(screen);
+    }
+
+    void answerLatency(long timestamp) {
+        NetworkStackLatencyPacket answer = new NetworkStackLatencyPacket();
+        answer.setTimestamp(timestamp);
+        answer.setFromServer(false);
+        toBackend.test(answer);
     }
 
     private void sendPackResponse(ResourcePackClientResponsePacket.Status status) {

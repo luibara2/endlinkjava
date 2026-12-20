@@ -55,6 +55,7 @@ import org.cloudburstmc.protocol.bedrock.packet.RespawnPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateBlockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateSubChunkBlocksPacket;
+import org.cloudburstmc.protocol.bedrock.packet.NetworkStackLatencyPacket;
 import org.cloudburstmc.protocol.bedrock.data.clock.InitializeRegistryData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncStateData;
 import org.cloudburstmc.protocol.bedrock.data.clock.SyncWorldClockStateData;
@@ -387,6 +388,8 @@ public final class PluginTestMain {
         test("the keys a Java client is holding become the input the backend simulates from",
                 this::bedrockMovementInputFromKeys);
         test("a teleport does not wait behind a view of columns", this::teleportOvertakesColumns);
+        test("a backend's latency probe is answered and a restated block costs nothing",
+                this::latencyProbeAndRestatedBlocks);
         test("the backend's corrections and launches reach the Java client",
                 this::backendMovementCorrections);
         test("the sprint a Java client states beats the sprint key it is holding",
@@ -3900,8 +3903,7 @@ public final class PluginTestMain {
             add.setUsername("Steve");
             add.setRuntimeEntityId(77L);
             add.setUniqueEntityId(78L);
-            // Bedrock anchors a player at the eyes; the Java body below must stand on its feet.
-            add.setPosition(org.cloudburstmc.math.vector.Vector3f.from(1.5F, 65.62F, -2.25F));
+            add.setPosition(org.cloudburstmc.math.vector.Vector3f.from(1.5F, 64F, -2.25F));
             add.setRotation(org.cloudburstmc.math.vector.Vector3f.from(-45F, 90F, 180F));
             acceptor.transport.get().sendToFrontend(add);
 
@@ -3913,7 +3915,7 @@ public final class PluginTestMain {
             check(spawn.readVarInt() > 0, "and a player entity type out of the generated catalog");
             equal(1.5D, spawn.readDouble(), "x");
             check(Math.abs(spawn.readDouble() - 64D) < 1e-3,
-                    "the eye anchor became a feet position");
+                    "a player is added where their feet are");
             equal(-2.25D, spawn.readDouble(), "z");
             equal(0, spawn.readUnsignedByte(), "at rest");
             equal(224, spawn.readUnsignedByte(), "pitch");
@@ -4253,6 +4255,68 @@ public final class PluginTestMain {
             equal(columns, before + after, "and every column still arrived");
         } finally {
             JavaPlaySession.columnBuildDelayMillis = 0;
+        }
+    }
+
+    private void latencyProbeAndRestatedBlocks() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            LevelChunkPacket column = new LevelChunkPacket();
+            column.setChunkX(0);
+            column.setChunkZ(0);
+            column.setSubChunksLength(8);
+            column.setData(Unpooled.wrappedBuffer(solidSections(8)));
+            acceptor.transport.get().sendToFrontend(column);
+            NetworkStackLatencyPacket probe = new NetworkStackLatencyPacket();
+            probe.setTimestamp(123_456_000_000L);
+            probe.setFromServer(true);
+            acceptor.transport.get().sendToFrontend(probe);
+            NetworkStackLatencyPacket answer =
+                    awaitPacket(acceptor, NetworkStackLatencyPacket.class, "latency answer");
+            equal(123_456_000_000L, answer.getTimestamp(), "the probe's own timestamp");
+            check(!answer.isFromServer(), "marked as the client's answer");
+            readUntil(client, 0x2d);
+
+            BedrockBlockMapping mapping = BedrockBlockMapping.load();
+            int first = -1;
+            int other = -1;
+            for (int index = 1; index < mapping.size() && other < 0; index++) {
+                int state = mapping.javaStateForPaletteIndex(index);
+                if (state == BedrockBlockMapping.UNMAPPED || state == 0) {
+                    continue;
+                }
+                if (first < 0) {
+                    first = index;
+                } else if (state != mapping.javaStateForPaletteIndex(first)) {
+                    other = index;
+                }
+            }
+            for (int runtimeId : new int[] {first, first, other}) {
+                UpdateSubChunkBlocksPacket restated = new UpdateSubChunkBlocksPacket();
+                restated.setPosition(Vector3i.ZERO);
+                restated.getStandardBlocks().add(new BlockChangeEntry(Vector3i.from(1, -60, 1),
+                        bedrockBlock(runtimeId), 0, 0, BlockChangeEntry.MessageType.NONE));
+                acceptor.transport.get().sendToFrontend(restated);
+            }
+            List<Integer> states = new ArrayList<>();
+            while (!states.contains(mapping.javaStateForPaletteIndex(other))) {
+                JavaPacketReader update = new JavaPacketReader(readUntil(client, 0x08));
+                update.readLong();
+                states.add(update.readVarInt());
+            }
+            check(states.size() <= 2, "the restatement was not sent twice: " + states);
         }
     }
 
