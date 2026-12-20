@@ -290,6 +290,10 @@ public final class PluginTestMain {
         test("Bedrock particles encode as Java particles", WorldEventsTests::particles);
         test("block sound states exist in the Bedrock palette", WorldEventsTests::blockSoundHashes);
         test("block cracking, weather and own actions", WorldEventsTests::cracksWeatherAndOwnActions);
+        test("a cartography table makes its result", MenuTests::cartography);
+        test("a loom weaves the chosen pattern", MenuTests::loom);
+        test("a beacon is levelled and paid", MenuTests::beacon);
+        test("a mount shows its own inventory", MenuTests::horse);
         test("default configuration is materialized and bounded", this::defaultConfig);
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);

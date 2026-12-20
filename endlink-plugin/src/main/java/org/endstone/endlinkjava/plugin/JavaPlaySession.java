@@ -823,6 +823,8 @@ final class JavaPlaySession {
      * most one other thing open.
      */
     private BedrockContainerWindow openWindow;
+    private Vector3i beaconAt;
+    private final BedrockHorseScreen horseScreen = new BedrockHorseScreen();
     private final BedrockHud hud = new BedrockHud();
     private final BedrockTrading trading = new BedrockTrading();
     private BedrockStationRecipes stationRecipes = BedrockStationRecipes.NONE;
@@ -2488,6 +2490,8 @@ final class JavaPlaySession {
             onJavaRenameItem(rename);
         } else if (packet instanceof Java776Packets.EditBook book) {
             onJavaEditBook(book);
+        } else if (packet instanceof Java776Packets.SetBeacon beacon) {
+            onJavaSetBeacon(beacon);
         } else if (packet instanceof Java776Packets.SelectTrade trade) {
             onJavaSelectTrade(trade.index());
         } else if (packet instanceof Java776Packets.ContainerButtonClick button) {
@@ -2758,8 +2762,67 @@ final class JavaPlaySession {
                 }
                 logOnce("player sprint", "is reading the Java client's own sprint, not its key");
             }
+            case OPEN_HORSE_INVENTORY -> openVehicleInventory();
             default -> logUnhandled("player command " + action.action());
         }
+    }
+
+    private void openVehicleInventory() {
+        long vehicle = riding.vehicleRuntimeId();
+        if (vehicle == 0 || !frontend.isOpen()) {
+            return;
+        }
+        InteractPacket open = new InteractPacket();
+        open.setAction(InteractPacket.Action.OPEN_INVENTORY);
+        open.setRuntimeEntityId(vehicle);
+        open.setMousePosition(Vector3f.ZERO);
+        frontend.sendToProxy(open);
+    }
+
+    private void onBackendHorseEquipment(org.cloudburstmc.protocol.bedrock.packet.UpdateEquipPacket packet) {
+        logOnce("horse equipment " + packet.getWindowType() + ' ' + packet.getSize(),
+                "was sent mount equipment of size " + packet.getSize() + ": " + packet.getTag());
+        synchronized (bedrockLock) {
+            if (openWindow != null && openWindow.bedrockContainerId() == (packet.getWindowId() & 0xff)) {
+                return;
+            }
+            horseScreen.equipment(packet);
+        }
+        openHorseWindow();
+    }
+
+    private boolean openHorseWindow() {
+        BedrockHorseScreen.Ready ready;
+        synchronized (bedrockLock) {
+            ready = horseScreen.take().orElse(null);
+        }
+        if (ready == null) {
+            return false;
+        }
+        closeContainerWindow(false);
+        if (ready.layout() == null) {
+            safeLog("EndlinkJava cannot lay out a mount inventory of " + ready.contents().size()
+                    + " slots; " + describeRefusedContainer(ContainerType.HORSE, ready.contents()));
+            refuseBackendContainer(ready.containerId(), ContainerType.HORSE);
+            return true;
+        }
+        BedrockContainerWindow window = null;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked mount = entities.byUniqueId(ready.uniqueEntityId());
+            if (mount != null) {
+                window = BedrockContainerWindow.openHorse(ready.containerId(),
+                        javaWindowIdFor(ready.containerId()), ready.layout(), mount.entityId(), inventory);
+                openWindow = window;
+                pendingContainer = null;
+                fillContainerLocked(window, ready.contents());
+            }
+        }
+        if (window == null) {
+            refuseBackendContainer(ready.containerId(), ContainerType.HORSE);
+            return true;
+        }
+        showContainerWindow(window, true);
+        return true;
     }
 
     /**
@@ -3215,6 +3278,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof ContainerSetDataPacket data) {
             onBackendContainerData(data);
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.UpdateEquipPacket equipment) {
+            onBackendHorseEquipment(equipment);
             return;
         }
         if (packet instanceof PlayerEnchantOptionsPacket options) {
@@ -6489,6 +6556,10 @@ final class JavaPlaySession {
                     && openWindow.combiner().craft() == BedrockContainerWindow.Craft.TRADE) {
                 return;
             }
+            if (openWindow != null && openWindow.bedrockContainerId() == containerId
+                    && openWindow.mount() != null) {
+                return;
+            }
         }
         // Whatever was open has been replaced. The backend opened this one itself, so it is not
         // told about the old one: it is the one that closed it.
@@ -6501,7 +6572,13 @@ final class JavaPlaySession {
             openStonecutterWindow(containerId);
             return;
         }
+        if (packet.getType() == ContainerType.HORSE) {
+            return;
+        }
         synchronized (bedrockLock) {
+            if (packet.getType() == ContainerType.BEACON) {
+                beaconAt = packet.getBlockPosition();
+            }
             pendingContainer = new PendingContainer(containerId, packet.getType(),
                     chestlikeAt(packet.getBlockPosition()), System.nanoTime());
         }
@@ -6751,7 +6828,12 @@ final class JavaPlaySession {
             return;
         }
         if (window == null) {
-            logUnhandled("backend container " + containerId);
+            synchronized (bedrockLock) {
+                horseScreen.contents(containerId, contents);
+            }
+            if (!openHorseWindow()) {
+                logUnhandled("backend container " + containerId);
+            }
             return;
         }
         // Only a window that was not there already is opened. Sending Open Screen again for one on
@@ -6840,7 +6922,10 @@ final class JavaPlaySession {
             carried = inventory.cursorStack();
         }
         try {
-            if (open) {
+            if (open && window.mount() != null) {
+                channel.write(encoder.mountScreenOpen(
+                        window.javaWindowId(), window.mount().columns(), window.mount().entityId()));
+            } else if (open) {
                 channel.write(encoder.openScreen(
                         window.javaWindowId(), window.menuId(), window.title()));
             }
@@ -6912,6 +6997,60 @@ final class JavaPlaySession {
         for (int index = 0; index + 1 < pairs.length; index += 2) {
             sendWindowData(window.javaWindowId(), pairs[index], pairs[index + 1]);
         }
+        if (window.type() == ContainerType.BEACON) {
+            sendBeaconData(window.javaWindowId());
+        }
+    }
+
+    private void sendBeaconData(int windowId) {
+        Vector3i at;
+        synchronized (bedrockLock) {
+            at = beaconAt;
+        }
+        if (at == null) {
+            return;
+        }
+        java.util.Set<Integer> bases = BedrockMenuCraft.beaconBases(blockMapping);
+        int levels = BedrockMenuCraft.beaconLevels((x, y, z) -> bases.contains(javaStateAt(x, y, z)),
+                at.getX(), at.getY(), at.getZ());
+        int[] data = BedrockMenuCraft.beaconData(levels,
+                liveBlockEntities.tag(at.getX(), at.getY(), at.getZ()).orElse(null));
+        for (int property = 0; property < data.length; property++) {
+            sendWindowData(windowId, property, data[property]);
+        }
+    }
+
+    private void onJavaSetBeacon(Java776Packets.SetBeacon beacon) {
+        BedrockPacket request;
+        synchronized (bedrockLock) {
+            BedrockContainerWindow open = openWindow;
+            if (open == null || open.type() != ContainerType.BEACON) {
+                return;
+            }
+            ItemData payment = open.rawItem(0);
+            if (!isHeld(payment)) {
+                return;
+            }
+            ItemStackRequestSlotData from = addressLocked(open, 0, payment);
+            if (from == null) {
+                return;
+            }
+            int requestId = nextItemRequestId;
+            nextItemRequestId -= 2;
+            outstandingRequestId = requestId;
+            outstandingUndo = new ItemRequestUndo(open, List.of(new PositionBefore(0, payment)));
+            itemRequestSentAt = System.nanoTime();
+            itemRequestsMovedSomething = true;
+            open.set(0, payment.getCount() <= 1 ? null
+                    : payment.toBuilder().count(payment.getCount() - 1).build());
+            request = BedrockItemActions.request(requestId,
+                    new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.BeaconPaymentAction(
+                            BedrockMenuCraft.bedrockEffect(beacon.primary()),
+                            BedrockMenuCraft.bedrockEffect(beacon.secondary())),
+                    new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.DestroyAction(1, from));
+        }
+        notePredictedInventoryChange();
+        frontend.sendToProxy(request);
     }
 
     /** Tells the backend a container it opened is closed, which is what a client that will not draw it owes. */
@@ -7663,6 +7802,11 @@ final class JavaPlaySession {
                 BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
                 open.select(button.buttonId());
                 request = null;
+            } else if (open != null && open.javaWindowId() == button.containerId()
+                    && open.type() == ContainerType.LOOM) {
+                BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
+                open.select(button.buttonId());
+                return;
             } else if (open == null || open.javaWindowId() != button.containerId()
                     || open.type() != ContainerType.ENCHANTMENT) {
                 // A loom's patterns, a stonecutter's list and a beacon's effects are buttons too and
@@ -8274,6 +8418,58 @@ final class JavaPlaySession {
         return BedrockItemActions.request(requestId, actions.toArray(new ItemStackRequestAction[0]));
     }
 
+    private BedrockPacket sendMenuCraftLocked(
+            BedrockContainerWindow window, WindowClickPlan.Move move) {
+        BedrockStationCraft.Plan plan = BedrockStationCraft.plan(window, stationRecipes,
+                inventory::translate, false).orElse(null);
+        if (plan == null) {
+            return null;
+        }
+        int destination = move.to() == WindowClickPlan.ANYWHERE
+                ? whereACraftFitsLocked(window, plan.result())
+                : move.to();
+        if (destination == NOWHERE) {
+            return null;
+        }
+        ItemData landing = itemAtLocked(window, destination);
+        ItemStackRequestSlotData to = addressLocked(window, destination, landing);
+        if (to == null) {
+            return null;
+        }
+        int requestId = nextItemRequestId;
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        actions.add(BedrockMenuCraft.action(window));
+        List<PositionBefore> undo = new ArrayList<>();
+        for (Map.Entry<Integer, Integer> spend : plan.spends().entrySet()) {
+            ItemData held = window.rawItem(spend.getKey());
+            ItemStackRequestSlotData from = addressLocked(window, spend.getKey(), held);
+            if (from == null) {
+                return null;
+            }
+            actions.add(BedrockItemActions.consume(spend.getValue(), from));
+            undo.add(new PositionBefore(spend.getKey(), held));
+        }
+        int count = plan.result().getCount();
+        actions.add(BedrockItemActions.transfer(count, BedrockItemActions.createdOutput(requestId), to));
+        undo.add(new PositionBefore(destination, landing));
+        for (PositionBefore before : undo.subList(0, undo.size() - 1)) {
+            ItemData held = before.item();
+            int remaining = held.getCount() - plan.spends().get(before.position());
+            setAtLocked(window, before.position(),
+                    remaining <= 0 ? null : held.toBuilder().count(remaining).build());
+        }
+        int already = isHeld(landing) ? landing.getCount() : 0;
+        setAtLocked(window, destination, plan.result().toBuilder().count(already + count).build());
+        nextItemRequestId -= 2;
+        outstandingRequestId = requestId;
+        outstandingUndo = new ItemRequestUndo(window, List.copyOf(undo));
+        itemRequestSentAt = System.nanoTime();
+        itemRequestsMovedSomething = true;
+        return BedrockItemActions.request(requestId,
+                BedrockMenuCraft.filterStrings(window.combiner().craft()),
+                actions.toArray(new ItemStackRequestAction[0]));
+    }
+
     /** One position of a window as a Java client would draw it, the cursor included. */
     private WindowClickPlan.Stack stackOfLocked(JavaWindow window, int position) {
         ItemData item = itemAtLocked(window, position);
@@ -8328,9 +8524,11 @@ final class JavaPlaySession {
     private BedrockPacket sendMovesLocked(JavaWindow window, List<WindowClickPlan.Move> batch) {
         if (batch.size() == 1 && batch.get(0).from() == WindowClickPlan.CRAFTED) {
             if (window instanceof BedrockContainerWindow container && container.combiner() != null) {
-                return container.combiner().craft() == BedrockContainerWindow.Craft.ANVIL
-                        ? sendCombinerCraftLocked(container, batch.get(0))
-                        : sendStationCraftLocked(container, batch.get(0));
+                return switch (container.combiner().craft()) {
+                    case ANVIL -> sendCombinerCraftLocked(container, batch.get(0));
+                    case LOOM, CARTOGRAPHY -> sendMenuCraftLocked(container, batch.get(0));
+                    default -> sendStationCraftLocked(container, batch.get(0));
+                };
             }
             return sendCraftLocked(window, batch.get(0));
         }
@@ -8544,6 +8742,8 @@ final class JavaPlaySession {
             recipes = read;
             stationRecipes = BedrockStationRecipes.read(packet, facts::itemTagMembers);
             inventory.banners(colours);
+            packet.getMultiData().forEach(multi -> logOnce("multi recipe " + multi.getUuid(),
+                    "was sent a multi recipe " + multi.getUuid() + " as " + multi.getNetId()));
             changed = refreshCraftingResultLocked();
         }
         // Said every time, not only when something looks wrong. A list that arrives empty and a list
@@ -10829,6 +11029,7 @@ final class JavaPlaySession {
 
     private static final Set<ContainerSlotType> RETURNED_ON_CLOSE = Set.of(
             ContainerSlotType.CRAFTING_INPUT, ContainerSlotType.STONECUTTER_INPUT,
+            ContainerSlotType.BEACON_PAYMENT,
             ContainerSlotType.ANVIL_INPUT, ContainerSlotType.ANVIL_MATERIAL,
             ContainerSlotType.GRINDSTONE_INPUT, ContainerSlotType.GRINDSTONE_ADDITIONAL,
             ContainerSlotType.CARTOGRAPHY_INPUT, ContainerSlotType.CARTOGRAPHY_ADDITIONAL,

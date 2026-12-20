@@ -171,6 +171,11 @@ public final class Java776ServerboundDecoder {
             case 0x11 -> new Java776Packets.ContainerButtonClick(
                     nonNegative(input.readVarInt(), "container id"),
                     nonNegative(input.readVarInt(), "button id"));
+            case 0x34 -> new Java776Packets.SetBeacon(
+                    input.readBoolean() ? nonNegative(input.readVarInt(), "effect id")
+                            : Java776Packets.SetBeacon.NONE,
+                    input.readBoolean() ? nonNegative(input.readVarInt(), "effect id")
+                            : Java776Packets.SetBeacon.NONE);
             case 0x18 -> decodeEditBook(input);
             case 0x33 -> new Java776Packets.SelectTrade(nonNegative(input.readVarInt(), "trade index"));
             // The name typed into an anvil, which is one string and nothing else.

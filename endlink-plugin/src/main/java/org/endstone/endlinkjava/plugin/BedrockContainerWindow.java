@@ -171,7 +171,7 @@ final class BedrockContainerWindow implements JavaWindow {
     }
 
     enum Craft {
-        ANVIL(false), GRINDSTONE(false), SMITHING(true), STONECUTTER(true), TRADE(true);
+        ANVIL(false), GRINDSTONE(false), SMITHING(true), STONECUTTER(true), TRADE(true), CARTOGRAPHY(true), LOOM(false);
 
         private final boolean computedHere;
 
@@ -406,7 +406,9 @@ final class BedrockContainerWindow implements JavaWindow {
                             new Address(ContainerSlotType.CARTOGRAPHY_ADDITIONAL, 13, 1),
                             Address.drawnOnly(2),
                     },
-                    3));
+                    3,
+                    WindowData.NONE,
+                    new Combiner(2, new int[] {0, 1}, false, Craft.CARTOGRAPHY)));
             case LOOM -> fixed(size, 4, () -> new Kind(
                     "minecraft:loom", "container.loom",
                     new Address[] {
@@ -415,7 +417,9 @@ final class BedrockContainerWindow implements JavaWindow {
                             new Address(ContainerSlotType.LOOM_MATERIAL, 11, 2),
                             Address.drawnOnly(3),
                     },
-                    4));
+                    4,
+                    WindowData.NONE,
+                    new Combiner(3, new int[] {0, 1}, false, Craft.LOOM)));
             // Two slots and no result slot at all: on Java an enchantment is chosen with a button
             // rather than taken out of a slot. Nothing carries the offers yet, so the table draws,
             // holds an item and its lapis, and offers nothing.
@@ -595,7 +599,7 @@ final class BedrockContainerWindow implements JavaWindow {
         if (menuId.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new BedrockContainerWindow(
+        BedrockContainerWindow window = new BedrockContainerWindow(
                 bedrockContainerId,
                 type,
                 javaWindowId,
@@ -605,7 +609,11 @@ final class BedrockContainerWindow implements JavaWindow {
                 kind.get().combiner(),
                 Java776Text.translatable(kind.get().titleKey(), List.of()),
                 player,
-                null));
+                null);
+        if (type == ContainerType.LOOM) {
+            window.loomPatterns = BedrockMenuCraft.freePatterns(facts);
+        }
+        return Optional.of(window);
     }
 
     /**
@@ -693,9 +701,34 @@ final class BedrockContainerWindow implements JavaWindow {
                 new Combiner(2, new int[] {0, 1}, false, Craft.TRADE), title, player, null));
     }
 
+    record Mount(int columns, int entityId) {
+    }
+
+    private Mount mount;
+
+    Mount mount() {
+        return mount;
+    }
+
+    static BedrockContainerWindow openHorse(int bedrockContainerId, int javaWindowId,
+            BedrockHorseScreen.Layout layout, int entityId, BedrockInventory player) {
+        BedrockContainerWindow window = new BedrockContainerWindow(
+                bedrockContainerId, ContainerType.HORSE, javaWindowId, layout.slots(), -1,
+                WindowData.NONE, null, Java776Text.translatable("container.inventory", List.of()),
+                player, null);
+        window.mount = new Mount(layout.columns(), entityId);
+        return window;
+    }
+
     private BedrockTrading.Offers offers = BedrockTrading.Offers.NONE;
     private int selected = -1;
     private String inputKind = "";
+
+    private List<String> loomPatterns = List.of();
+
+    List<String> loomPatterns() {
+        return loomPatterns;
+    }
 
     BedrockTrading.Offers offers() {
         return offers;
