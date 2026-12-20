@@ -42,13 +42,18 @@ public final class Java776Light {
     /** High nibble: what the state takes out of light crossing it. Low nibble: what it gives off. */
     private final byte[] packed;
 
-    private final java.util.Map<Integer, Integer> faces;
+    private final int[] faces;
 
     private final int[] doors;
 
     private Java776Light(byte[] packed, java.util.Map<Integer, Integer> faces, int[] doors) {
         this.packed = packed;
-        this.faces = faces;
+        this.faces = new int[packed.length];
+        faces.forEach((state, mask) -> {
+            if (state >= 0 && state < packed.length) {
+                this.faces[state] = mask;
+            }
+        });
         this.doors = doors;
     }
 
@@ -117,17 +122,13 @@ public final class Java776Light {
     }
 
     public int faces(int stateId) {
-        Integer mask = faces.get(stateId);
-        return mask == null ? 0 : mask;
+        return stateId >= 0 && stateId < faces.length ? faces[stateId] : 0;
     }
 
     public boolean blocks(int fromState, int toState, int direction) {
-        if (faces.isEmpty()) {
-            return false;
-        }
         int from = (faces(fromState) >>> (direction * 4)) & 0xf;
         int to = (faces(toState) >>> ((direction ^ 1) * 4)) & 0xf;
-        return (from | to) == 0xf;
+        return (from | to) == 0xf && (from | to) != 0;
     }
 
     /**

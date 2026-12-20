@@ -326,8 +326,10 @@ public final class Java776ChunkEncoder {
         int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
         int[] window = lightWindow(states, height, around);
-        byte[] sky = centre(skyLight(window, height), height);
-        byte[] block = centre(blockLight(window, height), height);
+        int ceiling = lightCeiling(window, height);
+        byte[] sky = centre(skyLight(window, ceiling), height);
+        Arrays.fill(sky, ceiling * HEIGHTMAP_COLUMNS, sky.length, MAX_LIGHT);
+        byte[] block = centre(blockLight(window, ceiling), height);
 
         long[] mask = new long[(lightSections + 63) / 64];
         for (int index = 0; index < lightSections; index++) {
@@ -386,6 +388,17 @@ public final class Java776ChunkEncoder {
         return window;
     }
 
+    private int lightCeiling(int[] window, int height) {
+        int plane = WINDOW * WINDOW;
+        for (int at = window.length - 1; at >= 0; at--) {
+            int state = window[at];
+            if (state > 0 && (light.dampening(state) > 0 || light.emission(state) > 0 || light.faces(state) != 0)) {
+                return Math.min(height, at / plane + LIGHT_REACH + 2);
+            }
+        }
+        return Math.min(height, 1);
+    }
+
     private int dampening(int state) {
         return state < 0 ? MAX_LIGHT : light.dampening(state);
     }
@@ -433,7 +446,7 @@ public final class Java776ChunkEncoder {
     private byte[] blockLight(int[] window, int height) {
         byte[] block = new byte[window.length];
         IntQueue queue = new IntQueue(1_024);
-        for (int at = 0; at < window.length; at++) {
+        for (int at = 0; at < height * WINDOW * WINDOW; at++) {
             int state = window[at];
             if (state < 0) {
                 continue;
