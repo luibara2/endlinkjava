@@ -8,6 +8,8 @@ import net.minecraft.core.IdMapper;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.AABB;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -16,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -56,6 +59,7 @@ public final class GenerateJava776Light {
 
     /** Hex characters per emitted line, so the file stays diffable rather than one enormous line. */
     private static final int HEX_LINE = 128;
+    private static final int FACES_PER_LINE = 24;
 
     private GenerateJava776Light() {
     }
@@ -79,6 +83,8 @@ public final class GenerateJava776Light {
         }
 
         byte[] packed = new byte[count];
+        StringBuilder faces = new StringBuilder();
+        int onLine = 0;
         for (int stateId = 0; stateId < count; stateId++) {
             BlockState state = registry.byId(stateId);
             if (state == null) {
@@ -100,6 +106,18 @@ public final class GenerateJava776Light {
                         + " other");
             }
             packed[stateId] = (byte) ((dampening << 4) | emission);
+            int covered = faceCoverage(state);
+            if (covered != 0) {
+                faces.append(onLine == 0 ? "faces " : " ").append(stateId).append(':')
+                        .append(Integer.toHexString(covered));
+                if (++onLine == FACES_PER_LINE) {
+                    faces.append('\n');
+                    onLine = 0;
+                }
+            }
+        }
+        if (onLine != 0) {
+            faces.append('\n');
         }
 
         StringBuilder text = new StringBuilder(2 * count + 512);
@@ -107,6 +125,8 @@ public final class GenerateJava776Light {
         text.append("# Generator: tools/GenerateJava776Light.java\n");
         text.append("# One byte per block state, in state id order: high nibble is how much light\n");
         text.append("# the block takes out of what crosses it, low nibble is how much it gives off.\n");
+        text.append("# A faces entry is state:mask, four bits per face in the order down, up, north,\n");
+        text.append("# south, west, east: which quarters of that face stop light.\n");
         text.append("version ").append(MINECRAFT_VERSION).append('\n');
         text.append("protocol ").append(PROTOCOL_VERSION).append('\n');
         text.append("states ").append(count).append('\n');
@@ -114,6 +134,8 @@ public final class GenerateJava776Light {
         for (int at = 0; at < hex.length(); at += HEX_LINE) {
             text.append("light ").append(hex, at, Math.min(hex.length(), at + HEX_LINE)).append('\n');
         }
+
+        text.append(faces);
 
         Files.createDirectories(output.getParent());
         try (BufferedWriter writer = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
@@ -124,6 +146,43 @@ public final class GenerateJava776Light {
         System.out.println("wrote  " + output);
         System.out.println("size   " + written.length);
         System.out.println("sha256 " + sha256(written));
+    }
+
+    private static int faceCoverage(BlockState state) {
+        if (!state.canOcclude() || !state.useShapeForLightOcclusion()) {
+            return 0;
+        }
+        int covered = 0;
+        for (Direction direction : Direction.values()) {
+            List<AABB> boxes = state.getFaceOcclusionShape(direction).toAabbs();
+            for (int quadrant = 0; quadrant < 4; quadrant++) {
+                if (covers(boxes, direction.getAxis(), quadrant & 1, quadrant >> 1)) {
+                    covered |= 1 << (direction.ordinal() * 4 + quadrant);
+                }
+            }
+        }
+        return covered;
+    }
+
+    private static boolean covers(List<AABB> boxes, Direction.Axis axis, int first, int second) {
+        for (int i = 0; i < 2; i++) {
+            for (int j = 0; j < 2; j++) {
+                double a = first * 0.5 + 0.125 + i * 0.25;
+                double b = second * 0.5 + 0.125 + j * 0.25;
+                boolean inside = false;
+                for (AABB box : boxes) {
+                    inside |= switch (axis) {
+                        case X -> a > box.minY && a < box.maxY && b > box.minZ && b < box.maxZ;
+                        case Y -> a > box.minX && a < box.maxX && b > box.minZ && b < box.maxZ;
+                        case Z -> a > box.minX && a < box.maxX && b > box.minY && b < box.maxY;
+                    };
+                }
+                if (!inside) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static Map<String, String> parseOptions(String[] arguments) {

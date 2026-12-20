@@ -38,7 +38,7 @@ final class LightNeighbourhood implements Java776Neighbourhood {
         }
         int[][] column = columnAt(x, z);
         if (column == null) {
-            return NOTHING;
+            return inReach(x, z) ? 0 : NOTHING;
         }
         int section = y >> 4;
         if (section >= column.length || column[section] == null) {
@@ -49,6 +49,10 @@ final class LightNeighbourhood implements Java776Neighbourhood {
 
     @Override
     public boolean knows(int x, int z) {
-        return columnAt(x, z) != null;
+        return inReach(x, z);
+    }
+
+    private static boolean inReach(int x, int z) {
+        return x >= -WIDTH && x < 2 * WIDTH && z >= -WIDTH && z < 2 * WIDTH;
     }
 }

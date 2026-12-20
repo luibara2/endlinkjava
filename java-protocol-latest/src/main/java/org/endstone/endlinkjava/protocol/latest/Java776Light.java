@@ -42,8 +42,11 @@ public final class Java776Light {
     /** High nibble: what the state takes out of light crossing it. Low nibble: what it gives off. */
     private final byte[] packed;
 
-    private Java776Light(byte[] packed) {
+    private final java.util.Map<Integer, Integer> faces;
+
+    private Java776Light(byte[] packed, java.util.Map<Integer, Integer> faces) {
         this.packed = packed;
+        this.faces = faces;
     }
 
     /** Loads and caches the generated light table. */
@@ -86,6 +89,20 @@ public final class Java776Light {
         return packed[stateId] & 0x0f;
     }
 
+    public int faces(int stateId) {
+        Integer mask = faces.get(stateId);
+        return mask == null ? 0 : mask;
+    }
+
+    public boolean blocks(int fromState, int toState, int direction) {
+        if (faces.isEmpty()) {
+            return false;
+        }
+        int from = (faces(fromState) >>> (direction * 4)) & 0xf;
+        int to = (faces(toState) >>> ((direction ^ 1) * 4)) & 0xf;
+        return (from | to) == 0xf;
+    }
+
     /**
      * Whether sunlight falls straight through this state without losing anything.
      *
@@ -99,6 +116,7 @@ public final class Java776Light {
     private static Java776Light parse() throws JavaProtocolException {
         int declared = -1;
         StringBuilder hex = new StringBuilder(1 << 16);
+        java.util.Map<Integer, Integer> faces = new java.util.HashMap<>();
         try (InputStream stream = Java776Light.class.getResourceAsStream(RESOURCE)) {
             if (stream == null) {
                 throw new JavaProtocolException("generated light facts resource is missing");
@@ -138,6 +156,7 @@ public final class Java776Light {
                     }
                     case "states" -> declared = parseCount(value, lineNumber);
                     case "light" -> hex.append(value);
+                    case "faces" -> parseFaces(value, lineNumber, faces);
                     default -> throw new JavaProtocolException(
                             "unknown generated light fact '" + directive + "' on line " + lineNumber);
                 }
@@ -154,9 +173,22 @@ public final class Java776Light {
                     + " states rather than the " + declared + " they declare");
         }
         try {
-            return new Java776Light(HexFormat.of().parseHex(hex));
+            return new Java776Light(HexFormat.of().parseHex(hex), java.util.Map.copyOf(faces));
         } catch (IllegalArgumentException exception) {
             throw new JavaProtocolException("generated light facts are not hexadecimal", exception);
+        }
+    }
+
+    private static void parseFaces(String value, int lineNumber, java.util.Map<Integer, Integer> faces)
+            throws JavaProtocolException {
+        try {
+            for (String entry : value.split(" ")) {
+                int colon = entry.indexOf(':');
+                faces.put(Integer.parseInt(entry.substring(0, colon)),
+                        Integer.parseInt(entry.substring(colon + 1), 16));
+            }
+        } catch (IndexOutOfBoundsException | NumberFormatException exception) {
+            throw new JavaProtocolException("malformed generated face fact on line " + lineNumber, exception);
         }
     }
 

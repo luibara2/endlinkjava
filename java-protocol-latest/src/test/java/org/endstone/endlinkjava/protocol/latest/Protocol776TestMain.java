@@ -83,6 +83,7 @@ public final class Protocol776TestMain {
         test("sunlight comes in through the wall from the next column", this::neighbourLight);
         test("light spreads across a chunk seam from a hole beyond it", this::lightSpreadsAcrossTheSeam);
         test("light comes in from a diagonal neighbour", this::lightComesInFromTheCorner);
+        test("the full face of a partial block stops light", this::fullFacesStopLight);
         test("a dialog is written inline and answers by name", this::dialogVector);
         test("titles and the action bar are the game's own bytes", this::titleVectors);
         test("what an entity looks like is written as the game reads it",
@@ -1483,6 +1484,21 @@ public final class Protocol776TestMain {
         byte[] lit = skySection(encoder776.levelChunkWithLight(column, openOnlyToTheNorthWest));
         equal(13, skyLevel(lit, 14 << 8),
                 "sky beside the corner of the column lights the corner under the roof");
+    }
+
+    private void fullFacesStopLight() throws Exception {
+        int bottomSlab = 2239;
+        Java776Light light = Java776Light.load();
+        equal(0, light.dampening(bottomSlab), "a slab takes nothing out of light by itself");
+        int[] floored = new int[Java776Chunk.SECTION_BLOCKS];
+        for (int offset = 15 * 256; offset < Java776Chunk.SECTION_BLOCKS; offset++) {
+            floored[offset] = bottomSlab;
+        }
+        Java776Chunk.Column column = new Java776Chunk.Column(
+                0, 0, 0, List.of(new Java776Chunk.Dense(floored, 4)));
+        byte[] lit = skySection(new Java776ChunkEncoder(1 << 20, 0, 66, light).levelChunkWithLight(column));
+        equal(15, skyLevel(lit, 15 << 8), "the open half of the slab holds daylight");
+        equal(0, skyLevel(lit, 14 << 8), "and its full underside lets none of it through");
     }
 
     /** One position's sky level, which is a nibble: a byte of this array holds two of them. */

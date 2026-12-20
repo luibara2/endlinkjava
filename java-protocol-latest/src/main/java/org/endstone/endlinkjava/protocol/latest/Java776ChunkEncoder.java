@@ -316,9 +316,7 @@ public final class Java776ChunkEncoder {
      * air, glass, a flower, a sign - and then spreads outwards, losing whatever each block it enters
      * takes. Block light does the same from every torch, lantern, campfire and pool of lava.
      *
-     * <p>Both stop at the column's own walls, because a neighbouring column is not available here.
-     * That leaves a seam at a chunk boundary under an overhang and beside a light source, and
-     * nowhere else.
+     * <p>A side of a partial block that is full stops light crossing it.
      */
     private void writeLight(
             JavaPacketWriter output, int[] states, int height, Java776Neighbourhood around)
@@ -358,6 +356,8 @@ public final class Java776ChunkEncoder {
     private static final int LIGHT_REACH = 14;
     private static final int WINDOW = 16 + 2 * LIGHT_REACH;
     private static final int UNKNOWN = -1;
+    private static final int DOWN = 0;
+    private static final int[] SIDE_DIRECTIONS = {4, 5, 2, 3, 0, 1};
 
     private int[] lightWindow(int[] states, int height, Java776Neighbourhood around) {
         int plane = WINDOW * WINDOW;
@@ -396,7 +396,9 @@ public final class Java776ChunkEncoder {
         int[] blocker = new int[plane];
         for (int strip = 0; strip < plane; strip++) {
             int y = height - 1;
-            while (y >= 0 && dampening(window[y * plane + strip]) == 0) {
+            while (y >= 0 && dampening(window[y * plane + strip]) == 0
+                    && (y == height - 1 || !light.blocks(
+                            window[(y + 1) * plane + strip], window[y * plane + strip], DOWN))) {
                 sky[y * plane + strip] = MAX_LIGHT;
                 y--;
             }
@@ -467,7 +469,7 @@ public final class Java776ChunkEncoder {
                 }
                 int next = nextY * plane + nextZ * WINDOW + nextX;
                 int reduced = level - Math.max(1, dampening(window[next]));
-                if (reduced <= levels[next]) {
+                if (reduced <= levels[next] || light.blocks(window[at], window[next], SIDE_DIRECTIONS[side])) {
                     continue;
                 }
                 levels[next] = (byte) reduced;
