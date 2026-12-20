@@ -190,6 +190,9 @@ final class BedrockItemNames {
         if (bedrockIdentifier == null) {
             return List.of();
         }
+        if ("minecraft:arrow".equals(bedrockIdentifier) && damage > 0 && damage != ANY_DAMAGE) {
+            return List.of("minecraft:tipped_arrow");
+        }
         String renamed = RENAMED.get(bedrockIdentifier);
         if (renamed != null) {
             return List.of(renamed);

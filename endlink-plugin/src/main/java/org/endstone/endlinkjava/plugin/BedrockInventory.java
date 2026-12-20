@@ -502,6 +502,11 @@ final class BedrockInventory implements JavaWindow {
 
     private org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra extra(
             String identifier, ItemData item) {
+        org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra potion =
+                BedrockPotions.extra(identifier, item.getDamage());
+        if (potion != null) {
+            return potion;
+        }
         return BedrockMaps.FILLED_MAP.equals(identifier)
                 ? maps.extra(identifier, item)
                 : BedrockBooks.extra(identifier, item);

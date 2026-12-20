@@ -3344,6 +3344,9 @@ public final class Java776ClientboundEncoder {
         record Map(int id) implements ItemExtra {
         }
 
+        record Potion(int potionId) implements ItemExtra {
+        }
+
         record WritableBook(List<String> pages) implements ItemExtra {
             public WritableBook {
                 pages = List.copyOf(pages);
@@ -3361,6 +3364,13 @@ public final class Java776ClientboundEncoder {
     private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
         if (extra instanceof ItemExtra.Map map) {
             output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
+        } else if (extra instanceof ItemExtra.Potion potion) {
+            output.writeVarInt(component(POTION_CONTENTS_COMPONENT))
+                    .writeBoolean(true)
+                    .writeVarInt(wire.map("minecraft:potion", potion.potionId()))
+                    .writeBoolean(false)
+                    .writeVarInt(0)
+                    .writeBoolean(false);
         } else if (extra instanceof ItemExtra.WritableBook book) {
             output.writeVarInt(component(WRITABLE_BOOK_COMPONENT)).writeVarInt(book.pages().size());
             for (String page : book.pages()) {
@@ -3439,6 +3449,8 @@ public final class Java776ClientboundEncoder {
      * the field without a table of every damageable item in the game.
      */
     private static final int DAMAGE_COMPONENT = 3;
+
+    private static final int POTION_CONTENTS_COMPONENT = 51;
 
     /**
      * {@code minecraft:custom_name}'s index in the data-component registry, which is what names it
