@@ -37,7 +37,7 @@
     "command": "python -I tools/generate_java776_cooking.py <server-26.2.jar> java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-cooking.txt",
     "environment": "Python 3, standard library only, reading the inner server jar of the official server bundle.",
     "steps": [
-      "Verify the server bundle SHA-1 and unpack the inner server jar; neither is committed.",
+      "Before running the generator, verify the server bundle SHA-1 by hand and unpack the inner server jar; neither is committed. The script itself performs no digest check.",
       "Read every recipe of the four cooking types and keep only its ingredient, expanding item tags.",
       "Emit one line per set and item identifier, sorted."
     ],

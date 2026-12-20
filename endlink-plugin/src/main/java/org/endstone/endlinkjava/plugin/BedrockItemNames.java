@@ -107,6 +107,8 @@ final class BedrockItemNames {
         named.put("minecraft:slime", "minecraft:slime_block");
         named.put("minecraft:waxed_copper", "minecraft:waxed_copper_block");
         named.put("minecraft:wooden_door", "minecraft:oak_door");
+        named.put("minecraft:chest_boat", "minecraft:oak_chest_boat");
+        named.put("minecraft:zombie_pigman_spawn_egg", "minecraft:zombified_piglin_spawn_egg");
         named.put("minecraft:fence_gate", "minecraft:oak_fence_gate");
         named.put("minecraft:wooden_button", "minecraft:oak_button");
         named.put("minecraft:wooden_pressure_plate", "minecraft:oak_pressure_plate");

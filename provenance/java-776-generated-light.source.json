@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-generated-light",
   "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-light.txt",
-  "description": "One byte per Java 26.2 block state: how much light the state takes out of light crossing it, how much light it gives off, and, for partly filled blocks, which quarters of each face stop light. Nothing else - no identifier, no property name, no report structure.",
+  "description": "One byte per Java 26.2 block state: how much light the state takes out of light crossing it, how much light it gives off, and, for partly filled blocks, which quarters of each face stop light. A list of the first state id of each door block is also carried. Nothing else - no identifier, no property name, no report structure.",
   "classification": "generated-facts",
   "distribution": "runtime",
   "contains_third_party_expression": false,
