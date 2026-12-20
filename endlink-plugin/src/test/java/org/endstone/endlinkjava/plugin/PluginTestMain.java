@@ -23,6 +23,8 @@ import org.cloudburstmc.protocol.bedrock.packet.UpdateAbilitiesPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdatePlayerGameTypePacket;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelChunkPacket;
+import org.cloudburstmc.protocol.bedrock.packet.NetworkChunkPublisherUpdatePacket;
+import org.cloudburstmc.protocol.bedrock.packet.ChunkRadiusUpdatedPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MovePlayerPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ClientboundMatchmakingStatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.ClientboundPlayAudioContentPacket;
@@ -411,6 +413,11 @@ public final class PluginTestMain {
         test("an item Bedrock never flattened is drawn rather than dropped",
                 this::bedrockItemsWithAVariantInTheirDamage);
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
+        test("the view follows the client, the cap and the backend's grant",
+                this::viewRadiusFollowsClientCapAndGrant);
+        test("a packed column reads and changes as the one it was made from",
+                this::packedColumnKeepsItsBlocks);
+        test("a column the backend stops publishing is unloaded", this::unpublishedColumnsAreForgotten);
         test("a block the backend changed reaches the client",
                 this::backendBlockUpdatesReachTheClient);
         test("the hearts, the hunger and dying reach the client",
@@ -764,7 +771,8 @@ public final class PluginTestMain {
                             false,
                             "",
                             "",
-                            false
+                            false,
+                            8
                     ),
                     "one hundred players exceeds declared target"
             );
@@ -6999,6 +7007,79 @@ public final class PluginTestMain {
         }
     }
 
+    private void viewRadiusFollowsClientCapAndGrant() {
+        JavaChunkView view = new JavaChunkView(12, 32);
+        equal(12, view.wanted(), "the cap bounds what is asked for");
+        check(view.shouldAskAgain(), "a view past the first request's clamp is asked for again");
+        check(!view.shouldAskAgain(), "once");
+        check(view.grant(6), "a smaller grant changes the view");
+        equal(6, view.radius(), "the grant bounds the view");
+        equal(12, view.wanted(), "but not what is asked for");
+        check(view.request(4), "a smaller request changes the view");
+        equal(4, view.radius(), "and forgets the old grant");
+        check(!view.request(4), "the same request changes nothing");
+        equal(2, new JavaChunkView(8, -1).wanted(), "a nonsense request is bounded");
+        equal(9, JavaChunkView.publisherReach(128), "publisher radius is in blocks");
+        long near = 0L;
+        long far = ((long) -3 << 32) | 1L;
+        equal(List.of(far), JavaChunkView.beyond(List.of(near, far), 0, 0, 2),
+                "only the columns out of reach");
+    }
+
+    private void packedColumnKeepsItsBlocks() {
+        int[][] blocks = new int[4][];
+        blocks[1] = new int[4096];
+        Arrays.fill(blocks[1], 7);
+        blocks[2] = new int[4096];
+        for (int index = 0; index < 4096; index++) {
+            blocks[2][index] = index % 37 * 1000 - 5;
+        }
+        blocks[3] = new int[4096];
+        for (int index = 0; index < 4096; index++) {
+            blocks[3][index] = index;
+        }
+        PackedColumn packed = PackedColumn.of(blocks);
+        int[][] unpacked = packed.unpack();
+        check(unpacked[0] == null, "an empty section stays empty");
+        for (int section = 1; section < 4; section++) {
+            check(Arrays.equals(blocks[section], unpacked[section]), "section " + section);
+        }
+        packed.set(1, 100, 9);
+        equal(9, packed.get(1, 100), "a changed block is read back");
+        equal(7, packed.get(1, 101), "and its neighbour is untouched");
+        equal(0, packed.get(0, 0), "an empty section reads as nothing");
+        check(PackedColumn.of(new int[][] {blocks[2]}).bytes() <= 37 * 4 + 4096 / 10 * 8 + 8,
+                "a section of 37 kinds packs to six bits a block");
+    }
+
+    private void unpublishedColumnsAreForgotten() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+
+            ChunkRadiusUpdatedPacket granted = new ChunkRadiusUpdatedPacket();
+            granted.setRadius(4);
+            acceptor.transport.get().sendToFrontend(granted);
+            JavaPacketReader radius = new JavaPacketReader(readUntil(client, 0x5f));
+            equal(4, radius.readVarInt(), "the client is told the granted radius");
+
+            deliverAirColumn(acceptor, client, -1, 2);
+            NetworkChunkPublisherUpdatePacket publisher = new NetworkChunkPublisherUpdatePacket();
+            publisher.setPosition(Vector3i.from(1600, 64, 1600));
+            publisher.setRadius(64);
+            acceptor.transport.get().sendToFrontend(publisher);
+            JavaPacketReader forgotten = new JavaPacketReader(readUntil(client, 0x25));
+            equal(2, forgotten.readInt(), "z comes first");
+            equal(-1, forgotten.readInt(), "then x");
+            forgotten.requireFullyRead();
+        }
+    }
+
     /** Reads packets from the client's stream until one carries the wanted id. */
     private static byte[] readUntil(Client client, int packetId) throws Exception {
         for (int attempt = 0; attempt < 64; attempt++) {
@@ -8192,7 +8273,8 @@ public final class PluginTestMain {
                 false,
                 "",
                 "",
-                false
+                false,
+                8
         );
     }
 

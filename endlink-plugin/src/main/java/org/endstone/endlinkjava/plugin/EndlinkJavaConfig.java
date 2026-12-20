@@ -37,7 +37,8 @@ record EndlinkJavaConfig(
         boolean resourcePackRequired,
         String captureDirectory,
         String mineskinApiKey,
-        boolean geyserSkinLookup
+        boolean geyserSkinLookup,
+        int viewDistance
 ) {
     static final String FILE_NAME = "config.properties";
 
@@ -120,6 +121,7 @@ record EndlinkJavaConfig(
                 authenticationUpstreamBackoff,
                 "auth-upstream-backoff-seconds"
         );
+        viewDistance = range(viewDistance, JavaChunkView.MINIMUM, JavaChunkView.MAXIMUM, "view-distance");
         resourcePackPort = range(resourcePackPort, 0, 65_535, "resource-pack-port");
         resourcePackBindAddress = resourcePackBindAddress == null ? "" : resourcePackBindAddress.trim();
         resourcePackUrl = resourcePackUrl == null ? "" : resourcePackUrl.trim();
@@ -211,7 +213,8 @@ record EndlinkJavaConfig(
                 bool(values, "resource-pack-required", true),
                 property(values, "capture-directory", ""),
                 property(values, "mineskin-api-key", ""),
-                bool(values, "geyser-skin-lookup", true)
+                bool(values, "geyser-skin-lookup", true),
+                integer(values, "view-distance", JavaChunkView.DEFAULT_CAP)
         );
     }
 

@@ -68,6 +68,13 @@ final class BedrockLiveBlockEntities {
         return tag != null && LIDDED.contains(tag.getString("id", ""));
     }
 
+    synchronized void forgetColumns(Set<Long> columns) {
+        java.util.function.Predicate<Position> gone =
+                at -> columns.contains(((long) (at.x() >> 4) << 32) | ((at.z() >> 4) & 0xFFFFFFFFL));
+        tags.keySet().removeIf(gone);
+        ringing.removeIf(gone);
+    }
+
     synchronized void clear() {
         tags.clear();
         ringing.clear();

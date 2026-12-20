@@ -50,6 +50,8 @@ import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.SubChunkData;
 import org.cloudburstmc.protocol.bedrock.data.SubChunkRequestResult;
 import org.cloudburstmc.protocol.bedrock.packet.ChangeDimensionPacket;
+import org.cloudburstmc.protocol.bedrock.packet.ChunkRadiusUpdatedPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CorrectPlayerMovePredictionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
@@ -205,11 +207,7 @@ final class JavaPlaySession {
     /** No teleport is outstanding. Teleport ids are handed out from one upwards. */
     private static final int NO_TELEPORT = 0;
 
-    // The advertised view distance and the chunks actually sent are deliberately equal: a larger
-    // advertised distance would leave the player looking at a wall of void beyond the last column.
-    private static final int VIEW_DISTANCE = 5;
     private static final int SIMULATION_DISTANCE = 5;
-    private static final int CHUNK_RADIUS = VIEW_DISTANCE;
     private static final int JAVA_ENTITY_ID = 1;
     /** Container zero is the player's own inventory, and it is always open. */
     private static final int PLAYER_WINDOW = 0;
@@ -262,11 +260,11 @@ final class JavaPlaySession {
     /** Blocks of height in one section, on both editions. */
     private static final int SECTION_HEIGHT = 16;
     /**
-     * How many columns may be held waiting for a request slot. A view distance of
-     * {@code VIEW_DISTANCE} needs a fraction of this; the headroom is for a backend that streams
+     * How many columns may be held waiting for a request slot: enough for the largest view,
+     * with headroom for a backend that streams
      * ahead, and the cap is what stops one that never answers from growing this without limit.
      */
-    private static final int MAX_PENDING_COLUMNS = 512;
+    private static final int MAX_PENDING_COLUMNS = 1100;
     /**
      * How many sub-chunk requests may be outstanding at once.
      *
@@ -491,8 +489,8 @@ final class JavaPlaySession {
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
     private final BedrockWorldEvents worldEvents;
-    private static final int REMEMBERED_COLUMNS = (2 * (VIEW_DISTANCE + 2) + 1) * (2 * (VIEW_DISTANCE + 2) + 1);
-    private static final int SENT_COLUMN_KEEP_RADIUS = VIEW_DISTANCE + 2;
+    private final JavaChunkView view;
+    private boolean columnsOpen;
     private static final long LIGHT_SETTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long LIGHT_SETTLE_LATEST_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
     private static final int LIGHT_SETTLES_PER_PACKET = 4;
@@ -521,20 +519,7 @@ final class JavaPlaySession {
 
     private final java.util.LinkedHashMap<Long, SentColumn> sentColumns =
             new java.util.LinkedHashMap<>();
-    /**
-     * The backend's own block ids for the columns around the player.
-     *
-     * <p>A separate set from {@link #sentColumns}, and it has to be. That one is a working set for
-     * settling seams: a column is dropped from it the moment all four of its seams have been
-     * settled, which is usually as soon as its neighbours arrive. Reading a block out of it worked
-     * only for whichever columns happened to still be in it, which is why a placement worked on
-     * some ground and not on the ground beside it.
-     *
-     * <p>Kept around the player rather than in arrival order, because what needs a block id is a
-     * use, and a use is within arm's reach. The furthest column goes when there are too many, so
-     * the one being stood on never does.
-     */
-    private final java.util.HashMap<Long, int[][]> bedrockColumns = new java.util.HashMap<>();
+    private final java.util.HashMap<Long, PackedColumn> bedrockColumns = new java.util.HashMap<>();
     /**
      * The displays drawing the backend's own blocks, by the column they stand in.
      *
@@ -561,14 +546,6 @@ final class JavaPlaySession {
     private record BlockDisplay(String model, int yaw) {
     }
 
-    /**
-     * How many columns' worth of backend block ids are kept around the player.
-     *
-     * <p>A square five columns on a side would do for reach alone; this is generous because the
-     * cost is bounded and the failure - a placement refused because nothing here can name what was
-     * clicked - is invisible from the outside.
-     */
-    private static final int BEDROCK_COLUMNS = 49;
     private final BedrockBlockMapping blockMapping;
     /** The Education Edition blocks, which the generated mapping has no Java block for. */
     private final BedrockEducationBlocks educationBlocks;
@@ -1057,6 +1034,7 @@ final class JavaPlaySession {
             FrontendConnection frontend,
             int maximumPlayers,
             String namePrefix,
+            JavaChunkView view,
             Consumer<String> logger
     ) throws JavaProtocolException {
         this.channel = Objects.requireNonNull(channel, "channel");
@@ -1067,7 +1045,8 @@ final class JavaPlaySession {
         this.maximumPlayers = maximumPlayers;
         this.namePrefix = Objects.requireNonNull(namePrefix, "namePrefix");
         this.logger = Objects.requireNonNull(logger, "logger");
-        this.handshake = new BedrockClientHandshake(frontend::sendToProxy, VIEW_DISTANCE, logger);
+        this.view = Objects.requireNonNull(view, "view");
+        this.handshake = new BedrockClientHandshake(frontend::sendToProxy, view.wanted(), logger);
 
         this.biomeId = facts.catalog().entryIndex(BIOME_REGISTRY, DEFAULT_BIOME).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no " + DEFAULT_BIOME + " biome"));
@@ -1161,7 +1140,7 @@ final class JavaPlaySession {
                 false,
                 EVERY_WORLD,
                 maximumPlayers,
-                VIEW_DISTANCE,
+                view.radius(),
                 SIMULATION_DISTANCE,
                 false,
                 true,
@@ -1181,7 +1160,7 @@ final class JavaPlaySession {
                 false
         )));
         channel.write(encoder.changeDifficulty(2, false));
-        channel.write(encoder.setChunkCacheRadius(VIEW_DISTANCE));
+        channel.write(encoder.setChunkCacheRadius(view.radius()));
         channel.write(encoder.setSimulationDistance(SIMULATION_DISTANCE));
         writeChunkCentre(chunkOf(x), chunkOf(z));
 
@@ -1379,6 +1358,9 @@ final class JavaPlaySession {
             logUnhandled("blob-cached chunk, which carries no inline block data");
             return;
         }
+        if (view.shouldAskAgain()) {
+            requestChunkRadius();
+        }
         if (packet.isRequestSubChunks()) {
             // Modern Bedrock does not put block data in this packet at all: it carries the biomes and
             // a height map, and the client is expected to ask for the sections it wants. A proxy that
@@ -1473,7 +1455,8 @@ final class JavaPlaySession {
             centreX = chunkOf(x);
             centreZ = chunkOf(z);
         }
-        for (int radius = 0; radius <= CHUNK_RADIUS; radius++) {
+        int reach = view.radius();
+        for (int radius = 0; radius <= reach; radius++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
@@ -1657,7 +1640,7 @@ final class JavaPlaySession {
 
     private int[][] sectionsOf(int chunkX, int chunkZ) {
         SentColumn sent = sentColumns.get(columnKey(chunkX, chunkZ));
-        return sent == null ? null : sent.sections;
+        return sent == null ? null : sent.read();
     }
 
     /**
@@ -1679,8 +1662,10 @@ final class JavaPlaySession {
         }
         int centreX = centre == Long.MIN_VALUE ? chunkX : columnX(centre);
         int centreZ = centre == Long.MIN_VALUE ? chunkZ : columnZ(centre);
+        List<Long> distant;
         synchronized (sentColumns) {
-            SentColumn own = new SentColumn(decoded, bedrockDecoded);
+            SentColumn own = new SentColumn(decoded);
+            columnsOpen = true;
             sentColumns.put(columnKey(chunkX, chunkZ), own);
             for (int side = 0; side < Java776Connections.SIDES; side++) {
                 int neighbourX = chunkX + (side == Java776Connections.SIDE_WEST ? -1
@@ -1695,7 +1680,8 @@ final class JavaPlaySession {
                 int back = opposite(side);
                 own.settled |= 1 << side;
                 neighbour.settled |= 1 << back;
-                settleFace(neighbourX, neighbourZ, back, bedrockDimension, neighbour.sections);
+                settleFace(neighbourX, neighbourZ, back, bedrockDimension, neighbour.modify());
+                columnsOpen = true;
                 // That column was lit against a wall with nothing behind it, and now there is
                 // something - but its other three sides may be about to arrive too. Lighting a
                 // column is the dearest thing this side does, and a bulk load delivers every column
@@ -1718,24 +1704,97 @@ final class JavaPlaySession {
                     }
                 }
             }
-            forgetDistantSentColumns(centreX, centreZ);
+            distant = JavaChunkView.beyond(sentColumns.keySet(), centreX, centreZ, view.clientReach());
+        }
+        unloadColumns(distant);
+    }
+
+    private void unloadColumns(List<Long> distant) {
+        if (distant.isEmpty()) {
+            return;
+        }
+        Set<Long> gone = new java.util.HashSet<>(distant);
+        synchronized (sentColumns) {
+            sentColumns.keySet().removeAll(gone);
+            lightDirty.removeAll(gone);
+        }
+        synchronized (bedrockColumns) {
+            bedrockColumns.keySet().removeAll(gone);
+        }
+        synchronized (blockUpdatesSent) {
+            blockUpdatesSent.keySet().removeAll(gone);
+        }
+        synchronized (chestlikeBlocks) {
+            chestlikeBlocks.keySet().removeIf(block ->
+                    gone.contains(columnKey((int) (block >> 42), (int) (block << 26 >> 42))));
+        }
+        liveBlockEntities.forgetColumns(gone);
+        for (long key : distant) {
+            forgetColumnBlockDisplays(key);
+            try {
+                channel.write(encoder.forgetLevelChunk(columnX(key), columnZ(key)));
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not unload a column: " + exception);
+            }
         }
     }
 
-    private void forgetDistantSentColumns(int centreX, int centreZ) {
-        java.util.Iterator<Long> keys = sentColumns.keySet().iterator();
-        while (keys.hasNext()) {
-            long key = keys.next();
-            if (Math.max(Math.abs(columnX(key) - centreX), Math.abs(columnZ(key) - centreZ))
-                    > SENT_COLUMN_KEEP_RADIUS) {
-                keys.remove();
-                lightDirty.remove(key);
+    private void onBackendChunkPublisher(NetworkChunkPublisherUpdatePacket publisher) {
+        Vector3i centre = publisher.getPosition();
+        if (centre == null || publisher.getRadius() <= 0) {
+            return;
+        }
+        int centreX = centre.getX() >> 4;
+        int centreZ = centre.getZ() >> 4;
+        int reach = JavaChunkView.publisherReach(publisher.getRadius());
+        List<Long> distant;
+        synchronized (sentColumns) {
+            distant = JavaChunkView.beyond(sentColumns.keySet(), centreX, centreZ, reach);
+        }
+        unloadColumns(distant);
+        synchronized (pendingColumns) {
+            pendingColumns.keySet().removeAll(
+                    JavaChunkView.beyond(pendingColumns.keySet(), centreX, centreZ, reach));
+            deferredColumns.removeIf(request -> Math.max(Math.abs(request.chunkX() - centreX),
+                    Math.abs(request.chunkZ() - centreZ)) > reach);
+        }
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension != null) {
+            requestDeferredColumns(bedrockDimension);
+        }
+    }
+
+    private void onBackendChunkRadius(ChunkRadiusUpdatedPacket packet) {
+        if (view.grant(packet.getRadius())) {
+            sendChunkCacheRadius();
+        }
+    }
+
+    private void onJavaViewDistance(int distance) {
+        if (!view.request(distance)) {
+            return;
+        }
+        requestChunkRadius();
+        sendChunkCacheRadius();
+    }
+
+    private void requestChunkRadius() {
+        RequestChunkRadiusPacket request = new RequestChunkRadiusPacket();
+        request.setRadius(view.wanted());
+        request.setMaxRadius(JavaChunkView.MAXIMUM);
+        frontend.sendToProxy(request);
+    }
+
+    private void sendChunkCacheRadius() {
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
             }
         }
-        while (sentColumns.size() > REMEMBERED_COLUMNS) {
-            long oldestKey = sentColumns.keySet().iterator().next();
-            sentColumns.remove(oldestKey);
-            lightDirty.remove(oldestKey);
+        try {
+            channel.write(encoder.setChunkCacheRadius(view.radius()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not change the Java client's view distance: " + exception);
         }
     }
 
@@ -1755,10 +1814,14 @@ final class JavaPlaySession {
 
     private void settleDirtyLight() {
         synchronized (sentColumns) {
+            long now = System.nanoTime();
             if (lightDirty.isEmpty() || lightDimension == null) {
+                if (columnsOpen && now - lastColumnArrivedAt >= LIGHT_SETTLE_NANOS) {
+                    sentColumns.values().forEach(SentColumn::pack);
+                    columnsOpen = false;
+                }
                 return;
             }
-            long now = System.nanoTime();
             if (now - lastColumnArrivedAt < LIGHT_SETTLE_NANOS
                     && now - lightDirtySince < LIGHT_SETTLE_LATEST_NANOS) {
                 return;
@@ -1770,14 +1833,28 @@ final class JavaPlaySession {
                 SentColumn column = sentColumns.get(key);
                 if (column != null) {
                     long stagedAt = System.nanoTime();
-                    settleLight(columnX(key), columnZ(key), lightDimension, column.sections);
+                    settleLight(columnX(key), columnZ(key), lightDimension, column.read());
                     lightAndEncodeNanos += System.nanoTime() - stagedAt;
+                    if (surrounded(key)) {
+                        column.pack();
+                    }
                 }
             }
             if (!lightDirty.isEmpty()) {
                 lightDirtySince = Math.min(lightDirtySince, now);
             }
         }
+    }
+
+    private boolean surrounded(long key) {
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (!sentColumns.containsKey(columnKey(columnX(key) + dx, columnZ(key) + dz))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** Resolves one edge of an already-sent column again, and sends whatever moved. */
@@ -1859,17 +1936,33 @@ final class JavaPlaySession {
         };
     }
 
-    /** A column the client already has, kept only until every seam it has has been settled. */
     private static final class SentColumn {
-        private final int[][] sections;
-        /** The backend's own runtime ids for the same blocks; see {@code BedrockChunkReader}. */
-        private final int[][] bedrockSections;
+        private int[][] open;
+        private PackedColumn packed;
         /** One bit per side whose seam has been settled against a delivered neighbour. */
         private int settled;
 
-        private SentColumn(int[][] sections, int[][] bedrockSections) {
-            this.sections = sections;
-            this.bedrockSections = bedrockSections;
+        private SentColumn(int[][] sections) {
+            this.open = sections;
+        }
+
+        private int[][] read() {
+            return open != null ? open : packed.unpack();
+        }
+
+        private int[][] modify() {
+            if (open == null) {
+                open = packed.unpack();
+                packed = null;
+            }
+            return open;
+        }
+
+        private void pack() {
+            if (open != null) {
+                packed = PackedColumn.of(open);
+                open = null;
+            }
         }
     }
 
@@ -2415,11 +2508,12 @@ final class JavaPlaySession {
             onJavaPickEntity(pick);
         } else if (packet instanceof EntityAction action) {
             onJavaPlayerCommand(action);
+        } else if (packet instanceof ClientSettings settings) {
+            onJavaViewDistance(settings.viewDistance());
         } else if (packet instanceof PlayerLoaded
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
-                || packet instanceof ChatSessionUpdate
-                || packet instanceof ClientSettings) {
+                || packet instanceof ChatSessionUpdate) {
             // Accepted, bounded, and not yet translated. They are parsed so hostile values still fail.
             return;
         } else if (packet instanceof PluginMessage message) {
@@ -3263,6 +3357,7 @@ final class JavaPlaySession {
         }
         if (packet instanceof NetworkChunkPublisherUpdatePacket publisher) {
             checkBackendAgreesWhereThePlayerIs(publisher);
+            onBackendChunkPublisher(publisher);
             return;
         }
         if (packet instanceof SetDisplayObjectivePacket objective) {
@@ -3289,6 +3384,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof PlayerListPacket list) {
             onPlayerList(list);
+            return;
+        }
+        if (packet instanceof ChunkRadiusUpdatedPacket radius) {
+            onBackendChunkRadius(radius);
             return;
         }
         if (packet instanceof LevelChunkPacket chunk) {
@@ -5839,6 +5938,9 @@ final class JavaPlaySession {
             sentColumns.clear();
             lightDirty.clear();
         }
+        synchronized (bedrockColumns) {
+            bedrockColumns.clear();
+        }
         synchronized (blockUpdatesSent) {
             blockUpdatesSent.clear();
         }
@@ -7278,7 +7380,7 @@ final class JavaPlaySession {
             // the block id is the thing to chase and not the container code.
             logOnce("use on an unnamed block",
                     "used a block this side could not name, which happens where the column holding"
-                            + " it is not one of the " + BEDROCK_COLUMNS + " kept around the player");
+                            + " it is not one the client has been sent");
         }
         Vector3i where = clickedId != 0 || !placing
                 ? Vector3i.from(use.blockX(), use.blockY(), use.blockZ())
@@ -10643,78 +10745,31 @@ final class JavaPlaySession {
         }
     }
 
-    /**
-     * Keeps one column's backend block ids, and drops whichever kept column is furthest away.
-     *
-     * <p>Furthest from the player rather than oldest, so walking somewhere does not throw away the
-     * ground being walked on. Columns arrive as a player moves, so this runs often enough to follow
-     * them without watching their position itself.
-     */
     private void rememberBedrockColumn(int chunkX, int chunkZ, int[][] bedrockSections) {
-        int centreX;
-        int centreZ;
-        synchronized (positionLock) {
-            centreX = chunkOf(x);
-            centreZ = chunkOf(z);
-        }
         long own = columnKey(chunkX, chunkZ);
         drawColumnBlockDisplays(own, chunkX, chunkZ, bedrockSections);
+        PackedColumn packed = PackedColumn.of(bedrockSections);
         synchronized (bedrockColumns) {
-            bedrockColumns.put(own, bedrockSections);
-            while (bedrockColumns.size() > BEDROCK_COLUMNS) {
-                long furthest = 0;
-                long distance = -1;
-                for (Long key : bedrockColumns.keySet()) {
-                    int keyX = (int) (key >> 32);
-                    int keyZ = (int) (long) key;
-                    long spread = (long) (keyX - centreX) * (keyX - centreX)
-                            + (long) (keyZ - centreZ) * (keyZ - centreZ);
-                    if (spread > distance) {
-                        distance = spread;
-                        furthest = key;
-                    }
-                }
-                bedrockColumns.remove(furthest);
-            }
+            bedrockColumns.put(own, packed);
         }
-        forgetDistantBlockDisplays(centreX, centreZ);
     }
 
     private void drawBlockDisplaysMissedBeforeJoin() {
-        List<Map.Entry<Long, int[][]>> kept;
+        List<Map.Entry<Long, PackedColumn>> kept;
         synchronized (bedrockColumns) {
             kept = new ArrayList<>(bedrockColumns.entrySet());
         }
-        for (Map.Entry<Long, int[][]> column : kept) {
+        for (Map.Entry<Long, PackedColumn> column : kept) {
             boolean drawn;
             synchronized (blockDisplays) {
                 drawn = blockDisplays.containsKey(column.getKey());
             }
             if (!drawn) {
                 long key = column.getKey();
-                drawColumnBlockDisplays(key, (int) (key >> 32), (int) key, column.getValue());
+                drawColumnBlockDisplays(key, (int) (key >> 32), (int) key, column.getValue().unpack());
             }
         }
     }
-
-    private void forgetDistantBlockDisplays(int centreX, int centreZ) {
-        List<Long> distant = new ArrayList<>();
-        synchronized (blockDisplays) {
-            for (Long key : blockDisplays.keySet()) {
-                int keyX = (int) (key >> 32);
-                int keyZ = (int) (long) key;
-                if (Math.max(Math.abs(keyX - centreX), Math.abs(keyZ - centreZ))
-                        > BLOCK_DISPLAY_KEEP_RADIUS) {
-                    distant.add(key);
-                }
-            }
-        }
-        for (Long key : distant) {
-            forgetColumnBlockDisplays(key);
-        }
-    }
-
-    private static final int BLOCK_DISPLAY_KEEP_RADIUS = VIEW_DISTANCE + 2;
 
     /**
      * Draws every one of the backend's own blocks in one column as a display.
@@ -10861,12 +10916,9 @@ final class JavaPlaySession {
             return 0;
         }
         synchronized (bedrockColumns) {
-            int[][] column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
-            if (column == null || section >= column.length || column[section] == null) {
-                return 0;
-            }
-            return column[section][
-                    ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15)];
+            PackedColumn column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
+            return column == null ? 0
+                    : column.get(section, ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15));
         }
     }
 
@@ -10921,11 +10973,10 @@ final class JavaPlaySession {
             return;
         }
         synchronized (bedrockColumns) {
-            int[][] column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
-            if (column == null || section >= column.length || column[section] == null) {
-                return;
+            PackedColumn column = bedrockColumns.get(columnKey(chunkOf(blockX), chunkOf(blockZ)));
+            if (column != null) {
+                column.set(section, ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15), runtimeId);
             }
-            column[section][ColumnNeighbourhood.index(blockX & 15, local, blockZ & 15)] = runtimeId;
         }
     }
 

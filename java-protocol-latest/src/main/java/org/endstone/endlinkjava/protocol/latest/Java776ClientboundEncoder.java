@@ -521,6 +521,11 @@ public final class Java776ClientboundEncoder {
         return packet(JavaConnectionPhase.PLAY, 0x5f, output -> output.writeVarInt(requireDistance(chunks)));
     }
 
+    public byte[] forgetLevelChunk(int chunkX, int chunkZ) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x25,
+                output -> output.writeLong((long) chunkZ << 32 | chunkX & 0xFFFFFFFFL));
+    }
+
     /** Simulation Distance {@code 0x6F} ({@code PLAY-019}). */
     public byte[] setSimulationDistance(int chunks) throws JavaProtocolException {
         return packet(JavaConnectionPhase.PLAY, 0x6f, output -> output.writeVarInt(requireDistance(chunks)));
