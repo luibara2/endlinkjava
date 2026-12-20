@@ -464,6 +464,8 @@ public final class PluginTestMain {
                 this::takingACraftingResultAsksForTheRecipe);
         test("shift-clicking an anvil result renames the whole stack rather than one of it",
                 this::shiftClickingAnAnvilResultTakesTheWholeStack);
+        test("an item picked from the creative menu is asked for from the backend's creative inventory",
+                this::creativePickIsRequested);
         test("a click that fills an anvil is not refused for the result the client draws beside it",
                 this::fillingAnAnvilIgnoresThePredictedResult);
         test("a repair spends as many of the material as the client says it does",
@@ -6343,6 +6345,57 @@ public final class PluginTestMain {
             check(readOptionalItemCount(back) > 0,
                     "and the result slot still holds what the client worked out, rather than the"
                             + " emptiness this side would otherwise assert over it");
+        }
+    }
+
+    private void creativePickIsRequested() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+
+            List<ItemData> empty = new java.util.ArrayList<>();
+            for (int slot = 0; slot < 36; slot++) {
+                empty.add(ItemData.AIR);
+            }
+            InventoryContentPacket inventory = new InventoryContentPacket();
+            inventory.setContainerId(ContainerId.INVENTORY);
+            inventory.setContents(empty);
+            acceptor.transport.get().sendToFrontend(inventory);
+
+            org.cloudburstmc.protocol.bedrock.packet.CreativeContentPacket creative =
+                    new org.cloudburstmc.protocol.bedrock.packet.CreativeContentPacket();
+            creative.getContents().add(org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData
+                    .builder().item(itemWithNetId("minecraft:diamond", 1, 0)).netId(77).groupId(0).build());
+            acceptor.transport.get().sendToFrontend(creative);
+            Thread.sleep(300);
+
+            int diamond = Java776Facts.load().itemId("minecraft:diamond").getAsInt();
+            JavaPacketWriter pick = new JavaPacketWriter(32);
+            pick.writeVarInt(0x38).writeShort(36).writeVarInt(3).writeVarInt(diamond)
+                    .writeVarInt(0).writeVarInt(0);
+            client.send(pick.toByteArray(), FRAME_BYTES);
+
+            ItemStackRequestPacket request = awaitPacket(acceptor, ItemStackRequestPacket.class,
+                    "the pick reaches the backend as an item request");
+            ItemStackRequestAction[] actions = request.getRequests().get(0).getActions();
+            check(actions[0] instanceof org.cloudburstmc.protocol.bedrock.data.inventory.itemstack
+                            .request.action.CraftCreativeAction,
+                    "it asks for the creative item");
+            equal(77, ((org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
+                            .CraftCreativeAction) actions[0]).getCreativeItemNetworkId(),
+                    "by the id the backend gave it");
+            check(actions[actions.length - 1] instanceof PlaceAction,
+                    "and puts the result into the slot the client named");
         }
     }
 
