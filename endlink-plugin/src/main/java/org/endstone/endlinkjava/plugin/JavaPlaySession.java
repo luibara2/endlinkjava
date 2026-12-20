@@ -585,7 +585,7 @@ final class JavaPlaySession {
     private static final int MAX_HELD_PER_COLUMN = 65_536;
     private volatile boolean columnsDeferred;
     private long columnBuiltAt;
-    static volatile long columnBuildDelayMillis = Long.getLong("vea.columnDelayMs", 0L);
+    static volatile long columnBuildDelayMillis;
 
     private final Object bedrockLock = new Object();
     private final Deque<Java776Text> queuedMessages = new ArrayDeque<>();
@@ -9961,46 +9961,13 @@ final class JavaPlaySession {
         handshake.answerLatency(latency.getTimestamp());
     }
 
-    private final long[] blockPhaseNanos = new long[10];
-    private final int[] restateOutcome = new int[8];
-    private long blockPhaseMark;
-
-    private void blockPhase(int index) {
-        long now = System.nanoTime();
-        blockPhaseNanos[index] += now - blockPhaseMark;
-        blockPhaseMark = now;
-    }
-
     private void onBackendSubChunkBlocks(UpdateSubChunkBlocksPacket packet) {
-        long batchStart = System.nanoTime();
-        java.util.Arrays.fill(blockPhaseNanos, 0L);
-        java.util.Arrays.fill(restateOutcome, 0);
-        long worstEntry = 0;
-        int worstRuntimeId = 0;
         for (BlockChangeEntry entry : packet.getStandardBlocks()) {
             Vector3i at = entry.getPosition();
             if (at == null || entry.getDefinition() == null) {
                 continue;
             }
-            long entryStart = System.nanoTime();
             writeBlockUpdate(at.getX(), at.getY(), at.getZ(), entry.getDefinition().getRuntimeId());
-            long took = System.nanoTime() - entryStart;
-            if (took > worstEntry) {
-                worstEntry = took;
-                worstRuntimeId = entry.getDefinition().getRuntimeId();
-            }
-        }
-        long batchMillis = (System.nanoTime() - batchStart) / 1_000_000L;
-        if (batchMillis >= 30) {
-            StringBuilder phases = new StringBuilder();
-            for (long nanos : blockPhaseNanos) {
-                phases.append(nanos / 1_000_000L).append(' ');
-            }
-            safeLog("DIAG block batch " + packet.getStandardBlocks().size() + " entries " + batchMillis
-                    + "ms phases[build restate map remember shape note write settle release]=" + phases
-                    + "restate[hit noColumn noSection differs ack unmapped noSent]="
-                    + java.util.Arrays.toString(restateOutcome) + " worstEntry=" + worstEntry / 1_000_000L
-                    + "ms runtimeId=" + worstRuntimeId + " thread=" + Thread.currentThread().getName());
         }
         if (!packet.getExtraBlocks().isEmpty()) {
             logUnhandled("a backend block update on layer " + LIQUID_LAYER);
@@ -10016,15 +9983,11 @@ final class JavaPlaySession {
      * themselves wherever a neighbour changed.
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
-        blockPhaseMark = System.nanoTime();
         if (holdUntilColumnIsBuilt(x, z, () -> writeBlockUpdate(x, y, z, runtimeId))) {
             return;
         }
         buildColumnNow(chunkOf(x), chunkOf(z));
-        blockPhase(0);
-        boolean restated = restatesKnownBlock(x, y, z, runtimeId);
-        blockPhase(1);
-        if (restated) {
+        if (restatesKnownBlock(x, y, z, runtimeId)) {
             return;
         }
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
@@ -10037,7 +10000,6 @@ final class JavaPlaySession {
         if (state != BedrockBlockMapping.UNMAPPED) {
             state = liveBlockEntities.adjust(x, y, z, state);
         }
-        blockPhase(2);
         // A backend restating a block it already sent is not a change, and the Java client already
         // holds it. PowerNukkitX's SkyGen does this for the blocks around its generators every few
         // ticks: 36,308 of 36,731 block updates in half a minute named a state the client already
@@ -10052,19 +10014,16 @@ final class JavaPlaySession {
         if (itemFrames.block(x, y, z, runtimeId, handshake.blockNetworkIdsHashed())) {
             state = airStateId;
         }
-        blockPhase(3);
         if (pistons.holding(x, y, z)) {
             return;
         }
         if (state != BedrockBlockMapping.UNMAPPED) {
             state = shapedBlock(x, y, z, state);
         }
-        blockPhase(4);
         if (state != BedrockBlockMapping.UNMAPPED && !awaitingAckAt(x, y, z)
                 && !noteBlockUpdate(x, y, z, state)) {
             return;
         }
-        blockPhase(5);
         if (state == BedrockBlockMapping.UNMAPPED) {
             logOnce("unmapped block update",
                     "has no Java block for a changed block, backend id " + runtimeId);
@@ -10087,12 +10046,9 @@ final class JavaPlaySession {
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver a block update: " + exception);
         }
-        blockPhase(6);
         settleShapesAround(x, y, z);
-        blockPhase(7);
         // Now that the client knows what is really there, the prediction it is holding can go.
         releaseHeldAck(x, y, z);
-        blockPhase(8);
     }
 
     private int shapedBlock(int x, int y, int z, int state) {
@@ -11757,7 +11713,6 @@ final class JavaPlaySession {
         int local = blockY - bedrockDimension.minimumY();
         int section = local >> 4;
         if (local < 0 || section >= bedrockDimension.sections() || awaitingAckAt(blockX, blockY, blockZ)) {
-            restateOutcome[local < 0 || section >= bedrockDimension.sections() ? 2 : 4]++;
             return false;
         }
         long columnKey = columnKey(chunkOf(blockX), chunkOf(blockZ));
@@ -11765,21 +11720,18 @@ final class JavaPlaySession {
         synchronized (bedrockColumns) {
             PackedColumn column = bedrockColumns.get(columnKey);
             if (column == null || !column.holds(section) || column.get(section, offset) != runtimeId) {
-                restateOutcome[column == null ? 1 : !column.holds(section) ? 2 : 3]++;
                 return false;
             }
         }
         if (pistons.holding(blockX, blockY, blockZ)
                 || blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed()) == BedrockBlockMapping.UNMAPPED
                         && educationState(runtimeId) == BedrockBlockMapping.UNMAPPED) {
-            restateOutcome[5]++;
             return true;
         }
         int held;
         synchronized (sentColumns) {
             SentColumn sent = sentColumns.get(columnKey);
             if (sent == null) {
-                restateOutcome[6]++;
                 return false;
             }
             held = sent.get(section, offset, airStateId);
@@ -11792,7 +11744,6 @@ final class JavaPlaySession {
                 safeLog("Could not deliver a block update: " + exception);
             }
         }
-        restateOutcome[0]++;
         return true;
     }
 
