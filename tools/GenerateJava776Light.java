@@ -7,6 +7,10 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.IdMapper;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.state.properties.DoorHingeSide;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.AABB;
@@ -136,6 +140,11 @@ public final class GenerateJava776Light {
         }
 
         text.append(faces);
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (block instanceof DoorBlock) {
+                text.append("door ").append(doorBase(block)).append('\n');
+            }
+        }
 
         Files.createDirectories(output.getParent());
         try (BufferedWriter writer = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
@@ -146,6 +155,27 @@ public final class GenerateJava776Light {
         System.out.println("wrote  " + output);
         System.out.println("size   " + written.length);
         System.out.println("sha256 " + sha256(written));
+    }
+
+    private static int doorBase(Block block) {
+        int base = Block.BLOCK_STATE_REGISTRY.getId(block.getStateDefinition().getPossibleStates().get(0));
+        for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+            int facing = switch (state.getValue(DoorBlock.FACING)) {
+                case NORTH -> 0;
+                case SOUTH -> 1;
+                case WEST -> 2;
+                default -> 3;
+            };
+            int expected = facing * 16
+                    + (state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER ? 0 : 8)
+                    + (state.getValue(DoorBlock.HINGE) == DoorHingeSide.LEFT ? 0 : 4)
+                    + (state.getValue(DoorBlock.OPEN) ? 0 : 2)
+                    + (state.getValue(DoorBlock.POWERED) ? 0 : 1);
+            if (Block.BLOCK_STATE_REGISTRY.getId(state) - base != expected) {
+                throw new IllegalStateException("door states are no longer laid out as expected");
+            }
+        }
+        return base;
     }
 
     private static int faceCoverage(BlockState state) {

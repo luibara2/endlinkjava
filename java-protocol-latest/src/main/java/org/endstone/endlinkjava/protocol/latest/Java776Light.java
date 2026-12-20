@@ -44,9 +44,36 @@ public final class Java776Light {
 
     private final java.util.Map<Integer, Integer> faces;
 
-    private Java776Light(byte[] packed, java.util.Map<Integer, Integer> faces) {
+    private final int[] doors;
+
+    private Java776Light(byte[] packed, java.util.Map<Integer, Integer> faces, int[] doors) {
         this.packed = packed;
         this.faces = faces;
+        this.doors = doors;
+    }
+
+    public int doorBase(int stateId) {
+        for (int base : doors) {
+            if (stateId >= base && stateId < base + 64) {
+                return base;
+            }
+        }
+        return -1;
+    }
+
+    public boolean doorIsUpper(int stateId) {
+        int base = doorBase(stateId);
+        return base >= 0 && ((stateId - base) & 8) == 0;
+    }
+
+    public int[] doorHalves(int lower, int upper) {
+        int base = doorBase(lower);
+        if (base < 0 || doorBase(upper) != base || doorIsUpper(lower) || !doorIsUpper(upper)) {
+            return new int[] {lower, upper};
+        }
+        int shared = (lower - base) & ~(8 | 4);
+        int hinge = (upper - base) & 4;
+        return new int[] {base + (shared | 8 | hinge), base + (shared | hinge)};
     }
 
     /** Loads and caches the generated light table. */
@@ -117,6 +144,7 @@ public final class Java776Light {
         int declared = -1;
         StringBuilder hex = new StringBuilder(1 << 16);
         java.util.Map<Integer, Integer> faces = new java.util.HashMap<>();
+        java.util.List<Integer> doors = new java.util.ArrayList<>();
         try (InputStream stream = Java776Light.class.getResourceAsStream(RESOURCE)) {
             if (stream == null) {
                 throw new JavaProtocolException("generated light facts resource is missing");
@@ -157,6 +185,7 @@ public final class Java776Light {
                     case "states" -> declared = parseCount(value, lineNumber);
                     case "light" -> hex.append(value);
                     case "faces" -> parseFaces(value, lineNumber, faces);
+                    case "door" -> doors.add(parseCount(value, lineNumber));
                     default -> throw new JavaProtocolException(
                             "unknown generated light fact '" + directive + "' on line " + lineNumber);
                 }
@@ -173,7 +202,8 @@ public final class Java776Light {
                     + " states rather than the " + declared + " they declare");
         }
         try {
-            return new Java776Light(HexFormat.of().parseHex(hex), java.util.Map.copyOf(faces));
+            return new Java776Light(HexFormat.of().parseHex(hex), java.util.Map.copyOf(faces),
+                    doors.stream().mapToInt(Integer::intValue).toArray());
         } catch (IllegalArgumentException exception) {
             throw new JavaProtocolException("generated light facts are not hexadecimal", exception);
         }

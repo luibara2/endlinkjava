@@ -1571,6 +1571,7 @@ final class JavaPlaySession {
             // The same neighbourhood: it holds references to the sections rather than copies of
             // them, so the stairs it has just settled are what the joints are resolved against.
             BlockJoints.resolve(around, joints);
+            DoorStates.resolve(around, Java776Light.load());
             stairAndJointNanos += System.nanoTime() - stagedAt;
             stagedAt = System.nanoTime();
             List<Section> sections = new ArrayList<>(bedrockDimension.sections());
@@ -8866,12 +8867,36 @@ final class JavaPlaySession {
         }
         noteBlockUpdate(x, y, z, state);
         try {
-            channel.write(encoder.blockUpdate(x, y, z, state));
+            int[] door = doorAt(x, y, z, state);
+            if (door == null) {
+                channel.write(encoder.blockUpdate(x, y, z, state));
+            } else {
+                int lowerY = door[2];
+                noteBlockUpdate(x, lowerY, z, door[0]);
+                noteBlockUpdate(x, lowerY + 1, z, door[1]);
+                channel.write(encoder.blockUpdate(x, lowerY, z, door[0]));
+                channel.write(encoder.blockUpdate(x, lowerY + 1, z, door[1]));
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver a block update: " + exception);
         }
         // Now that the client knows what is really there, the prediction it is holding can go.
         releaseHeldAck(x, y, z);
+    }
+
+    private int[] doorAt(int x, int y, int z, int state) throws JavaProtocolException {
+        Java776Light doors = Java776Light.load();
+        if (doors.doorBase(state) < 0) {
+            return null;
+        }
+        boolean upper = doors.doorIsUpper(state);
+        int partner = blockMapping.javaState(
+                bedrockIdAt(x, upper ? y - 1 : y + 1, z), handshake.blockNetworkIdsHashed());
+        if (doors.doorBase(partner) != doors.doorBase(state) || doors.doorIsUpper(partner) == upper) {
+            return null;
+        }
+        int[] halves = upper ? doors.doorHalves(partner, state) : doors.doorHalves(state, partner);
+        return new int[] {halves[0], halves[1], upper ? y - 1 : y};
     }
 
     /**
