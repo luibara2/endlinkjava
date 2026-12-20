@@ -627,12 +627,20 @@ public final class Java776ServerboundDecoder {
         return Math.min(bits & 0x7FFF, LOW_PRECISION_STEPS) * 2.0 / LOW_PRECISION_STEPS - 1.0;
     }
 
+    private static final int SIGN_SLOT_FRONT_777 = 1;
+
     private Java776Packets.SignUpdate decodeSignUpdate(JavaPacketReader input) throws JavaProtocolException {
         long packed = input.readLong();
-        boolean front = input.readBoolean();
-        return new Java776Packets.SignUpdate(blockX(packed), blockY(packed), blockZ(packed), front,
-                List.of(input.readString(384), input.readString(384),
-                        input.readString(384), input.readString(384)));
+        boolean front = false;
+        if (!wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            front = input.readBoolean();
+        }
+        List<String> lines = List.of(input.readString(384), input.readString(384),
+                input.readString(384), input.readString(384));
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            front = input.readVarInt() == SIGN_SLOT_FRONT_777;
+        }
+        return new Java776Packets.SignUpdate(blockX(packed), blockY(packed), blockZ(packed), front, lines);
     }
 
     /** Java packs a block position into one long: 26 bits of X, 26 of Z, 12 of Y, in that order. */

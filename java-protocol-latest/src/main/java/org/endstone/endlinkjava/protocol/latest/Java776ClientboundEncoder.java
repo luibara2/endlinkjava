@@ -447,6 +447,8 @@ public final class Java776ClientboundEncoder {
                 .writeByte(stage));
     }
 
+    private static final int PARTICLE_RANDOMIZATION_DEFAULT = 0;
+
     public byte[] levelParticles(Particle particle, double x, double y, double z,
             float spreadX, float spreadY, float spreadZ, float speed, int count)
             throws JavaProtocolException {
@@ -456,6 +458,24 @@ public final class Java776ClientboundEncoder {
         }
         FieldEncoder option = particleOption(particle, type);
         return packet(JavaConnectionPhase.PLAY, 0x2f, output -> {
+            if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+                output.writeVarInt(wire.map("minecraft:particle_type", type.id()));
+                option.write(output);
+                output.writeBoolean(false)
+                        .writeBoolean(false)
+                        .writeDouble(x)
+                        .writeDouble(y)
+                        .writeDouble(z)
+                        .writeFloat(spreadX)
+                        .writeFloat(spreadY)
+                        .writeFloat(spreadZ)
+                        .writeFloat(speed)
+                        .writeFloat(speed)
+                        .writeFloat(speed)
+                        .writeVarInt(count)
+                        .writeVarInt(PARTICLE_RANDOMIZATION_DEFAULT);
+                return;
+            }
             output.writeBoolean(false)
                     .writeBoolean(false)
                     .writeDouble(x)
@@ -1038,9 +1058,40 @@ public final class Java776ClientboundEncoder {
                 && action != ANIMATE_MAGIC_CRITICAL_HIT) {
             throw new IllegalArgumentException("unknown animation " + action);
         }
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
+            return animate777(entityId, action);
+        }
         return packet(JavaConnectionPhase.PLAY, 0x02, output -> output
                 .writeVarInt(entityId)
                 .writeByte(action));
+    }
+
+    private static final int ANIMATE_777_WAKE_UP = 0;
+    private static final int ANIMATE_777_CRITICAL_HIT = 1;
+    private static final int ANIMATE_777_MAGIC_CRITICAL_HIT = 2;
+    private static final int MAIN_HAND = 0;
+    private static final int OFF_HAND = 1;
+    private static final int SWING_WHACK = 1;
+    private static final int SWING_TICKS = 6;
+
+    private byte[] animate777(int entityId, int action) throws JavaProtocolException {
+        if (action == ANIMATE_SWING_MAIN_HAND || action == ANIMATE_SWING_OFF_HAND) {
+            JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+            output.writeVarInt(wire.clientboundId(JavaConnectionPhase.PLAY, "minecraft:swing_animation"))
+                    .writeVarInt(entityId)
+                    .writeVarInt(action == ANIMATE_SWING_MAIN_HAND ? MAIN_HAND : OFF_HAND)
+                    .writeVarInt(SWING_WHACK)
+                    .writeVarInt(SWING_TICKS);
+            return output.toByteArray();
+        }
+        int renumbered = switch (action) {
+            case ANIMATE_WAKE_UP -> ANIMATE_777_WAKE_UP;
+            case ANIMATE_CRITICAL_HIT -> ANIMATE_777_CRITICAL_HIT;
+            default -> ANIMATE_777_MAGIC_CRITICAL_HIT;
+        };
+        return packet(JavaConnectionPhase.PLAY, 0x02, output -> output
+                .writeVarInt(entityId)
+                .writeByte(renumbered));
     }
 
     /** {@code ClientboundAnimatePacket}'s own constants. One is not used: it has no animation. */

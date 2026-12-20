@@ -116,6 +116,9 @@ public final class Protocol776TestMain {
         test("a 26.3 light mask is a byte array", this::lightUpdate777);
         test("26.3's punch, teleport acceptance and shifted player actions", this::serverbound777);
         test("a status ping names each release to its own client", this::status777);
+        test("particles in the 26.2 and 26.3 layouts", this::particles777);
+        test("26.3's swing packet and renumbered animations", this::animations777);
+        test("26.3 sends a sign's lines before its side", this::signUpdate777);
         test("equipment, swings and thrown entities, and a Java player's skin on the tab list",
                 this::bodyVectors);
         System.out.println("Java protocol 776 tests passed: " + passed);
@@ -1781,6 +1784,76 @@ public final class Protocol776TestMain {
     }
 
     /** The three serverbound packets 26.3 changed the shape or the meaning of. */
+    private void particles777() throws Exception {
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        Java776ClientboundEncoder.Particle flame = Java776ClientboundEncoder.Particle.of("flame");
+
+        JavaPacketReader old = new JavaPacketReader(
+                encoder.levelParticles(flame, 1.5, 2.5, 3.5, 0.25F, 0.5F, 0.75F, 2F, 300));
+        equal(0x2f, old.readVarInt(), "26.2 packet id");
+        check(!old.readBoolean() && !old.readBoolean(), "26.2 starts with its two flags");
+        check(old.readDouble() == 1.5 && old.readDouble() == 2.5 && old.readDouble() == 3.5, "26.2 position");
+        check(old.readFloat() == 0.25F && old.readFloat() == 0.5F && old.readFloat() == 0.75F, "26.2 spread");
+        check(old.readFloat() == 2F, "26.2 has one speed");
+        equal(300, old.readInt(), "26.2 count is an int");
+        int type = old.readVarInt();
+        old.requireFullyRead();
+
+        JavaPacketReader renumbered = new JavaPacketReader(
+                wired.levelParticles(flame, 1.5, 2.5, 3.5, 0.25F, 0.5F, 0.75F, 2F, 300));
+        renumbered.readVarInt();
+        equal(JavaWireVersion.forProtocol(777).orElseThrow().map("minecraft:particle_type", type),
+                renumbered.readVarInt(), "26.3 names the particle first");
+        check(!renumbered.readBoolean() && !renumbered.readBoolean(), "then the two flags");
+        check(renumbered.readDouble() == 1.5 && renumbered.readDouble() == 2.5 && renumbered.readDouble() == 3.5,
+                "26.3 position");
+        check(renumbered.readFloat() == 0.25F && renumbered.readFloat() == 0.5F
+                && renumbered.readFloat() == 0.75F, "26.3 spread");
+        check(renumbered.readFloat() == 2F && renumbered.readFloat() == 2F && renumbered.readFloat() == 2F,
+                "26.3 has a speed for each axis");
+        equal(300, renumbered.readVarInt(), "26.3 count is a VarInt");
+        equal(0, renumbered.readVarInt(), "26.3 randomization");
+        renumbered.requireFullyRead();
+    }
+
+    private void animations777() throws Exception {
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        bytes(hex("7b" + "07" + "00" + "01" + "06"),
+                wired.animate(7, Java776ClientboundEncoder.ANIMATE_SWING_MAIN_HAND), "26.3 main hand swing");
+        bytes(hex("7b" + "07" + "01" + "01" + "06"),
+                wired.animate(7, Java776ClientboundEncoder.ANIMATE_SWING_OFF_HAND), "26.3 off hand swing");
+        for (int[] pair : new int[][] {{Java776ClientboundEncoder.ANIMATE_WAKE_UP, 0},
+                {Java776ClientboundEncoder.ANIMATE_CRITICAL_HIT, 1},
+                {Java776ClientboundEncoder.ANIMATE_MAGIC_CRITICAL_HIT, 2}}) {
+            JavaPacketReader input = new JavaPacketReader(wired.animate(7, pair[0]));
+            input.readVarInt();
+            equal(7, input.readVarInt(), "animated entity");
+            equal(pair[1], input.readUnsignedByte(), "26.3 animation number");
+            input.requireFullyRead();
+        }
+    }
+
+    private void signUpdate777() throws Exception {
+        Java776ServerboundDecoder wired = new Java776ServerboundDecoder();
+        JavaWireVersion version = JavaWireVersion.forProtocol(777).orElseThrow();
+        wired.useWire(version);
+        for (int side : new int[] {0, 1}) {
+            JavaPacketWriter output = new JavaPacketWriter(4096);
+            int id = 0;
+            while (version.serverboundTo776(JavaConnectionPhase.PLAY, id) != 0x3d) {
+                id++;
+            }
+            output.writeVarInt(id).writeLong(0L).writeString("a", 384).writeString("b", 384)
+                    .writeString("c", 384).writeString("d", 384).writeVarInt(side);
+            Java776Packets.SignUpdate sign = (Java776Packets.SignUpdate) wired
+                    .decode(JavaConnectionPhase.PLAY, output.toByteArray()).packet();
+            equal(List.of("a", "b", "c", "d"), sign.lines(), "26.3 sign lines");
+            equal(side == 1, sign.front(), "26.3 sign side");
+        }
+    }
+
     private void serverbound777() throws Exception {
         Java776ServerboundDecoder wired = new Java776ServerboundDecoder();
         wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());

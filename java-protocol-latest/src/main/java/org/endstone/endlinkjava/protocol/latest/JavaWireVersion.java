@@ -133,6 +133,15 @@ public final class JavaWireVersion {
         return mapped;
     }
 
+    public int clientboundId(JavaConnectionPhase phase, String name) throws JavaProtocolException {
+        int id = remap == null ? -1 : remap.named(phase, true, name);
+        if (id < 0) {
+            throw new JavaProtocolException("Clientbound packet " + name + " does not exist in protocol "
+                    + protocol);
+        }
+        return id;
+    }
+
     /**
      * A serverbound packet id as this release sent it, in 776's numbering, or {@code -1} for a
      * packet 776 has no id for. {@link #serverboundId} names the ones that need handling anyway.
