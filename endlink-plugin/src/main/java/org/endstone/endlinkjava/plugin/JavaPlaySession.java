@@ -5420,6 +5420,15 @@ final class JavaPlaySession {
             if (packet != null) {
                 channel.write(packet);
             }
+            int boxId = tracked.interactionEntityId();
+            if (boxId >= 0 && name != null && onTheTag
+                    && !Boolean.TRUE.equals(appearance.wantsNameShown())) {
+                byte[] boxName = encoder.entityAppearance(boxId, null, laidOut(rows, name), true,
+                        Boolean.FALSE, null, null);
+                if (boxName != null) {
+                    channel.write(boxName);
+                }
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw what an entity looks like: " + exception);
         }
