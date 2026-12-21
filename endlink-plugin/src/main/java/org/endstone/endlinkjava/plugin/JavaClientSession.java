@@ -659,10 +659,23 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             if (!outbound.offer(packet)) {
                 // The client is further behind than anything it can recover from. Said plainly,
                 // because "the connection dropped" is what every other cause looks like too.
-                safeLog("Java client fell " + MAX_QUEUED_OUTBOUND + " packets behind; closing it");
+                safeLog("Java client fell " + MAX_QUEUED_OUTBOUND + " packets behind; closing it: "
+                        + commonest());
                 close();
                 throw new IOException("Java client outbound queue overflow");
             }
+        }
+
+        private String commonest() {
+            java.util.Map<Integer, Integer> counts = new java.util.HashMap<>();
+            for (byte[] packet : outbound) {
+                counts.merge(packet.length == 0 ? -1 : packet[0] & 0xff, 1, Integer::sum);
+            }
+            return counts.entrySet().stream()
+                    .sorted(java.util.Map.Entry.<Integer, Integer>comparingByValue().reversed())
+                    .limit(5)
+                    .map(entry -> "0x" + Integer.toHexString(entry.getKey()) + " x" + entry.getValue())
+                    .collect(java.util.stream.Collectors.joining(", "));
         }
 
         /** Writes what is queued, in the order it was queued, until the session ends. */

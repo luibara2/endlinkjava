@@ -439,6 +439,8 @@ public final class PluginTestMain {
                 this::terrainAheadOfATeleportIsKept);
         test("movement from before a teleport does not undo it",
                 this::staleMovementDoesNotUndoATeleport);
+        test("a fill reaches the client as whole sections, in order",
+                this::filledBlocksTravelTogether);
         test("a column sent again while it is being asked for is asked for again",
                 this::repeatedColumnIsAskedForAgain);
         test("a column the backend could not find is not drawn as air",
@@ -7620,6 +7622,44 @@ public final class PluginTestMain {
             client.send(positionRotation(1618.5, 100.0, 1600.5, 0F, 0F, true), FRAME_BYTES);
             equal(List.of("centre 101 100"), centresAndUnloads(readFor(client, 400)),
                     "one sent after confirming it is");
+        });
+    }
+
+    private void filledBlocksTravelTogether() throws Exception {
+        whileJoined((acceptor, client) -> {
+            UpdateSubChunkBlocksPacket fill = new UpdateSubChunkBlocksPacket();
+            for (int x = -1; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    fill.getStandardBlocks().add(new BlockChangeEntry(
+                            Vector3i.from(x, 70, z), bedrockBlock(0), 3, 0L,
+                            BlockChangeEntry.MessageType.NONE));
+                }
+            }
+            acceptor.transport.get().sendToFrontend(fill);
+            List<byte[]> packets = readFor(client, 500);
+            int single = 0;
+            List<Integer> sizes = new java.util.ArrayList<>();
+            for (byte[] packet : packets) {
+                JavaPacketReader reader = new JavaPacketReader(packet);
+                int id = reader.readVarInt();
+                if (id == 0x08) {
+                    single++;
+                } else if (id == 0x54) {
+                    long section = reader.readLong();
+                    equal(4, (int) (section << 44 >> 44), "the section's height");
+                    int count = reader.readVarInt();
+                    sizes.add((int) (section >> 42) * 1000 + count);
+                    int state = BedrockBlockMapping.load().javaState(0, false);
+                    for (int index = 0; index < count; index++) {
+                        long block = reader.readVarLong();
+                        equal(state, (int) (block >>> 12), "each block's state");
+                        equal(6, (int) (block & 15), "each block's height in its section");
+                    }
+                    reader.requireFullyRead();
+                }
+            }
+            equal(0, single, "no block travels alone");
+            equal(List.of(-1000 + 16, 256), sizes, "one packet for each section touched");
         });
     }
 

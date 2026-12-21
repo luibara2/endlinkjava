@@ -582,6 +582,18 @@ public final class Java776ClientboundEncoder {
                 .writeVarInt(wire.blockState(blockStateId)));
     }
 
+    public byte[] sectionBlocksUpdate(int sectionX, int sectionY, int sectionZ,
+            java.util.Map<Integer, Integer> blocks) throws JavaProtocolException {
+        return packet(JavaConnectionPhase.PLAY, 0x54, output -> {
+            output.writeLong((sectionX & 0x3FFFFFL) << 42 | (sectionZ & 0x3FFFFFL) << 20
+                    | sectionY & 0xFFFFFL);
+            output.writeVarInt(blocks.size());
+            for (java.util.Map.Entry<Integer, Integer> block : blocks.entrySet()) {
+                output.writeVarLong((long) wire.blockState(block.getValue()) << 12 | block.getKey());
+            }
+        });
+    }
+
     public byte[] blockEntityData(int x, int y, int z, int typeId, byte[] nbt) throws JavaProtocolException {
         return packet(JavaConnectionPhase.PLAY, 0x06, output -> output
                 .writeLong(blockPosition(x, y, z))

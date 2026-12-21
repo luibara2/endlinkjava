@@ -491,7 +491,7 @@ final class JavaPlaySession {
         void readTimeout(long millis) throws IOException;
     }
 
-    private final Channel channel;
+    private final BlockBatchChannel channel;
     private final Java776Facts facts;
     private final Java776ClientboundEncoder encoder;
     private final BedrockWorldEvents worldEvents;
@@ -1094,7 +1094,8 @@ final class JavaPlaySession {
             JavaChunkView view,
             Consumer<String> logger
     ) throws JavaProtocolException {
-        this.channel = Objects.requireNonNull(channel, "channel");
+        this.channel = new BlockBatchChannel(
+                Objects.requireNonNull(channel, "channel"), Objects.requireNonNull(encoder, "encoder"));
         this.facts = Objects.requireNonNull(facts, "facts");
         this.encoder = Objects.requireNonNull(encoder, "encoder");
         this.profile = Objects.requireNonNull(profile, "profile");
@@ -1813,12 +1814,25 @@ final class JavaPlaySession {
     }
 
     boolean buildQueuedColumn() {
-        tendColumns();
-        if (!buildNearestColumn()) {
-            return false;
+        channel.collect();
+        try {
+            tendColumns();
+            if (!buildNearestColumn()) {
+                return false;
+            }
+            settleDirtyLight();
+            return true;
+        } finally {
+            releaseBlocks();
         }
-        settleDirtyLight();
-        return true;
+    }
+
+    private void releaseBlocks() {
+        try {
+            channel.release();
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver block updates: " + exception);
+        }
     }
 
     boolean columnOverdue() {
@@ -2244,7 +2258,7 @@ final class JavaPlaySession {
                 if (!noteBlockUpdate(baseX + x, baseY + y, baseZ + z, stateId)) {
                     return;
                 }
-                channel.write(encoder.blockUpdate(baseX + x, baseY + y, baseZ + z, stateId));
+                channel.block(baseX + x, baseY + y, baseZ + z, stateId);
                 settled[0]++;
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not settle a chunk seam: " + exception);
@@ -3468,6 +3482,7 @@ final class JavaPlaySession {
      */
     void onBedrockPacket(BedrockPacket packet) {
         long startedAt = System.nanoTime();
+        channel.collect();
         try {
             handleBedrockPacket(packet);
             if (!columnsDeferred) {
@@ -3477,6 +3492,7 @@ final class JavaPlaySession {
             }
             settleDirtyLight();
         } finally {
+            releaseBlocks();
             noteBedrockPacketCost(packet, System.nanoTime() - startedAt);
         }
     }
@@ -10429,13 +10445,13 @@ final class JavaPlaySession {
         try {
             int[] door = doorAt(x, y, z, state);
             if (door == null) {
-                channel.write(encoder.blockUpdate(x, y, z, state));
+                channel.block(x, y, z, state);
             } else {
                 int lowerY = door[2];
                 noteBlockUpdate(x, lowerY, z, door[0]);
                 noteBlockUpdate(x, lowerY + 1, z, door[1]);
-                channel.write(encoder.blockUpdate(x, lowerY, z, door[0]));
-                channel.write(encoder.blockUpdate(x, lowerY + 1, z, door[1]));
+                channel.block(x, lowerY, z, door[0]);
+                channel.block(x, lowerY + 1, z, door[1]);
             }
             sendBlockEntityData(x, y, z);
         } catch (IOException | RuntimeException exception) {
@@ -10475,7 +10491,7 @@ final class JavaPlaySession {
                 storeSent(atX, atY, atZ, stateId);
                 try {
                     if (noteBlockUpdate(atX, baseY + atY, atZ, stateId)) {
-                        channel.write(encoder.blockUpdate(atX, baseY + atY, atZ, stateId));
+                        channel.block(atX, baseY + atY, atZ, stateId);
                     }
                 } catch (IOException | RuntimeException exception) {
                     safeLog("Could not reshape a neighbouring block: " + exception);
@@ -10598,7 +10614,7 @@ final class JavaPlaySession {
             state = liveBlockEntities.adjust(at.x(), at.y(), at.z(), state);
             noteBlockUpdate(at.x(), at.y(), at.z(), state);
             try {
-                channel.write(encoder.blockUpdate(at.x(), at.y(), at.z(), state));
+                channel.block(at.x(), at.y(), at.z(), state);
                 sendBlockEntityData(at.x(), at.y(), at.z());
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not settle a piston: " + exception);
@@ -10679,7 +10695,7 @@ final class JavaPlaySession {
             state = javaStateForCustomBlock(runtimeId);
         }
         try {
-            channel.write(encoder.blockUpdate(at.getX(), at.getY(), at.getZ(), state));
+            channel.block(at.getX(), at.getY(), at.getZ(), state);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not put a block back while it is still being broken: " + exception);
         }
@@ -10715,8 +10731,8 @@ final class JavaPlaySession {
         if (liveBlockEntities.isNoteBlock(state)) {
             if (BedrockLiveBlockEntities.javaInstrument(packet.getEventType()).isPresent()) {
                 try {
-                    channel.write(encoder.blockUpdate(at.getX(), at.getY(), at.getZ(),
-                            liveBlockEntities.noteState(state, packet.getEventType(), packet.getEventData())));
+                    channel.block(at.getX(), at.getY(), at.getZ(),
+                            liveBlockEntities.noteState(state, packet.getEventType(), packet.getEventData()));
                     sendBlockEvent(at, 0, 0);
                     noteActionsSeen = true;
                     playSound(BedrockSounds.note(BedrockLiveBlockEntities
@@ -12148,7 +12164,7 @@ final class JavaPlaySession {
         }
         if (noteBlockUpdate(blockX, blockY, blockZ, held)) {
             try {
-                channel.write(encoder.blockUpdate(blockX, blockY, blockZ, held));
+                channel.block(blockX, blockY, blockZ, held);
                 sendBlockEntityData(blockX, blockY, blockZ);
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not deliver a block update: " + exception);
