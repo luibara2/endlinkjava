@@ -117,6 +117,12 @@ public final class GenerateJavaWireRemap {
             }
         }
 
+        String suggestions = "minecraft:command_suggestion_type";
+        if (toRegistries.containsKey(suggestions)) {
+            text.append("named ").append(suggestions).append(" minecraft:ask_server ")
+                    .append(staticEntries(toRegistries, suggestions).indexOf("minecraft:ask_server")).append('\n');
+        }
+
         // Dynamic registries, by entry name. Their numbers are positions in what the configuration
         // state sent, so each side's catalog is the numbering and nothing else is.
         for (Map.Entry<String, List<String>> registry : toCatalog.registries.entrySet()) {

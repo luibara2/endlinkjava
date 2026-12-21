@@ -1781,6 +1781,63 @@ public final class Protocol776TestMain {
         equal(catalogIds("java-778-catalog.txt").get("item").get("minecraft:snowball"),
                 snowball.readVarInt(), "of a snowball");
 
+        JavaPacketReader commands = new JavaPacketReader(wired.commands(List.of(
+                Java776ClientboundEncoder.CommandNode.root(List.of(1)),
+                Java776ClientboundEncoder.CommandNode.argument("name", true, List.of(),
+                        Java776ClientboundEncoder.ArgumentParser.string(Java776ClientboundEncoder.STRING_WORD),
+                        Java776ClientboundEncoder.ASK_SERVER))));
+        commands.readVarInt();
+        equal(2, commands.readVarInt(), "nodes");
+        commands.readUnsignedByte();
+        equal(1, commands.readVarInt(), "root children");
+        equal(1, commands.readVarInt(), "root child");
+        equal(0x16, commands.readUnsignedByte(), "an executable argument with suggestions");
+        equal(0, commands.readVarInt(), "no children");
+        equal("name", commands.readString(32_767), "argument name");
+        equal(62, commands.readVarInt(), "a word, with no properties after it");
+        equal(0, commands.readVarInt(), "ask_server, by number");
+        equal(0, commands.readVarInt(), "root index");
+        commands.requireFullyRead();
+
+        JavaPacketReader place = new JavaPacketReader(wired.commands(List.of(
+                Java776ClientboundEncoder.CommandNode.root(List.of(1)),
+                Java776ClientboundEncoder.CommandNode.argument("to", false, List.of(),
+                        Java776ClientboundEncoder.ArgumentParser.position(), null))));
+        place.readBytes(5);
+        place.readUnsignedByte();
+        place.readVarInt();
+        equal("to", place.readString(32_767), "argument name");
+        equal(61, place.readVarInt(), "a position");
+        check(place.readBoolean(), "whole numbers mean the middle of the block");
+        equal(0, place.readVarInt(), "root index");
+        place.requireFullyRead();
+
+        Java776ClientboundEncoder previous = new Java776ClientboundEncoder(4096);
+        previous.useWire(JavaWireVersion.forProtocol(777).orElseThrow());
+        for (String name : List.of("bubble_column_up", "current_down")) {
+            byte[] older = previous.levelParticles(
+                    Java776ClientboundEncoder.Particle.of(name), 0, 0, 0, 0, 0, 0, 0, 1);
+            byte[] newer = wired.levelParticles(
+                    Java776ClientboundEncoder.Particle.of(name), 0, 0, 0, 0, 0, 0, 0, 1);
+            equal(older.length + 4, newer.length, name + " carries a float in 26.4");
+        }
+
+        JavaPacketReader worn = new JavaPacketReader(wired.containerSetSlot(0, 1, 5,
+                new Java776ClientboundEncoder.ItemStack(1, 1, null, List.of(), null, List.of(), 0,
+                        new Java776ClientboundEncoder.ItemExtra.Equippable(2, null))));
+        worn.readVarInt();
+        worn.readVarInt();
+        worn.readVarInt();
+        worn.readShort();
+        equal(1, worn.readVarInt(), "count");
+        worn.readVarInt();
+        equal(1, worn.readVarInt(), "one component");
+        equal(0, worn.readVarInt(), "none removed");
+        worn.readVarInt();
+        equal(2, worn.readVarInt(), "slot");
+        check(worn.readBoolean(), "the equip sound is optional in 26.4");
+        equal(0, worn.readVarInt(), "a sound by name");
+
         equal(20, wire.registryId("minecraft:command_argument_type", "minecraft:greedy_string"), "greedy string");
         equal(42, wire.registryId("minecraft:command_argument_type", "minecraft:quoted_string"), "quoted string");
         equal(62, wire.map("minecraft:command_argument_type", 5), "a word");

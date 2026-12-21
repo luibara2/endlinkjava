@@ -544,6 +544,9 @@ public final class Java776ClientboundEncoder {
             case "dragon_breath", "sculk_charge" -> output -> output.writeFloat(particle.amount());
             case "shriek" -> output -> output.writeVarInt(particle.argument());
             case "item" -> output -> writeParticleItem(output, particle.argument());
+            case "bubble_column_up", "current_down" -> wire.atLeast(JavaWireVersion.PROTOCOL_778)
+                    ? output -> output.writeFloat(0.5F)
+                    : output -> { };
             case "item_snowball" -> wire.atLeast(JavaWireVersion.PROTOCOL_778)
                     ? output -> writeParticleItem(output, SNOWBALL_ITEM)
                     : output -> { };
@@ -3165,6 +3168,7 @@ public final class Java776ClientboundEncoder {
         }
 
         private static final int STRING_TYPE = 5;
+        private static final int POSITION_TYPE = 10;
 
         /** {@code brigadier:bool}, which carries no properties. */
         public static ArgumentParser bool() {
@@ -3212,7 +3216,7 @@ public final class Java776ClientboundEncoder {
 
         /** {@code minecraft:vec3}: the same, but not rounded to a block. */
         public static ArgumentParser position() {
-            return new ArgumentParser(10, new byte[0]);
+            return new ArgumentParser(POSITION_TYPE, new byte[0]);
         }
 
         /** {@code minecraft:message}: the rest of the line, with selectors in it resolved. */
@@ -3382,7 +3386,11 @@ public final class Java776ClientboundEncoder {
         if (node.kind() == COMMAND_NODE_ARGUMENT) {
             writeParser(output, node.parser());
             if (node.suggestions() != null) {
-                output.writeString(node.suggestions(), MAX_IDENTIFIER_CHARACTERS);
+                if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+                    output.writeVarInt(wire.registryId("minecraft:command_suggestion_type", node.suggestions()));
+                } else {
+                    output.writeString(node.suggestions(), MAX_IDENTIFIER_CHARACTERS);
+                }
             }
         }
     }
@@ -3399,6 +3407,9 @@ public final class Java776ClientboundEncoder {
         }
         output.writeVarInt(wire.map(registry, parser.typeId()));
         output.writeBytes(parser.properties());
+        if (parser.typeId() == ArgumentParser.POSITION_TYPE && wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            output.writeBoolean(true);
+        }
     }
 
     private static void requireNodeIndex(int index, int size, String what) {
@@ -3568,12 +3579,19 @@ public final class Java776ClientboundEncoder {
         output.writeVarInt(0).writeString(name, MAX_IDENTIFIER_CHARACTERS).writeBoolean(false);
     }
 
+    private void writeWornSound(JavaPacketWriter output, String name) throws JavaProtocolException {
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            output.writeBoolean(true);
+        }
+        writeSound(output, name);
+    }
+
     private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
         if (extra instanceof ItemExtra.Map map) {
             output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
         } else if (extra instanceof ItemExtra.Equippable worn) {
             output.writeVarInt(component(EQUIPPABLE_COMPONENT)).writeVarInt(worn.slot());
-            writeSound(output, "minecraft:item.armor.equip_generic");
+            writeWornSound(output, "minecraft:item.armor.equip_generic");
             output.writeBoolean(worn.asset() != null);
             if (worn.asset() != null) {
                 output.writeString(worn.asset(), MAX_IDENTIFIER_CHARACTERS);
@@ -3581,7 +3599,7 @@ public final class Java776ClientboundEncoder {
             output.writeBoolean(false).writeBoolean(false)
                     .writeBoolean(true).writeBoolean(true).writeBoolean(true)
                     .writeBoolean(false).writeBoolean(false);
-            writeSound(output, "minecraft:item.shears.snip");
+            writeWornSound(output, "minecraft:item.shears.snip");
         } else if (extra instanceof ItemExtra.Glint) {
             output.writeVarInt(component(GLINT_COMPONENT)).writeBoolean(true);
         } else if (extra instanceof ItemExtra.Potion potion) {
