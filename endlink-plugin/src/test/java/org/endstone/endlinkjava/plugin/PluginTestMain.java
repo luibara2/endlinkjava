@@ -1795,6 +1795,14 @@ public final class PluginTestMain {
     private void bedrockBlockMapping() throws Exception {
         BedrockBlockMapping mapping = BedrockBlockMapping.load();
         check(mapping.size() > 10_000, "the Bedrock palette is loaded: " + mapping.size());
+        java.util.function.IntFunction<Integer> hanging = facing -> mapping.javaStateForNetworkId(
+                BedrockBlockHash.of("minecraft:oak_hanging_sign", java.util.Map.of(
+                        "attached_bit", (byte) 0, "facing_direction", facing,
+                        "ground_sign_direction", 0, "hanging", (byte) 1)));
+        check(!hanging.apply(2).equals(hanging.apply(3)), "a hanging sign turns with its facing");
+        check(!hanging.apply(2).equals(hanging.apply(4)), "a hanging sign turns a quarter with its facing");
+        check(hanging.apply(5) - hanging.apply(3) == 24,
+                "south and east differ by three quarter turns of the sign");
 
         int mapped = 0;
         for (int index = 0; index < mapping.size(); index++) {

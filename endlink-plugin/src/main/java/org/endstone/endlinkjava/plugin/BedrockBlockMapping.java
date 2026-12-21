@@ -56,6 +56,56 @@ final class BedrockBlockMapping {
             sortedNetworkIds[position] = networkIds[source];
             javaStateByHash[position] = javaStateByIndex[source];
         }
+        turnHangingSigns();
+    }
+
+    private static final String[] WOODS = {"oak", "spruce", "birch", "jungle", "acacia", "dark_oak",
+            "mangrove", "cherry", "pale_oak", "bamboo", "crimson", "warp"};
+
+    private static final int[] ROTATION_BY_FACING = {0, 0, 8, 0, 4, 12};
+
+    private void turnHangingSigns() {
+        for (String wood : WOODS) {
+            String identifier = "minecraft:" + wood + "_hanging_sign";
+            for (int facing = 2; facing <= 5; facing++) {
+                for (int ground = 0; ground < 16; ground++) {
+                    for (int hanging = 0; hanging < 2; hanging++) {
+                        int from = stateOf(identifier, 0, facing, ground, hanging);
+                        int to = stateOf(identifier, 0, 0, ROTATION_BY_FACING[facing], hanging);
+                        if (from == UNMAPPED || to == UNMAPPED) {
+                            continue;
+                        }
+                        int hash = BedrockBlockHash.of(identifier, signStates(0, facing, ground, hanging));
+                        int at = Arrays.binarySearch(sortedNetworkIds, hash);
+                        if (at >= 0) {
+                            javaStateByHash[at] = to;
+                        }
+                        for (int index = 0; index < networkIdByIndex.length; index++) {
+                            if (networkIdByIndex[index] == hash) {
+                                javaStateByIndex[index] = to;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private int stateOf(String identifier, int attached, int facing, int ground, int hanging) {
+        int hash = BedrockBlockHash.of(identifier, signStates(attached, facing, ground, hanging));
+        int at = Arrays.binarySearch(sortedNetworkIds, hash);
+        return at < 0 ? UNMAPPED : javaStateByHash[at];
+    }
+
+    private static java.util.Map<String, Object> signStates(
+            int attached, int facing, int ground, int hanging) {
+        java.util.Map<String, Object> states = new java.util.HashMap<>();
+        states.put("attached_bit", (byte) attached);
+        states.put("facing_direction", facing);
+        states.put("ground_sign_direction", ground);
+        states.put("hanging", (byte) hanging);
+        return states;
     }
 
     static BedrockBlockMapping load() throws JavaProtocolException {
