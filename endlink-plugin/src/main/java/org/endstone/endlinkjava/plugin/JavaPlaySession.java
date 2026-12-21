@@ -6214,6 +6214,7 @@ final class JavaPlaySession {
                         tracked.z(),
                         tracked.yaw(),
                         tracked.pitch(),
+                        tracked.headYaw(),
                         tracked.onGround()));
             }
             if (turned) {
@@ -7913,6 +7914,20 @@ final class JavaPlaySession {
             }
             held = inventory.rawHotbarItem(slot);
         }
+        sendHeldSlot(slot, held);
+    }
+
+    private void cancelHeldItem() {
+        int slot;
+        ItemData held;
+        synchronized (bedrockLock) {
+            slot = inventory.heldHotbarSlot();
+            held = inventory.rawHotbarItem(slot);
+        }
+        sendHeldSlot(slot, held);
+    }
+
+    private void sendHeldSlot(int slot, ItemData held) {
         if (!frontend.isOpen()) {
             return;
         }
@@ -8286,6 +8301,7 @@ final class JavaPlaySession {
                 handshake.queueBlockAction(PlayerActionType.STOP_BREAK, block, action.face());
             }
             case RELEASE_USE_ITEM -> releaseHeldItem();
+            case CANCEL_USE_ITEM -> cancelHeldItem();
             case DROP_ITEM -> dropHeldItem(1);
             case DROP_ALL_ITEMS -> dropHeldItem(Integer.MAX_VALUE);
             default -> logUnhandled("player action " + action.action());

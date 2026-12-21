@@ -102,6 +102,8 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
                     "org/endstone/endlinkjava/protocol/latest/JavaWireVersion.class",
                     "org/endstone/endlinkjava/protocol/latest/java-777-wire.txt",
                     "org/endstone/endlinkjava/protocol/latest/java-777-catalog.txt",
+                    "org/endstone/endlinkjava/protocol/latest/java-778-wire.txt",
+                    "org/endstone/endlinkjava/protocol/latest/java-778-catalog.txt",
                     "org/endstone/endlinkjava/plugin/EndlinkJavaPlugin.class",
                     "endlink-plugin.properties"
             ]

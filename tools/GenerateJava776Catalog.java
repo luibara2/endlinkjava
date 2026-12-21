@@ -58,7 +58,19 @@ public final class GenerateJava776Catalog {
             "26.3", new Release("26.3", 777, "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c", List.of(
                     "minecraft:decorated_pot_pattern",
                     "minecraft:block_transformer",
-                    "minecraft:worldgen/block_state_provider")));
+                    "minecraft:worldgen/block_state_provider")),
+            "26.4", new Release("26.4", 778, "61082a6d523bb729ae1e775a0c3c74bdee576c27", List.of(
+                    "minecraft:decorated_pot_pattern",
+                    "minecraft:block_transformer",
+                    "minecraft:worldgen/block_state_provider",
+                    "minecraft:block_sound_set",
+                    "minecraft:dispense_behavior")),
+            "26.4.1", new Release("26.4.1", 779, "20079a472e74225dc17f924ae69eb7710b372f58", List.of(
+                    "minecraft:decorated_pot_pattern",
+                    "minecraft:block_transformer",
+                    "minecraft:worldgen/block_state_provider",
+                    "minecraft:block_sound_set",
+                    "minecraft:dispense_behavior")));
 
     /** Expected SHA-1 of the official server jar for the release being generated. */
     private static String SERVER_JAR_SHA1;

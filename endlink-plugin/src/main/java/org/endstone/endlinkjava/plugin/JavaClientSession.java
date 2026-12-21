@@ -16,6 +16,7 @@ import org.endstone.endlinkjava.auth.AuthenticatedProfile;
 import org.endstone.endlinkjava.auth.AuthenticationAdmission;
 import org.endstone.endlinkjava.auth.AuthenticationException;
 import org.endstone.endlinkjava.auth.JavaLoginChallenge;
+import org.endstone.endlinkjava.auth.JavaKeyExchange;
 import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
 import org.endstone.endlinkjava.auth.SessionVerificationRequest;
 import org.endstone.endlinkjava.auth.SessionVerifier;
@@ -27,6 +28,8 @@ import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.ClientSettings;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.DecodedServerbound;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.EncryptionResponse;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.KeyResponse;
+import org.endstone.endlinkjava.protocol.latest.Java776Packets.OptionsApplied;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.FinishConfiguration;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.Handshake;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.HandshakeIntent;
@@ -287,6 +290,10 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private void handleLogin(Handshake handshake) throws IOException, AuthenticationException {
         setStageDeadline(config.loginTimeout());
         LoginStart login = requirePacket(LoginStart.class, readDecoded(PRE_AUTH_FRAME_BYTES), "login start");
+        if (encoder.wire().atLeast(JavaWireVersion.PROTOCOL_778)) {
+            handleKeyExchangeLogin(handshake, login);
+            return;
+        }
 
         JavaLoginChallenge loginChallenge = JavaLoginChallenge.create();
         if (!challenge.compareAndSet(null, loginChallenge)) {
@@ -303,13 +310,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 decoder.decode(state.inbound(), responseFrame),
                 "encryption response"
         );
-        InetSocketAddress remote = remoteAddress();
-        if (!authenticationAdmission.tryAcquire(remote.getAddress())) {
-            throw new AuthenticationException(
-                    AuthenticationException.Reason.OVERLOADED,
-                    "authentication attempt rate limit reached"
-            );
-        }
+        admitAuthentication();
 
         JavaLoginChallenge consumed = challenge.getAndSet(null);
         if (consumed == null) {
@@ -326,19 +327,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         enableEncryption(sharedSecret);
 
         String digest = JavaOnlineCrypto.serverDigest("", sharedSecret, loginKeyPair.getPublic());
-        AuthenticatedProfile authenticated;
-        try {
-            authenticated = sessionVerifier.verify(new SessionVerificationRequest(
-                    login.username(),
-                    digest,
-                    config.verifyClientIp() ? remote.getAddress() : null
-            ));
-        } catch (AuthenticationException exception) {
-            if (exception.reason() == AuthenticationException.Reason.RATE_LIMITED) {
-                authenticationAdmission.onUpstreamRateLimited();
-            }
-            throw exception;
-        }
+        AuthenticatedProfile authenticated = verifySession(login, digest);
 
         enableCompression();
         sendLoginSuccess(authenticated);
@@ -346,6 +335,71 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         requirePacket(LoginAcknowledged.class, readDecoded(FRAME_BYTES), "login acknowledgment");
         state.receivedLoginAcknowledged();
         handleConfiguration(handshake, authenticated);
+    }
+
+    private void handleKeyExchangeLogin(Handshake handshake, LoginStart login)
+            throws IOException, AuthenticationException {
+        JavaKeyExchange exchange = JavaKeyExchange.create(encoder.wire().protocol());
+        writePacket(encoder.keyRequest(exchange.salt(), JavaKeyExchange.SERVER_NAME, exchange.publicKey()),
+                PRE_AUTH_FRAME_BYTES);
+        KeyResponse response = requirePacket(
+                KeyResponse.class, readDecoded(PRE_AUTH_FRAME_BYTES), "key response");
+        admitAuthentication();
+        JavaKeyExchange.SessionKeys keys = exchange.accept(
+                login.username(), response.publicKey(), response.signature());
+        AuthenticatedProfile authenticated = verifySession(login, keys.serverDigest());
+
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            encryptionBoundaryEntered.set(true);
+            packets.writePacket(encoder.applyOptions(Java776ClientboundEncoder.OPTION_ENCRYPTION),
+                    PRE_AUTH_FRAME_BYTES);
+        }
+        requirePacket(OptionsApplied.class, readDecoded(PRE_AUTH_FRAME_BYTES), "options applied");
+        synchronized (outboundProtocolLock) {
+            requireOutboundOpen();
+            packets.enableEncryption(keys.newDecryptCipher(), keys.newEncryptCipher());
+            encryptionEstablished.set(true);
+            packets.writePacket(encoder.setCompression(config.compressionThreshold()), PRE_AUTH_FRAME_BYTES);
+            outboundTransitionIndeterminate = true;
+            packets.writePacket(encoder.loginSuccess(loginProfile(authenticated)), FRAME_BYTES);
+            state.sentLoginSuccess();
+        }
+        requirePacket(LoginAcknowledged.class, readDecoded(FRAME_BYTES), "login acknowledgment");
+        synchronized (outboundProtocolLock) {
+            packets.enableCompression(compression());
+            outboundTransitionIndeterminate = false;
+        }
+        state.receivedLoginAcknowledged();
+        handleConfiguration(handshake, authenticated);
+    }
+
+    private void admitAuthentication() throws AuthenticationException {
+        if (!authenticationAdmission.tryAcquire(remoteAddress().getAddress())) {
+            throw new AuthenticationException(
+                    AuthenticationException.Reason.OVERLOADED,
+                    "authentication attempt rate limit reached"
+            );
+        }
+    }
+
+    private AuthenticatedProfile verifySession(LoginStart login, String digest) throws AuthenticationException {
+        try {
+            return sessionVerifier.verify(new SessionVerificationRequest(
+                    login.username(),
+                    digest,
+                    config.verifyClientIp() ? remoteAddress().getAddress() : null
+            ));
+        } catch (AuthenticationException exception) {
+            if (exception.reason() == AuthenticationException.Reason.RATE_LIMITED) {
+                authenticationAdmission.onUpstreamRateLimited();
+            }
+            throw exception;
+        }
+    }
+
+    private JavaCompression compression() {
+        return new JavaCompression(config.compressionThreshold(), FRAME_BYTES, UNCOMPRESSED_BYTES, EXPANSION_RATIO);
     }
 
     private void handleConfiguration(Handshake handshake, AuthenticatedProfile authenticated)
@@ -958,12 +1012,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             requireOutboundOpen();
             outboundTransitionIndeterminate = true;
             packets.writePacket(encoder.setCompression(config.compressionThreshold()), PRE_AUTH_FRAME_BYTES);
-            packets.enableCompression(new JavaCompression(
-                    config.compressionThreshold(),
-                    FRAME_BYTES,
-                    UNCOMPRESSED_BYTES,
-                    EXPANSION_RATIO
-            ));
+            packets.enableCompression(compression());
             outboundTransitionIndeterminate = false;
         }
     }

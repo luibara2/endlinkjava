@@ -79,6 +79,26 @@ public final class Java776Packets {
         }
     }
 
+    public record KeyResponse(byte[] publicKey, byte[] signature) implements Serverbound {
+        public KeyResponse {
+            publicKey = publicKey.clone();
+            signature = signature.clone();
+        }
+
+        @Override
+        public byte[] publicKey() {
+            return publicKey.clone();
+        }
+
+        @Override
+        public byte[] signature() {
+            return signature.clone();
+        }
+    }
+
+    public record OptionsApplied() implements Serverbound {
+    }
+
     public record LoginAcknowledged() implements Serverbound {
     }
 
@@ -308,7 +328,8 @@ public final class Java776Packets {
         DROP_ITEM,
         RELEASE_USE_ITEM,
         SWAP_ITEM_WITH_OFFHAND,
-        STAB
+        STAB,
+        CANCEL_USE_ITEM
     }
 
     /** A player action. The block position and face are meaningless for the ones that are not about a block. */

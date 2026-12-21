@@ -397,3 +397,79 @@ reviewer = "repository maintainer, recorded 2026-08-25"
 status = "approved-derived-redistribution"
 risk = "The permissive project licence does not establish redistribution rights for Mojang-origin values, and GeyserMC states plainly that it does not relicense Mojang data. The maintainer accepted this risk explicitly on 2026-08-25, superseding the earlier blocked-data-origin-review decision. The risk is recorded, not resolved."
 notes = "The Bedrock half was generated for 1.26.30.5 while the backend runs 2168. Every one of the 32,366 Java states still resolves to an exact 2168 palette entry, but a block changed after 1.26.30.5 could map wrongly rather than fail loudly."
+
+[[source]]
+id = "mojang-java-26.4-server"
+description = "Official Java 26.4 server jar used only as a local report-generator input"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar"
+revision = "sha1:61082a6d523bb729ae1e775a0c3c74bdee576c27"
+digests = ["sha1:61082a6d523bb729ae1e775a0c3c74bdee576c27"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-12-22"
+usage = ["local version.json inspection", "local generation of candidate registry/report inputs", "local decoding of captured packets with the game's own stream codecs"]
+manifest_roles = ["generator-input", "observation-subject"]
+distribution = "jar and raw reports must not be committed or redistributed"
+transformation = "a separately reviewed project generator may minimize factual values into a manifested candidate artifact"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "Raw generated reports and game content are not automatically relicensed by extraction or minimization."
+notes = "Size as downloaded and verified: 64185881 bytes. Added for protocol 778; the same terms as the 26.2 row. A candidate generated-facts output still requires its own manifest and redistribution approval."
+
+[[source]]
+id = "mojang-java-26.4-client"
+description = "Official Java 26.4 client jar, read locally with javap to establish wire facts the server jar's reports do not carry"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/4c2bf9e253762186ec9d85a4583ace96caa2a82e/client.jar"
+revision = "sha1:4c2bf9e253762186ec9d85a4583ace96caa2a82e"
+digests = ["sha1:4c2bf9e253762186ec9d85a4583ace96caa2a82e"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-12-22"
+usage = ["local javap inspection of packet stream codecs, compared against the 26.2 client's"]
+manifest_roles = ["observation-subject"]
+distribution = "jar must not be committed or redistributed"
+transformation = "none; facts read from bytecode are restated in project code and comments"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "None beyond the 26.2 client row."
+notes = "Size of the jar as downloaded: 42626456 bytes."
+
+[[source]]
+id = "mojang-java-26.4.1-server"
+description = "Official Java 26.4.1 server jar used only as a local report-generator input"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar"
+revision = "sha1:20079a472e74225dc17f924ae69eb7710b372f58"
+digests = ["sha1:20079a472e74225dc17f924ae69eb7710b372f58"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-12-22"
+usage = ["local version.json inspection", "local generation of candidate registry/report inputs", "local decoding of captured packets with the game's own stream codecs"]
+manifest_roles = ["generator-input", "observation-subject"]
+distribution = "jar and raw reports must not be committed or redistributed"
+transformation = "a separately reviewed project generator may minimize factual values into a manifested candidate artifact"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "Raw generated reports and game content are not automatically relicensed by extraction or minimization."
+notes = "Size as downloaded and verified: 64187408 bytes. Added for protocol 779; the same terms as the 26.2 row. A candidate generated-facts output still requires its own manifest and redistribution approval."
+
+[[source]]
+id = "mojang-java-26.4.1-client"
+description = "Official Java 26.4.1 client jar, read locally with javap to establish wire facts the server jar's reports do not carry"
+classification = "authoritative-reference-only"
+url = "https://piston-data.mojang.com/v1/objects/c51ee711a01fe08367403248f57ab6be85b372ac/client.jar"
+revision = "sha1:c51ee711a01fe08367403248f57ab6be85b372ac"
+digests = ["sha1:c51ee711a01fe08367403248f57ab6be85b372ac"]
+license = "Minecraft EULA; proprietary Mojang software"
+license_url = "https://www.minecraft.net/en-us/eula"
+acquired = "2026-12-22"
+usage = ["local javap inspection of packet stream codecs, compared against the 26.2 client's"]
+manifest_roles = ["observation-subject"]
+distribution = "jar must not be committed or redistributed"
+transformation = "none; facts read from bytecode are restated in project code and comments"
+reviewer = "EndlinkJava protocol-provenance review"
+status = "approved-local-analysis-only"
+risk = "None beyond the 26.2 client row."
+notes = "Size of the jar as downloaded: 42629497 bytes."

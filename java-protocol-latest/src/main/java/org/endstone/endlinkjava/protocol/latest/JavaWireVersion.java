@@ -40,17 +40,35 @@ public final class JavaWireVersion {
     /** 26.3. */
     public static final int PROTOCOL_777 = 777;
 
-    private static final String REMAP_777 = "java-777-wire.txt";
+    public static final int PROTOCOL_778 = 778;
+    public static final int PROTOCOL_779 = 779;
+
+    private record Release(int protocol, String minecraftVersion, int dataProtocol, String dataVersion) {
+    }
+
+    private static final List<Release> RELEASES = List.of(
+            new Release(PROTOCOL_779, "26.4.1", PROTOCOL_778, "26.4"),
+            new Release(PROTOCOL_778, "26.4", PROTOCOL_778, "26.4"),
+            new Release(PROTOCOL_777, "26.3", PROTOCOL_777, "26.3"));
     private static final int MAX_LINES = 16_384;
 
-    private static volatile JavaWireVersion v777;
+    private static final Map<Integer, JavaWireVersion> LOADED = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final int protocol;
     private final String minecraftVersion;
     private final String catalogResource;
+    private final int dataProtocol;
+    private final String dataVersion;
     private final Remap remap;
 
     private JavaWireVersion(int protocol, String minecraftVersion, String catalogResource, Remap remap) {
+        this(protocol, minecraftVersion, protocol, minecraftVersion, catalogResource, remap);
+    }
+
+    private JavaWireVersion(int protocol, String minecraftVersion, int dataProtocol, String dataVersion,
+            String catalogResource, Remap remap) {
+        this.dataProtocol = dataProtocol;
+        this.dataVersion = dataVersion;
         this.protocol = protocol;
         this.minecraftVersion = minecraftVersion;
         this.catalogResource = catalogResource;
@@ -59,12 +77,12 @@ public final class JavaWireVersion {
 
     /** Every protocol a client may connect with, newest first. */
     public static List<Integer> supportedProtocols() {
-        return List.of(PROTOCOL_777, V776.protocol);
+        return List.of(PROTOCOL_779, PROTOCOL_778, PROTOCOL_777, V776.protocol);
     }
 
     /** The newest release this build speaks: what a server list is told it runs. */
     public static JavaWireVersion newest() throws JavaProtocolException {
-        return forProtocol(PROTOCOL_777).orElseThrow();
+        return forProtocol(PROTOCOL_779).orElseThrow();
     }
 
     /** The version a client announcing {@code protocol} is spoken to in, if it is one this speaks. */
@@ -72,18 +90,24 @@ public final class JavaWireVersion {
         if (protocol == V776.protocol) {
             return Optional.of(V776);
         }
-        if (protocol == PROTOCOL_777) {
-            JavaWireVersion local = v777;
-            if (local == null) {
-                synchronized (JavaWireVersion.class) {
-                    if (v777 == null) {
-                        v777 = new JavaWireVersion(PROTOCOL_777, "26.3", "java-777-catalog.txt",
-                                Remap.load(REMAP_777, PROTOCOL_777));
+        JavaWireVersion known = LOADED.get(protocol);
+        if (known != null) {
+            return Optional.of(known);
+        }
+        for (Release release : RELEASES) {
+            if (release.protocol == protocol) {
+                synchronized (LOADED) {
+                    known = LOADED.get(protocol);
+                    if (known == null) {
+                        String data = "java-" + release.dataProtocol;
+                        known = new JavaWireVersion(protocol, release.minecraftVersion, release.dataProtocol,
+                                release.dataVersion, data + "-catalog.txt",
+                                Remap.load(data + "-wire.txt", release.dataProtocol));
+                        LOADED.put(protocol, known);
                     }
-                    local = v777;
                 }
+                return Optional.of(known);
             }
-            return Optional.of(local);
         }
         return Optional.empty();
     }
@@ -103,6 +127,22 @@ public final class JavaWireVersion {
      */
     public String catalogResource() {
         return catalogResource;
+    }
+
+    int dataProtocol() {
+        return dataProtocol;
+    }
+
+    String dataVersion() {
+        return dataVersion;
+    }
+
+    public int registryId(String registry, String entry) throws JavaProtocolException {
+        Integer id = remap == null ? null : remap.registryNames.get(registry + ' ' + entry);
+        if (id == null) {
+            throw new JavaProtocolException(entry + " is not numbered in " + registry + " for protocol " + protocol);
+        }
+        return id;
     }
 
     /** Whether this is the release the project is written in, so every translation is the identity. */
@@ -204,6 +244,7 @@ public final class JavaWireVersion {
     private static final class Remap {
         private final Map<String, int[]> packets = new HashMap<>();
         private final Map<String, Integer> packetNames = new HashMap<>();
+        private final Map<String, Integer> registryNames = new HashMap<>();
         private final Map<String, int[]> registries = new HashMap<>();
         private final Map<String, int[]> inverses = new HashMap<>();
         private int[] runStart = new int[0];
@@ -302,6 +343,7 @@ public final class JavaWireVersion {
                             }
                         }
                         case "registry" -> pendingRegistry = parts[1];
+                        case "named" -> remap.registryNames.put(parts[1] + ' ' + parts[2], Integer.parseInt(parts[3]));
                         case "ids" -> {
                             if (pendingRegistry == null) {
                                 throw new JavaProtocolException(resource + " has ids with no registry");

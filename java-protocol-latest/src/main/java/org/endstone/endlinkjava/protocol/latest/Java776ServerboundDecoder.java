@@ -36,6 +36,9 @@ public final class Java776ServerboundDecoder {
      */
     private volatile JavaWireVersion wire = JavaWireVersion.V776;
 
+    private static final int MAX_LOGIN_KEY_BYTES = 128;
+    private static final int KEY_SIGNATURE_BYTES = 32;
+
     /** Reads {@code version}'s packets from the next one on. */
     public void useWire(JavaWireVersion version) {
         wire = java.util.Objects.requireNonNull(version, "version");
@@ -58,6 +61,18 @@ public final class Java776ServerboundDecoder {
                 // main hand. It is the same event to the backend, which is why it becomes Swing.
                 input.requireFullyRead();
                 return new DecodedServerbound(0x3f, new Swing(0));
+            }
+            if (phase == JavaConnectionPhase.LOGIN && version.atLeast(JavaWireVersion.PROTOCOL_778)) {
+                if (wireId == version.serverboundId(phase, "minecraft:options_applied")) {
+                    input.requireFullyRead();
+                    return new DecodedServerbound(wireId, new OptionsApplied());
+                }
+                if (wireId == version.serverboundId(phase, "minecraft:key")) {
+                    KeyResponse response = new KeyResponse(
+                            input.readByteArray(MAX_LOGIN_KEY_BYTES), input.readBytes(KEY_SIGNATURE_BYTES));
+                    input.requireFullyRead();
+                    return new DecodedServerbound(wireId, response);
+                }
             }
             packetId = version.serverboundTo776(phase, wireId);
             if (packetId < 0) {
@@ -91,7 +106,7 @@ public final class Java776ServerboundDecoder {
     private Serverbound decodeHandshake(int packetId, JavaPacketReader input) throws JavaProtocolException {
         requireId(packetId, 0x00, JavaConnectionPhase.HANDSHAKE);
         int protocol = input.readVarInt();
-        String address = input.readString(255);
+        String address = input.readString(1024);
         int port = input.readUnsignedShort();
         int rawIntent = input.readVarInt();
         HandshakeIntent intent = switch (rawIntent) {
@@ -470,6 +485,16 @@ public final class Java776ServerboundDecoder {
             } else if (rawAction > CHANGE_DESTROY_DIRECTION_777) {
                 rawAction--;
             }
+        }
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            int cancel = PlayerActionType.SWAP_ITEM_WITH_OFFHAND.ordinal();
+            if (!changedDirection && rawAction == cancel) {
+                rawAction = PlayerActionType.CANCEL_USE_ITEM.ordinal();
+            } else if (rawAction > cancel) {
+                rawAction = rawAction <= PlayerActionType.CANCEL_USE_ITEM.ordinal() ? rawAction - 1 : -1;
+            }
+        } else if (rawAction == PlayerActionType.CANCEL_USE_ITEM.ordinal()) {
+            rawAction = -1;
         }
         if (!changedDirection && (rawAction < 0 || rawAction >= PlayerActionType.values().length)) {
             throw new JavaProtocolException("Unknown player action " + rawAction);

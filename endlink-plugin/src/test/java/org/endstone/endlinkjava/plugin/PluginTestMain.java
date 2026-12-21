@@ -321,6 +321,7 @@ public final class PluginTestMain {
         test("partial encryption response closes without plaintext", this::partialEncryptionBoundary);
         test("absolute login deadline interrupts session verification", this::authenticationDeadline);
         test("online login uses canonical identity and direct Endlink frontend", this::authenticatedBridge);
+        test("a 26.4 client logs in through the key exchange", this::keyExchangeLogin);
         test("session verification failure is encrypted and fail closed", this::authenticationFailure);
         test("missing finish-configuration acknowledgment closes the session",
                 this::configurationAcknowledgmentTimeout);
@@ -1261,6 +1262,38 @@ public final class PluginTestMain {
                 () -> Client.connect(new InetSocketAddress("127.0.0.1", port)),
                 "listener no longer accepts after disable"
         );
+    }
+
+    private void keyExchangeLogin() throws Exception {
+        for (int protocol : new int[] {778, 779}) {
+            AtomicReference<SessionVerificationRequest> verification = new AtomicReference<>();
+            SessionVerifier verifier = request -> {
+                verification.set(request);
+                return canonicalVerifier().verify(request);
+            };
+            try (JavaTcpListener listener = listener(new RecordingAcceptor(), verifier);
+                    Client client = Client.connect(listener.localAddress())) {
+                client.send(handshake(protocol, 24_444, 2), PRE_AUTH_FRAME_BYTES);
+                client.send(loginStart("canonical_1", UUID.randomUUID()), PRE_AUTH_FRAME_BYTES);
+                String digest = client.completeKeyExchange(protocol, "canonical_1");
+                equal(digest, verification.get().serverDigest(), "the digest both sides derived");
+
+                JavaPacketReader compression = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+                equal(3, compression.readVarInt(), "setup compression id");
+                int threshold = compression.readVarInt();
+                JavaPacketReader success = new JavaPacketReader(client.read(FRAME_BYTES));
+                equal(2, success.readVarInt(), "login finished id");
+                success.readUuid();
+                equal("Canonical_1", success.readString(16), "canonical name");
+                equal(0, success.readVarInt(), "no properties");
+                success.readUuid();
+                equal(2, success.readUnsignedByte(), "compression starts with the acknowledgment");
+                success.requireFullyRead();
+                client.send(new byte[] {3}, FRAME_BYTES);
+                client.enableCompression(threshold);
+                assertBrandMessage(client.read(FRAME_BYTES));
+            }
+        }
     }
 
     private void authenticatedBridge() throws Exception {
@@ -10682,6 +10715,45 @@ public final class PluginTestMain {
             } catch (IOException expected) {
                 // A reset still proves that no framed plaintext packet was received.
             }
+        }
+
+        String completeKeyExchange(int protocol, String username) throws Exception {
+            JavaPacketReader request = new JavaPacketReader(read(PRE_AUTH_FRAME_BYTES));
+            equal(1, request.readVarInt(), "key request id");
+            long salt = request.readLong();
+            equal("server", request.readString(20), "server name");
+            KeyFactory keys = KeyFactory.getInstance("XDH");
+            PublicKey serverKey = keys.generatePublic(new X509EncodedKeySpec(request.readByteArray(128)));
+            check(request.readBoolean(), "server requires authentication");
+            request.requireFullyRead();
+
+            java.security.KeyPair own = java.security.KeyPairGenerator.getInstance("X25519").generateKeyPair();
+            Class<?> exchange = Class.forName("org.endstone.endlinkjava.auth.JavaKeyExchange");
+            var derive = exchange.getDeclaredMethod("derive", int.class, long.class, java.security.KeyPair.class,
+                    PublicKey.class, String.class, PublicKey.class, PublicKey.class);
+            derive.setAccessible(true);
+            Object session = derive.invoke(null, protocol, salt, own, serverKey, username, serverKey, own.getPublic());
+            JavaPacketWriter response = new JavaPacketWriter(300);
+            response.writeVarInt(1)
+                    .writeByteArray(own.getPublic().getEncoded(), 128)
+                    .writeBytes((byte[]) reflect(session, "signature"));
+            send(response.toByteArray(), PRE_AUTH_FRAME_BYTES);
+
+            JavaPacketReader options = new JavaPacketReader(read(PRE_AUTH_FRAME_BYTES));
+            equal(6, options.readVarInt(), "apply options id");
+            equal(1, options.readUnsignedByte(), "encryption is applied");
+            options.requireFullyRead();
+            send(new byte[] {5}, PRE_AUTH_FRAME_BYTES);
+            packets.enableEncryption(
+                    (javax.crypto.Cipher) reflect(session, "newClientDecryptCipher"),
+                    (javax.crypto.Cipher) reflect(session, "newClientEncryptCipher"));
+            return (String) reflect(session, "serverDigest");
+        }
+
+        private static Object reflect(Object target, String method) throws Exception {
+            var found = target.getClass().getDeclaredMethod(method);
+            found.setAccessible(true);
+            return found.invoke(target);
         }
 
         void completeEncryptionHandshake() throws Exception {

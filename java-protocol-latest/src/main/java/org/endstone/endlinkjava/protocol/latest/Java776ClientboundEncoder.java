@@ -124,9 +124,35 @@ public final class Java776ClientboundEncoder {
                 .writeBoolean(true));
     }
 
+    public static final int OPTION_ENCRYPTION = 0x01;
+    public static final int OPTION_COMPRESSION = 0x02;
+
+    public byte[] keyRequest(long salt, String serverName, byte[] publicKey) throws JavaProtocolException {
+        return named(JavaConnectionPhase.LOGIN, "minecraft:key", output -> output
+                .writeLong(salt)
+                .writeString(serverName, 20)
+                .writeByteArray(publicKey, 128)
+                .writeBoolean(true));
+    }
+
+    public byte[] applyOptions(int options) throws JavaProtocolException {
+        return named(JavaConnectionPhase.LOGIN, "minecraft:apply_options", output -> output.writeByte(options));
+    }
+
+    private byte[] named(JavaConnectionPhase phase, String name, FieldEncoder fields) throws JavaProtocolException {
+        JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        output.writeVarInt(wire.clientboundId(phase, name));
+        fields.write(output);
+        return output.toByteArray();
+    }
+
     public byte[] setCompression(int threshold) throws JavaProtocolException {
         if (threshold < 0) {
             throw new IllegalArgumentException("threshold cannot be negative");
+        }
+        if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            return named(JavaConnectionPhase.LOGIN, "minecraft:setup_compression",
+                    output -> output.writeVarInt(threshold));
         }
         return packet(JavaConnectionPhase.LOGIN, 0x03, output -> output.writeVarInt(threshold));
     }
@@ -146,6 +172,9 @@ public final class Java776ClientboundEncoder {
                 }
             }
             output.writeUuid(profile.sessionId());
+            if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+                output.writeByte(OPTION_COMPRESSION);
+            }
         });
     }
 
@@ -293,12 +322,9 @@ public final class Java776ClientboundEncoder {
                     .writeBoolean(join.enableRespawnScreen())
                     .writeBoolean(join.limitedCrafting())
                     .writeVarInt(wire.map("minecraft:dimension_type", spawn.dimensionTypeId()))
-                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
-                    .writeLong(spawn.hashedSeed());
-            writeGameModes(output, spawn);
-            output.writeBoolean(spawn.debug())
-                    .writeBoolean(spawn.flat())
-                    .writeBoolean(false) // No death location (PLAY-024).
+                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS);
+            writeWorldKind(output, spawn);
+            output.writeBoolean(false) // No death location (PLAY-024).
                     .writeVarInt(spawn.portalCooldown())
                     .writeVarInt(spawn.seaLevel())
                     .writeBoolean(join.onlineMode())
@@ -326,16 +352,25 @@ public final class Java776ClientboundEncoder {
         }
         return packet(JavaConnectionPhase.PLAY, 0x52, output -> {
             output.writeVarInt(wire.map("minecraft:dimension_type", spawn.dimensionTypeId()))
-                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS)
-                    .writeLong(spawn.hashedSeed());
-            writeGameModes(output, spawn);
-            output.writeBoolean(spawn.debug())
-                    .writeBoolean(spawn.flat())
-                    .writeBoolean(false)            // No death location.
+                    .writeString(spawn.world(), MAX_IDENTIFIER_CHARACTERS);
+            writeWorldKind(output, spawn);
+            output.writeBoolean(false)            // No death location.
                     .writeVarInt(spawn.portalCooldown())
                     .writeVarInt(spawn.seaLevel())
                     .writeByte(dataToKeep);
         });
+    }
+
+    private void writeWorldKind(JavaPacketWriter output, SpawnInfo spawn) throws JavaProtocolException {
+        boolean older = !wire.atLeast(JavaWireVersion.PROTOCOL_778);
+        if (older) {
+            output.writeLong(spawn.hashedSeed());
+        }
+        writeGameModes(output, spawn);
+        if (older) {
+            output.writeBoolean(spawn.debug());
+        }
+        output.writeBoolean(spawn.flat());
     }
 
     /**
@@ -456,10 +491,18 @@ public final class Java776ClientboundEncoder {
         if (type == null) {
             throw new IllegalArgumentException("unknown particle " + particle.name());
         }
+        if (particle.name().equals("item_snowball") && wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            type = Java776ParticleTypes.byName("item");
+        }
+        int typeId = wire.map("minecraft:particle_type", type.id());
+        if (typeId < 0) {
+            throw new IllegalArgumentException("particle " + particle.name() + " does not exist in protocol "
+                    + wire.protocol());
+        }
         FieldEncoder option = particleOption(particle, type);
         return packet(JavaConnectionPhase.PLAY, 0x2f, output -> {
             if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
-                output.writeVarInt(wire.map("minecraft:particle_type", type.id()));
+                output.writeVarInt(typeId);
                 option.write(output);
                 output.writeBoolean(false)
                         .writeBoolean(false)
@@ -486,7 +529,7 @@ public final class Java776ClientboundEncoder {
                     .writeFloat(spreadZ)
                     .writeFloat(speed)
                     .writeInt(count)
-                    .writeVarInt(wire.map("minecraft:particle_type", type.id()));
+                    .writeVarInt(typeId);
             option.write(output);
         });
     }
@@ -500,6 +543,10 @@ public final class Java776ClientboundEncoder {
             case "entity_effect", "tinted_leaves", "flash" -> output -> output.writeInt(particle.argument());
             case "dragon_breath", "sculk_charge" -> output -> output.writeFloat(particle.amount());
             case "shriek" -> output -> output.writeVarInt(particle.argument());
+            case "item" -> output -> writeParticleItem(output, particle.argument());
+            case "item_snowball" -> wire.atLeast(JavaWireVersion.PROTOCOL_778)
+                    ? output -> writeParticleItem(output, SNOWBALL_ITEM)
+                    : output -> { };
             default -> {
                 if (type.options()) {
                     throw new IllegalArgumentException("unsupported particle options " + particle.name());
@@ -507,6 +554,12 @@ public final class Java776ClientboundEncoder {
                 yield output -> { };
             }
         };
+    }
+
+    private static final int SNOWBALL_ITEM = 1044;
+
+    private void writeParticleItem(JavaPacketWriter output, int itemId) throws JavaProtocolException {
+        output.writeVarInt(wire.item(itemId)).writeVarInt(1).writeVarInt(0).writeVarInt(0);
     }
 
     public record Particle(String name, int argument, float amount) {
@@ -1397,26 +1450,44 @@ public final class Java776ClientboundEncoder {
             float pitch,
             boolean onGround
     ) throws JavaProtocolException {
+        return entityPositionSync(entityId, x, y, z, yaw, pitch, yaw, onGround);
+    }
+
+    public byte[] entityPositionSync(
+            int entityId,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            float headYaw,
+            boolean onGround
+    ) throws JavaProtocolException {
         requireEntityId(entityId);
         requireFinite(x, "x");
         requireFinite(y, "y");
         requireFinite(z, "z");
         requireFinite(yaw, "yaw");
         requireFinite(pitch, "pitch");
+        requireFinite(headYaw, "headYaw");
         if (wire.atLeast(JavaWireVersion.PROTOCOL_777)) {
             // 26.3 replaced the position and delta pair with a PositionPath: a type - LINEAR is 0,
             // an id-mapped VarInt - and for a linear path only where it ends. The delta is gone from
             // this packet altogether, and yaw and pitch follow as before. Read out of
             // ClientboundEntityPositionSyncPacket and PositionPath in the pinned 26.3 client.
-            return packet(JavaConnectionPhase.PLAY, 0x23, output -> output
-                    .writeVarInt(entityId)
+            return packet(JavaConnectionPhase.PLAY, 0x23, output -> {
+                output.writeVarInt(entityId)
                     .writeVarInt(POSITION_PATH_LINEAR)
                     .writeDouble(x)
                     .writeDouble(y)
                     .writeDouble(z)
                     .writeFloat(yaw)
-                    .writeFloat(pitch)
-                    .writeBoolean(onGround));
+                    .writeFloat(pitch);
+                if (wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+                    output.writeFloat(headYaw);
+                }
+                output.writeBoolean(onGround);
+            });
         }
         return packet(JavaConnectionPhase.PLAY, 0x23, output -> output
                 .writeVarInt(entityId)
@@ -3093,6 +3164,8 @@ public final class Java776ClientboundEncoder {
                     + properties.length + " bytes]";
         }
 
+        private static final int STRING_TYPE = 5;
+
         /** {@code brigadier:bool}, which carries no properties. */
         public static ArgumentParser bool() {
             return new ArgumentParser(0, new byte[0]);
@@ -3307,12 +3380,25 @@ public final class Java776ClientboundEncoder {
             output.writeString(node.name(), 32_767);
         }
         if (node.kind() == COMMAND_NODE_ARGUMENT) {
-            output.writeVarInt(wire.map("minecraft:command_argument_type", node.parser().typeId()));
-            output.writeBytes(node.parser().properties());
+            writeParser(output, node.parser());
             if (node.suggestions() != null) {
                 output.writeString(node.suggestions(), MAX_IDENTIFIER_CHARACTERS);
             }
         }
+    }
+
+    private void writeParser(JavaPacketWriter output, ArgumentParser parser) throws JavaProtocolException {
+        String registry = "minecraft:command_argument_type";
+        if (parser.typeId() == ArgumentParser.STRING_TYPE && wire.atLeast(JavaWireVersion.PROTOCOL_778)) {
+            output.writeVarInt(switch (parser.properties()[0]) {
+                case STRING_WORD -> wire.map(registry, parser.typeId());
+                case STRING_GREEDY -> wire.registryId(registry, "minecraft:greedy_string");
+                default -> wire.registryId(registry, "minecraft:quoted_string");
+            });
+            return;
+        }
+        output.writeVarInt(wire.map(registry, parser.typeId()));
+        output.writeBytes(parser.properties());
     }
 
     private static void requireNodeIndex(int index, int size, String what) {

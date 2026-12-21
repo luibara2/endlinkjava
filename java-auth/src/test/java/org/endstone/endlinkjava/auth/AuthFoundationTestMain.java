@@ -55,6 +55,8 @@ public final class AuthFoundationTestMain {
         run("signed SHA-1 vectors", this::signedSha1Vectors);
         run("RSA response and AES stream roundtrip", this::cryptoRoundTrip);
         run("one-shot login challenge", this::oneShotLoginChallenge);
+        run("26.4 key exchange agrees with the official client", this::keyExchangeVector);
+        run("26.4 key exchange refuses tampering, replay and foreign keys", this::keyExchangeRefusals);
         run("nonce mismatch fails closed", this::nonceMismatch);
         run("profile validation and immutability", this::profileValidation);
         run("strict malformed and oversized JSON rejection", this::jsonBounds);
@@ -152,6 +154,61 @@ public final class AuthFoundationTestMain {
         expectAuthenticationReason(
                 AuthenticationException.Reason.INVALID_INPUT,
                 () -> JavaOnlineCrypto.serverDigest("a".repeat(21), decrypted, keyPair.getPublic()));
+    }
+
+    private static final long VECTOR_SALT = 0x0123456789abcdefL;
+    private static final String VECTOR_CLIENT_KEY =
+            "302a300506032b656e03210092ef4fc4936670270bf39339b1ce182beccee066be250b6cfa7b0533d1c3a958";
+    private static final String VECTOR_SIGNATURE =
+            "6dd534c70cd490377ca65803f933ee87d9210a62da191d67504036cc702480c3";
+
+    private static JavaKeyExchange vectorExchange() throws Exception {
+        java.security.KeyFactory keys = java.security.KeyFactory.getInstance("XDH");
+        KeyPair pair = new KeyPair(
+                keys.generatePublic(new java.security.spec.X509EncodedKeySpec(HexFormat.of().parseHex(
+                        "302a300506032b656e0321003441f3871d63363df5d2237b897f364bb17479d5bad3bc8a48239a7d2fdd6955"))),
+                keys.generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(HexFormat.of().parseHex(
+                        "302e020100300506032b656e042204201782ceb2099711dd5ac90f2709246f7cddf4e197c36acae73cadb58c897006f7"))));
+        return new JavaKeyExchange(779, VECTOR_SALT, pair);
+    }
+
+    private void keyExchangeVector() throws Exception {
+        HexFormat hex = HexFormat.of();
+        JavaKeyExchange.SessionKeys keys = vectorExchange().accept(
+                "Player_1", hex.parseHex(VECTOR_CLIENT_KEY), hex.parseHex(VECTOR_SIGNATURE));
+        assertEquals("1LP5743B0T6NKQTLBGLDA0TLB2KF7NRT7GALU8IS", keys.serverDigest(), "session server digest");
+        new SessionVerificationRequest("Player_1", keys.serverDigest());
+        assertEquals("fdd4d7a79b1473d2b6a7996c", hex.formatHex(keys.newEncryptCipher().update(
+                "hello client".getBytes(StandardCharsets.UTF_8))), "server to client stream");
+        assertEquals("hello server", new String(keys.newDecryptCipher().update(
+                hex.parseHex("71cc0e81778e11e20f1aeb95")), StandardCharsets.UTF_8), "client to server stream");
+    }
+
+    private void keyExchangeRefusals() throws Exception {
+        HexFormat hex = HexFormat.of();
+        byte[] key = hex.parseHex(VECTOR_CLIENT_KEY);
+        byte[] signature = hex.parseHex(VECTOR_SIGNATURE);
+        byte[] changed = signature.clone();
+        changed[0] ^= 1;
+        expectAuthenticationReason(AuthenticationException.Reason.NONCE_MISMATCH,
+                () -> vectorExchange().accept("Player_1", key, changed));
+        expectAuthenticationReason(AuthenticationException.Reason.NONCE_MISMATCH,
+                () -> vectorExchange().accept("Player_2", key, signature));
+        JavaKeyExchange once = vectorExchange();
+        once.accept("Player_1", key, signature);
+        expectAuthenticationReason(AuthenticationException.Reason.INVALID_INPUT,
+                () -> once.accept("Player_1", key, signature));
+        byte[] lowOrder = key.clone();
+        Arrays.fill(lowOrder, lowOrder.length - 32, lowOrder.length, (byte) 0);
+        expectAuthenticationReason(AuthenticationException.Reason.CRYPTOGRAPHIC_FAILURE,
+                () -> vectorExchange().accept("Player_1", lowOrder, signature));
+        expectAuthenticationReason(AuthenticationException.Reason.CRYPTOGRAPHIC_FAILURE,
+                () -> vectorExchange().accept("Player_1", new byte[] {1, 2, 3}, signature));
+        expectAuthenticationReason(AuthenticationException.Reason.INVALID_INPUT,
+                () -> vectorExchange().accept("Player_1", java.security.KeyPairGenerator.getInstance("X448")
+                        .generateKeyPair().getPublic().getEncoded(), signature));
+        expectAuthenticationReason(AuthenticationException.Reason.INVALID_INPUT,
+                () -> vectorExchange().accept("Player_1", key, new byte[31]));
     }
 
     private void oneShotLoginChallenge() throws Exception {
@@ -290,7 +347,7 @@ public final class AuthFoundationTestMain {
                 "+1",
                 "01",
                 "ABC",
-                "8" + "0".repeat(39),
+                "8" + "0".repeat(38) + "a",
                 "-8" + "0".repeat(38) + "1",
                 "-" + "f".repeat(40))) {
             expectThrows(

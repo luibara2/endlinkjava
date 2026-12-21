@@ -1,0 +1,79 @@
+{
+  "$schema": "./source-manifest.schema.json",
+  "schema_version": 1,
+  "artifact_id": "java-778-wire-renumbering",
+  "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-778-wire.txt",
+  "description": "What Java 26.4 / protocol 778 renumbered against 26.2 / protocol 776: for every packet, its id in each release per protocol state and direction; for the built-in registries the wire carries by number (item, entity_type, block_entity_type, data_component_type, command_argument_type, attribute, menu, mob_effect, particle_type, sound_event) and for every dynamic registry either release's catalog offers, the 778 id of each 776 id; and every 776 block state's 778 id, as runs of consecutive ids. Every mapping is by name - packet identifier, registry entry identifier, or block identifier plus exact property set - and a name the newer release lacks maps to -1.",
+  "classification": "generated-facts",
+  "distribution": "runtime",
+  "contains_third_party_expression": false,
+  "game_targets": [
+    {
+      "edition": "java",
+      "version": "26.2",
+      "protocol": 776
+    },
+    {
+      "edition": "java",
+      "version": "26.4",
+      "protocol": 778
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "mojang-java-26.2-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/823e2250d24b3ddac457a60c92a6a941943fcd6a/server.jar",
+      "revision": "sha1:823e2250d24b3ddac457a60c92a6a941943fcd6a",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "823e2250d24b3ddac457a60c92a6a941943fcd6a"
+        }
+      ]
+    },
+    {
+      "source_id": "mojang-java-26.4-server",
+      "role": "generator-input",
+      "url": "https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar",
+      "revision": "sha1:61082a6d523bb729ae1e775a0c3c74bdee576c27",
+      "license": "Minecraft EULA; proprietary Mojang software",
+      "license_url": "https://www.minecraft.net/en-us/eula",
+      "digests": [
+        {
+          "algorithm": "sha1",
+          "value": "61082a6d523bb729ae1e775a0c3c74bdee576c27"
+        }
+      ]
+    }
+  ],
+  "generation": {
+    "method": "deterministic-generator",
+    "tool": "tools/GenerateJavaWireRemap.java",
+    "tool_revision": "generator:java-wire-remap-v1",
+    "command": "java tools/GenerateJavaWireRemap.java --from-reports <26.2 generated/reports> --to-reports <26.4 generated/reports> --from-catalog java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-catalog.txt --to-catalog java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-778-catalog.txt --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-778-wire.txt",
+    "environment": "JDK 21 single-file source launch; the reports are the official server jars' own data generator output, each jar verified against its manifest SHA-1",
+    "steps": [
+      "Run each pinned official server's data generator locally with --reports; neither jar nor report is committed.",
+      "Join each protocol state's packets.json entries of the two releases by packet identifier and emit both ids.",
+      "Join the listed built-in registries of the two registries.json reports by entry identifier and emit, in 776 id order, each entry's 778 id.",
+      "Join the dynamic registries of the two project catalogs by entry identifier the same way; a registry only the newer release synchronises is emitted with no 776 entries.",
+      "Join the two blocks.json reports by block identifier plus exact property set and emit the 776-to-778 state mapping as runs of consecutive ids.",
+      "Emit a line-oriented UTF-8 file with LF endings and no timestamp, path, or environment value."
+    ],
+    "reproducible": true
+  },
+  "output": {
+    "sha256": "c03370298975328309872722ea761a4f818cae9ddf3338eea4832c2c369fffe5",
+    "size_bytes": 36358
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "EndlinkJava generated-facts extraction review",
+    "reviewed_on": "2026-12-22",
+    "redistribution_approved": true,
+    "notes": "The output is numbers keyed by packet and registry identifiers: no NBT, prose, asset, block or item name beyond the registry and packet identifiers that key the tables, and no report structure. It is the same class of fact the 776 catalog already carries. The maintainer signed off the 26.4 and 26.4.1 generated data when approving the work plan on 2026-12-21; this covers this file and does not ratify the 26.2 or 26.3 files or clear a public release. Protocol 779 (26.4.1) reads the same file: the generators give identical output for it except for the header line."
+  }
+}

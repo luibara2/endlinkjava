@@ -111,6 +111,9 @@ public final class Protocol776TestMain {
         test("a display turned about the vertical is the game's own bytes",
                 this::displayRotationVectors);
         test("26.3 is renumbered by name, and agrees with its own catalog", this::wireRenumbering777);
+        test("26.4 and 26.4.1 are renumbered by name", this::wireRenumbering778);
+        test("26.4's layouts", this::layouts778);
+        test("26.4's cancelled item use and shifted player actions", this::serverbound778);
         test("a 26.3 join writes its game modes the 26.3 way", this::joinGame777);
         test("a 26.3 entity position is a linear path with no delta", this::entityPositionSync777);
         test("a 26.3 light mask is a byte array", this::lightUpdate777);
@@ -1696,6 +1699,111 @@ public final class Protocol776TestMain {
      * Join Game for a 26.3 client: 26.3's packet id, and the game modes as 26.3 writes them - the
      * mode as a VarInt and the previous one as an optional VarInt, zero for none.
      */
+    private void wireRenumbering778() throws Exception {
+        Map<String, Map<String, Integer>> from = catalogIds("java-776-catalog.txt");
+        Map<String, Map<String, Integer>> to = catalogIds("java-778-catalog.txt");
+        for (int protocol : new int[] {778, 779}) {
+            JavaWireVersion wire = JavaWireVersion.forProtocol(protocol).orElseThrow();
+            equal(protocol, wire.protocol(), "protocol");
+            equal(protocol == 778 ? "26.4" : "26.4.1", wire.minecraftVersion(), "release name");
+            equal(wire.minecraftVersion(), wire.corePack().version(), "its own core pack");
+            equal(37_840, wire.blockStateCount(), "26.4's block state count");
+            check(Java776Facts.forWire(wire).catalog().registries().size() == 32, "32 registries");
+            for (String kind : List.of("item", "entity", "blockentity", "block")) {
+                for (Map.Entry<String, Integer> entry : from.get(kind).entrySet()) {
+                    int actual = switch (kind) {
+                        case "item" -> wire.item(entry.getValue());
+                        case "entity" -> wire.entityType(entry.getValue());
+                        case "blockentity" -> wire.blockEntityType(entry.getValue());
+                        default -> wire.blockState(entry.getValue());
+                    };
+                    equal(to.get(kind).get(entry.getKey()), actual, kind + " " + entry.getKey());
+                }
+            }
+            for (int state = 0; state < JavaWireVersion.V776.blockStateCount(); state++) {
+                check(state == 0 || wire.blockState(state) > 0, "state " + state + " still exists");
+            }
+            equal(9_045, wire.blockState(6_963), "a jukebox with a record");
+            equal(9_047, wire.blockState(6_964), "an empty jukebox");
+        }
+        equal(779, JavaWireVersion.newest().protocol(), "26.4.1 is the newest");
+    }
+
+    private void layouts778() throws Exception {
+        JavaWireVersion wire = JavaWireVersion.forProtocol(779).orElseThrow();
+        Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
+        wired.useWire(wire);
+
+        JavaPacketReader join = new JavaPacketReader(wired.joinGame(new JoinGame(
+                11, false, List.of("minecraft:overworld"), 80, 8, 8, false, true, false,
+                new SpawnInfo(0, "minecraft:overworld", 5L, 1, -1, false, true, 0, 63), true, false)));
+        join.readVarInt();
+        join.readInt();
+        join.readBoolean();
+        join.readVarInt();
+        join.readString(256);
+        join.readVarInt();
+        join.readVarInt();
+        join.readVarInt();
+        join.readBoolean();
+        join.readBoolean();
+        join.readBoolean();
+        join.readVarInt();
+        equal("minecraft:overworld", join.readString(256), "world");
+        equal(1, join.readVarInt(), "the game mode follows the world with no seed between");
+        equal(0, join.readVarInt(), "no previous mode");
+        check(join.readBoolean(), "flat, with no debug flag before it");
+        check(!join.readBoolean(), "no death location");
+        equal(0, join.readVarInt(), "portal cooldown");
+        equal(63, join.readVarInt(), "sea level");
+        join.readBoolean();
+        join.readBoolean();
+        join.requireFullyRead();
+
+        JavaPacketReader moved = new JavaPacketReader(wired.entityPositionSync(7, 1, 2, 3, 10F, 20F, 30F, true));
+        moved.readVarInt();
+        equal(7, moved.readVarInt(), "entity");
+        equal(0, moved.readVarInt(), "linear path");
+        moved.readDouble();
+        moved.readDouble();
+        moved.readDouble();
+        equal(10F, moved.readFloat(), "yaw");
+        equal(20F, moved.readFloat(), "pitch");
+        equal(30F, moved.readFloat(), "head yaw");
+        check(moved.readBoolean(), "on ground");
+        moved.requireFullyRead();
+
+        JavaPacketReader snowball = new JavaPacketReader(wired.levelParticles(
+                Java776ClientboundEncoder.Particle.of("item_snowball"), 0, 0, 0, 0, 0, 0, 0, 1));
+        snowball.readVarInt();
+        equal(wire.map("minecraft:particle_type", Java776ParticleTypes.byName("item").id()),
+                snowball.readVarInt(), "a snowball breaks as an item particle");
+        equal(catalogIds("java-778-catalog.txt").get("item").get("minecraft:snowball"),
+                snowball.readVarInt(), "of a snowball");
+
+        equal(20, wire.registryId("minecraft:command_argument_type", "minecraft:greedy_string"), "greedy string");
+        equal(42, wire.registryId("minecraft:command_argument_type", "minecraft:quoted_string"), "quoted string");
+        equal(62, wire.map("minecraft:command_argument_type", 5), "a word");
+        equal(24, wire.map("minecraft:command_argument_type", 3), "an integer");
+    }
+
+    private void serverbound778() throws Exception {
+        Java776ServerboundDecoder wired = new Java776ServerboundDecoder();
+        JavaWireVersion wire = JavaWireVersion.forProtocol(778).orElseThrow();
+        wired.useWire(wire);
+        int playerAction = wire.serverboundId(JavaConnectionPhase.PLAY, "minecraft:player_action");
+        for (int[] row : new int[][] {{0, 0}, {2, 1}, {3, 2}, {6, 5}, {7, 8}, {8, 6}, {9, 7}}) {
+            JavaPacketWriter action = new JavaPacketWriter(64);
+            action.writeVarInt(playerAction).writeVarInt(row[0]).writeLong(0).writeByte(1).writeVarInt(3);
+            Serverbound decoded = wired.decode(JavaConnectionPhase.PLAY, action.toByteArray()).packet();
+            check(decoded instanceof PlayerAction read && read.action().ordinal() == row[1],
+                    "26.4 action " + row[0]);
+        }
+        JavaPacketWriter unknown = new JavaPacketWriter(64);
+        unknown.writeVarInt(playerAction).writeVarInt(10).writeLong(0).writeByte(1).writeVarInt(3);
+        expectProtocol(() -> wired.decode(JavaConnectionPhase.PLAY, unknown.toByteArray()), "action 10");
+    }
+
     private void joinGame777() throws Exception {
         Java776ClientboundEncoder wired = new Java776ClientboundEncoder(4096);
         wired.useWire(JavaWireVersion.forProtocol(777).orElseThrow());

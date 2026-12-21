@@ -14,8 +14,16 @@ public record SessionVerificationRequest(String username, String serverDigest, I
     private static final BigInteger MINIMUM_SHA1 = BigInteger.ONE.shiftLeft(159).negate();
     private static final BigInteger MAXIMUM_SHA1 = BigInteger.ONE.shiftLeft(159).subtract(BigInteger.ONE);
 
+    private static final Pattern KEY_DIGEST = Pattern.compile("[0-9A-V]{40}");
+
     public SessionVerificationRequest {
         username = JavaIdentityRules.requireUsername(username);
+        if (serverDigest == null || !KEY_DIGEST.matcher(serverDigest).matches()) {
+            requireSignedSha1(serverDigest);
+        }
+    }
+
+    private static void requireSignedSha1(String serverDigest) {
         if (serverDigest == null || !SIGNED_SHA1.matcher(serverDigest).matches()) {
             throw new IllegalArgumentException("serverDigest must be canonical signed lowercase SHA-1 hex");
         }

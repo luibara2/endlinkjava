@@ -102,7 +102,19 @@ public final class GenerateJavaWireRemap {
         for (String registry : STATIC_REGISTRIES) {
             List<String> from = staticEntries(fromRegistries, registry);
             List<String> to = staticEntries(toRegistries, registry);
+            if (registry.equals("minecraft:command_argument_type")) {
+                from = from.stream().map(entry -> to.contains(entry) ? entry
+                        : RENAMED_ARGUMENTS.getOrDefault(entry, entry)).toList();
+            }
             appendRegistry(text, registry, from, to);
+            if (registry.equals("minecraft:command_argument_type")) {
+                for (String split : SPLIT_ARGUMENTS) {
+                    if (to.contains(split)) {
+                        text.append("named ").append(registry).append(' ').append(split).append(' ')
+                                .append(to.indexOf(split)).append('\n');
+                    }
+                }
+            }
         }
 
         // Dynamic registries, by entry name. Their numbers are positions in what the configuration
@@ -116,9 +128,13 @@ public final class GenerateJavaWireRemap {
         // added between others, and every state after an insertion moves by the same amount.
         Map<String, Integer> fromStates = blockStates(fromReports.resolve("blocks.json"));
         Map<String, Integer> toStates = blockStates(toReports.resolve("blocks.json"));
+        Map<String, Integer> widened = widenedStates(toReports.resolve("blocks.json"));
         int[] map = new int[fromStates.size()];
         for (Map.Entry<String, Integer> state : fromStates.entrySet()) {
             Integer target = toStates.get(state.getKey());
+            if (target == null) {
+                target = widened.get(state.getKey());
+            }
             map[state.getValue()] = target == null ? -1 : target;
         }
         text.append("blockstates ").append(map.length).append(' ').append(toStates.size()).append('\n');
@@ -138,6 +154,42 @@ public final class GenerateJavaWireRemap {
         System.out.println("wrote " + output);
         System.out.println("size   " + bytes.length);
         System.out.println("sha256 " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+    }
+
+    private static final Map<String, String> RENAMED_ARGUMENTS = Map.of(
+            "brigadier:bool", "minecraft:bool",
+            "brigadier:float", "minecraft:float",
+            "brigadier:double", "minecraft:double",
+            "brigadier:integer", "minecraft:integer",
+            "brigadier:long", "minecraft:long",
+            "brigadier:string", "minecraft:word");
+
+    private static final List<String> SPLIT_ARGUMENTS = List.of("minecraft:quoted_string", "minecraft:greedy_string");
+
+    private static Map<String, Integer> widenedStates(Path report) throws IOException {
+        Map<String, Integer> states = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> block : object(Json.parse(read(report))).entrySet()) {
+            Map<String, Object> standard = null;
+            List<?> all = (List<?>) object(block.getValue()).get("states");
+            for (Object state : all) {
+                if (Boolean.TRUE.equals(object(state).get("default")) && object(state).get("properties") != null) {
+                    standard = object(object(state).get("properties"));
+                }
+            }
+            if (standard == null) {
+                continue;
+            }
+            for (String added : standard.keySet()) {
+                for (Object state : all) {
+                    TreeMap<String, Object> properties = new TreeMap<>(object(object(state).get("properties")));
+                    if (standard.get(added).equals(properties.remove(added))) {
+                        String key = block.getKey() + (properties.isEmpty() ? "" : properties.toString());
+                        states.put(key, ((Number) object(state).get("id")).intValue());
+                    }
+                }
+            }
+        }
+        return states;
     }
 
     private static void appendRegistry(StringBuilder text, String registry, List<String> from, List<String> to) {

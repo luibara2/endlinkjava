@@ -306,7 +306,7 @@ public final class Java776Facts {
         if (known != null) {
             return known;
         }
-        Java776Facts parsed = parse(wire.catalogResource(), wire.minecraftVersion(), wire.protocol());
+        Java776Facts parsed = parse(wire.catalogResource(), wire.dataVersion(), wire.dataProtocol());
         Java776Facts raced = OTHER_RELEASES.putIfAbsent(wire.protocol(), parsed);
         return raced == null ? parsed : raced;
     }
