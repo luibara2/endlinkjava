@@ -3318,12 +3318,14 @@ public final class PluginTestMain {
                 .isEmpty(), "a player already listed under the same name is not added twice");
         equal(3, roster.snapshot().size(), "and the roster still holds three");
 
-        BedrockTabList.Update renamed = roster.apply(
-                playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")));
-        equal(1, renamed.updated().size(), "a re-sent list entry with a new name changes the tab entry");
-        equal("Cool_Guy_42", renamed.updated().get(0).name(), "but not the profile name it is known by");
-        check(roster.apply(playerList(PlayerListPacket.Action.ADD, Map.of(gamertag, "§6Cool Guy 42§r VIP")))
-                .isEmpty(), "and the same name sent again changes nothing");
+        check(roster.apply(playerList(PlayerListPacket.Action.ADD,
+                        Map.of(gamertag, "§7[VIP]§r §6Cool Guy 42§r §7Money: §a$1,000"))).isEmpty(),
+                "a rank and money the backend adds to a listed name leave the tab list as it was");
+        equal("Cool Guy 42", BedrockTabList.plainName("§7[VIP+]§r §eCool Guy 42§r\n§7Money: §a$37"),
+                "the tab list keeps the gamertag alone");
+        equal("Cool Guy 42", BedrockTabList.plainName("[VIP+] [OWNER] Cool Guy 42 Money: $5"),
+                "however many rank tags come first");
+        equal("Steve", BedrockTabList.plainName("Steve"), "and a plain name stays as it is");
 
         UUID arriving = UUID.randomUUID();
         BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));

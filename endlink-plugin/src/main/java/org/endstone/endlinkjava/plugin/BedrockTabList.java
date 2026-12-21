@@ -199,7 +199,7 @@ final class BedrockTabList {
     private static TabListEntry translate(UUID playerId, String bedrockName) {
         String raw = bedrockName == null ? "" : bedrockName;
         String name = profileName(playerId, raw);
-        String drawn = raw.strip();
+        String drawn = plainName(raw);
         // A Java player elsewhere on this proxy is drawn in their own signed skin; see JavaProfileSkins.
         return new TabListEntry(playerId, name,
                 drawn.isEmpty() || drawn.equals(name) ? null : BedrockChatText.convert(drawn, null),
@@ -217,7 +217,7 @@ final class BedrockTabList {
      */
     static String profileName(UUID playerId, String bedrockName) {
         StringBuilder name = new StringBuilder(TabListEntry.MAX_NAME_CHARACTERS);
-        String stripped = withoutSectionCodes(bedrockName).strip();
+        String stripped = plainName(bedrockName);
         for (int index = 0; index < stripped.length()
                 && name.length() < TabListEntry.MAX_NAME_CHARACTERS; index++) {
             char character = stripped.charAt(index);
@@ -231,6 +231,35 @@ final class BedrockTabList {
         return candidate.chars().anyMatch(character -> character != '_')
                 ? candidate
                 : playerId.toString().substring(0, 8);
+    }
+
+    private static final java.util.regex.Pattern LEADING_TAG = java.util.regex.Pattern.compile("^\\[[^\\]]*\\]\\s*");
+
+    private static final java.util.regex.Pattern TRAILING_MONEY =
+            java.util.regex.Pattern.compile("\\s+Money:.*$", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * The gamertag alone. A backend may decorate the listed name with a rank in brackets and the
+     * player's money; those belong on the player's own name tag, and the tab list stays plain.
+     */
+    static String plainName(String bedrockName) {
+        if (bedrockName == null) {
+            return "";
+        }
+        String text = withoutSectionCodes(bedrockName);
+        int newline = text.indexOf('\n');
+        if (newline >= 0) {
+            text = text.substring(0, newline);
+        }
+        text = text.strip();
+        String plain = text;
+        String before;
+        do {
+            before = plain;
+            plain = LEADING_TAG.matcher(plain).replaceFirst("");
+        } while (!plain.equals(before));
+        plain = TRAILING_MONEY.matcher(plain).replaceFirst("").strip();
+        return plain.isEmpty() ? text : plain;
     }
 
     /** The text without the colour and formatting codes Bedrock writes into a name. */
