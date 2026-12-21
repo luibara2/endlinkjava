@@ -1900,6 +1900,7 @@ final class JavaPlaySession {
         }
         int centreX = centre.getX() >> 4;
         int centreZ = centre.getZ() >> 4;
+        moveCentreForJump(centreX, centreZ);
         int reach = JavaChunkView.publisherReach(publisher.getRadius());
         List<Long> distant;
         synchronized (sentColumns) {
@@ -1920,6 +1921,27 @@ final class JavaPlaySession {
         BedrockDimension bedrockDimension = dimension;
         if (bedrockDimension != null) {
             requestDeferredColumns(bedrockDimension);
+        }
+    }
+
+    private static final int CENTRE_JUMP_CHUNKS = 6;
+
+    private void moveCentreForJump(int centreX, int centreZ) {
+        long current;
+        synchronized (positionLock) {
+            current = centreChunk;
+        }
+        if (current == Long.MIN_VALUE) {
+            return;
+        }
+        int apart = Math.max(Math.abs(columnX(current) - centreX), Math.abs(columnZ(current) - centreZ));
+        if (apart < CENTRE_JUMP_CHUNKS) {
+            return;
+        }
+        try {
+            writeChunkCentre(centreX, centreZ);
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not move the Java client's chunk centre to a teleport: " + exception);
         }
     }
 
@@ -2876,6 +2898,17 @@ final class JavaPlaySession {
                 onGround = false;
                 horizontalCollision = false;
             }
+            if (onGround && y > VOID_RESCUE_FLOOR + 32) {
+                safeX = x;
+                safeY = y;
+                safeZ = z;
+                safeKnown = true;
+            }
+            if (safeKnown && y < VOID_RESCUE_FLOOR
+                    && System.nanoTime() - lastVoidRescueAt > VOID_RESCUE_INTERVAL_NANOS) {
+                lastVoidRescueAt = System.nanoTime();
+                voidRescue = new double[] {safeX, safeY, safeZ};
+            }
             // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
             handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
                     horizontalCollision, reportedKeys());
@@ -2890,8 +2923,24 @@ final class JavaPlaySession {
         if (letGo) {
             stopTheFlightGlide();
         }
+        double[] rescue = voidRescue;
+        if (rescue != null) {
+            voidRescue = null;
+            safeLog("EndlinkJava put a player who fell out of the world back at the last place they stood");
+            applyBackendPosition(rescue[0], rescue[1], rescue[2], null, null, Vector3f.ZERO, true,
+                    null, "void rescue");
+        }
         keepChunkCentre();
     }
+
+    private static final double VOID_RESCUE_FLOOR = -200.0;
+    private static final long VOID_RESCUE_INTERVAL_NANOS = 3_000_000_000L;
+    private double safeX;
+    private double safeY;
+    private double safeZ;
+    private boolean safeKnown;
+    private long lastVoidRescueAt;
+    private double[] voidRescue;
 
     private void reseatRider() {
         double[] seat = riding.seat();
@@ -6275,6 +6324,7 @@ final class JavaPlaySession {
         itemFrames.clear();
         emptyFrameBreak = null;
         timedBreak = null;
+        safeKnown = false;
         synchronized (sentColumns) {
             sentColumns.clear();
             hotColumns.clear();
