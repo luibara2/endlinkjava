@@ -154,7 +154,7 @@ public final class Java776ServerboundDecoder {
         int count = input.readVarInt();
         int itemId = -1;
         if (count > 0) {
-            itemId = input.readVarInt();
+            itemId = wire.itemTo776(input.readVarInt());
             input.readRemaining();
         }
         return new Java776Packets.SetCreativeSlot(slot, itemId, Math.max(0, count));

@@ -7762,6 +7762,9 @@ final class JavaPlaySession {
             requestId = legacyRequestId;
         }
         int count = Math.min(creative.count(), 64);
+        logOnce("creative pick " + creative.itemId(), "asks for creative item net id " + entry.getNetId() + " "
+                + (entry.getItem().getDefinition() == null ? "?" : entry.getItem().getDefinition().getIdentifier())
+                + " for java item " + creative.itemId() + " in slot " + creative.slot());
         ItemData result = entry.getItem().toBuilder().count(count).netId(0).build();
         frontend.sendToProxy(BedrockItemActions.request(requestId,
                 new org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action
