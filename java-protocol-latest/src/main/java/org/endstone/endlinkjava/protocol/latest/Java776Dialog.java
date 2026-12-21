@@ -6,10 +6,14 @@ package org.endstone.endlinkjava.protocol.latest;
 
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -37,12 +41,16 @@ public final class Java776Dialog {
     private static final int TAG_END = 0;
     private static final int TAG_BYTE = 1;
     private static final int TAG_INT = 3;
+    private static final int TAG_FLOAT = 5;
     private static final int TAG_STRING = 8;
     private static final int TAG_LIST = 9;
     private static final int TAG_COMPOUND = 10;
 
     /** How wide a button is drawn, which is the width the game's own dialogs use. */
     private static final int BUTTON_WIDTH = 150;
+    private static final int INPUT_WIDTH = 200;
+    private static final int TEXT_WIDTH = 300;
+    public static final int MAX_INPUTS = 128;
     /** The most buttons one dialog may carry, which is a bound on a backend rather than on Java. */
     public static final int MAX_BUTTONS = 128;
 
@@ -71,12 +79,55 @@ public final class Java776Dialog {
      * @param body     the line under the title, or null for a dialog that asks in its title alone
      * @param exit     the way out, whose action is also what an Escape produces
      */
+    public sealed interface Input {
+        String key();
+
+        Java776Text label();
+
+        record Text(String key, Java776Text label, String initial, int maxLength) implements Input {
+        }
+
+        record Toggle(String key, Java776Text label, boolean initial) implements Input {
+        }
+
+        record Choice(String key, Java776Text label, List<Java776Text> options, int initial) implements Input {
+            public Choice {
+                options = List.copyOf(options);
+                if (options.isEmpty() || initial < 0 || initial >= options.size()) {
+                    throw new IllegalArgumentException("a choice needs options and one of them chosen");
+                }
+            }
+        }
+
+        record Range(String key, Java776Text label, float start, float end, float step, float initial)
+                implements Input {
+            public Range {
+                if (!(start < end) || !(step > 0) || !(initial >= start) || !(initial <= end)) {
+                    throw new IllegalArgumentException("a range runs upwards and starts inside itself");
+                }
+            }
+        }
+    }
+
     public static byte[] multiAction(
             Java776Text title,
             Java776Text body,
             List<Button> buttons,
             Button exit
     ) throws JavaProtocolException {
+        return multiAction(title, body, List.of(), buttons, exit);
+    }
+
+    public static byte[] multiAction(
+            Java776Text title,
+            Java776Text body,
+            List<Input> inputs,
+            List<Button> buttons,
+            Button exit
+    ) throws JavaProtocolException {
+        if (inputs.size() > MAX_INPUTS) {
+            throw new IllegalArgumentException("a dialog carries at most " + MAX_INPUTS + " inputs");
+        }
         Objects.requireNonNull(title, "title");
         Objects.requireNonNull(buttons, "buttons");
         if (buttons.isEmpty() || buttons.size() > MAX_BUTTONS) {
@@ -85,23 +136,31 @@ public final class Java776Dialog {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(512);
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeByte(TAG_COMPOUND);    // the unnamed root every 776 packet carries NBT in
-            writeString(out, "type", "minecraft:multi_action");
+            boolean form = !inputs.isEmpty() && buttons.size() == 1 && exit != null;
+            writeString(out, "type", form ? "minecraft:confirmation" : "minecraft:multi_action");
             writeComponent(out, "title", title);
             if (body != null) {
                 writeBody(out, body);
+            }
+            if (!inputs.isEmpty()) {
+                writeInputs(out, inputs);
             }
             // A dialog that pauses must un-pause itself afterwards, and nothing on a server can
             // pause anyway; closing after the click is what a Bedrock form does.
             writeByte(out, "pause", 0);
             writeByte(out, "can_close_with_escape", 1);
             writeString(out, "after_action", "close");
+            if (form) {
+                writeNamedButton(out, "yes", buttons.get(0));
+                writeNamedButton(out, "no", exit);
+                out.writeByte(TAG_END);
+                return bytes.toByteArray();
+            }
             // One column, so the choices read as a list the way a Bedrock form's buttons do.
             writeInt(out, "columns", 1);
             writeButtons(out, "actions", buttons);
             if (exit != null) {
-                out.writeByte(TAG_COMPOUND);
-                out.writeUTF("exit_action");
-                writeButtonBody(out, exit);
+                writeNamedButton(out, "exit_action", exit);
             }
             out.writeByte(TAG_END);
         } catch (IOException exception) {
@@ -120,6 +179,82 @@ public final class Java776Dialog {
         out.writeByte(TAG_END);
     }
 
+    private static void writeInputs(DataOutputStream out, List<Input> inputs) throws IOException {
+        out.writeByte(TAG_LIST);
+        out.writeUTF("inputs");
+        out.writeByte(TAG_COMPOUND);
+        out.writeInt(inputs.size());
+        for (Input input : inputs) {
+            writeString(out, "key", input.key());
+            writeComponent(out, "label", input.label());
+            if (input instanceof Input.Text text) {
+                writeString(out, "type", "minecraft:text");
+                writeInt(out, "width", TEXT_WIDTH);
+                writeString(out, "initial", text.initial());
+                writeInt(out, "max_length", text.maxLength());
+            } else if (input instanceof Input.Toggle toggle) {
+                writeString(out, "type", "minecraft:boolean");
+                writeByte(out, "initial", toggle.initial() ? 1 : 0);
+            } else if (input instanceof Input.Choice choice) {
+                writeString(out, "type", "minecraft:single_option");
+                writeInt(out, "width", INPUT_WIDTH);
+                out.writeByte(TAG_LIST);
+                out.writeUTF("options");
+                out.writeByte(TAG_COMPOUND);
+                out.writeInt(choice.options().size());
+                for (int index = 0; index < choice.options().size(); index++) {
+                    writeString(out, "id", Integer.toString(index));
+                    writeComponent(out, "display", choice.options().get(index));
+                    writeByte(out, "initial", index == choice.initial() ? 1 : 0);
+                    out.writeByte(TAG_END);
+                }
+            } else if (input instanceof Input.Range range) {
+                writeString(out, "type", "minecraft:number_range");
+                writeInt(out, "width", INPUT_WIDTH);
+                writeFloat(out, "start", range.start());
+                writeFloat(out, "end", range.end());
+                writeFloat(out, "step", range.step());
+                writeFloat(out, "initial", range.initial());
+            }
+            out.writeByte(TAG_END);
+        }
+    }
+
+    private static void writeFloat(DataOutputStream out, String name, float value) throws IOException {
+        out.writeByte(TAG_FLOAT);
+        out.writeUTF(name);
+        out.writeFloat(value);
+    }
+
+    public static Map<String, Object> readAnswers(byte[] payload) throws JavaProtocolException {
+        Map<String, Object> answers = new HashMap<>();
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            if (payload.length == 0 || in.readByte() != TAG_COMPOUND) {
+                return answers;
+            }
+            for (int tag = in.readByte(); tag != TAG_END; tag = in.readByte()) {
+                String key = in.readUTF();
+                Object value = switch (tag) {
+                    case TAG_BYTE -> in.readByte();
+                    case 2 -> in.readShort();
+                    case TAG_INT -> in.readInt();
+                    case 4 -> in.readLong();
+                    case TAG_FLOAT -> in.readFloat();
+                    case 6 -> in.readDouble();
+                    case TAG_STRING -> in.readUTF();
+                    default -> throw new JavaProtocolException("a dialog answer of tag " + tag);
+                };
+                answers.put(key, value);
+                if (answers.size() > MAX_INPUTS) {
+                    throw new JavaProtocolException("too many dialog answers");
+                }
+            }
+            return answers;
+        } catch (IOException exception) {
+            throw new JavaProtocolException("Malformed dialog answers", exception);
+        }
+    }
+
     private static void writeButtons(DataOutputStream out, String name, List<Button> buttons)
             throws IOException {
         out.writeByte(TAG_LIST);
@@ -132,6 +267,12 @@ public final class Java776Dialog {
     }
 
     /** One button's fields and its terminator, without the tag header a caller has written. */
+    private static void writeNamedButton(DataOutputStream out, String name, Button button) throws IOException {
+        out.writeByte(TAG_COMPOUND);
+        out.writeUTF(name);
+        writeButtonBody(out, button);
+    }
+
     private static void writeButtonBody(DataOutputStream out, Button button) throws IOException {
         writeComponent(out, "label", button.label());
         if (button.tooltip() != null) {

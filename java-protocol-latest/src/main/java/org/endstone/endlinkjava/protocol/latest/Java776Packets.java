@@ -2,6 +2,7 @@ package org.endstone.endlinkjava.protocol.latest;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -452,15 +453,19 @@ public final class Java776Packets {
      * <p>{@code id} is whatever the dialog's button named, so it is the answer itself rather than a
      * reference to one - which is what lets a dialog be shown without keeping anything about it.
      *
-     * <p>The payload a button may also carry is read and dropped: it is where a dialog's input
-     * controls put their values, and nothing here asks for any.
+     * <p>The payload is where a dialog's input controls put their values, each under its own key.
      */
-    public record CustomClickAction(String id) implements Serverbound {
+    public record CustomClickAction(String id, Map<String, Object> answers) implements Serverbound {
         /** {@code ByteBufCodecs.lengthPrefixed(65536)}, which is what the packet's own codec allows. */
         public static final int MAX_PAYLOAD_BYTES = 65_536;
 
+        public CustomClickAction(String id) {
+            this(id, Map.of());
+        }
+
         public CustomClickAction {
             Objects.requireNonNull(id, "id");
+            answers = Map.copyOf(answers);
         }
     }
 

@@ -9,6 +9,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.Comman
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.Particle;
+import org.endstone.endlinkjava.protocol.latest.Java776Dialog;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets.LoginProfile;
 import org.endstone.endlinkjava.protocol.latest.Java776Text;
 import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
@@ -123,6 +124,17 @@ public final class ProtocolSweep {
                 }
             }
         }
+        Java776Text word = Java776Text.literal("x");
+        List<Java776Dialog.Input> inputs = List.of(
+                new Java776Dialog.Input.Text("e0", word, "a", 16),
+                new Java776Dialog.Input.Toggle("e1", word, true),
+                new Java776Dialog.Input.Choice("e2", word, List.of(word, word), 1),
+                new Java776Dialog.Input.Range("e3", word, 0F, 10F, 2F, 4F));
+        List<Java776Dialog.Button> submit = List.of(new Java776Dialog.Button(word, word, "a:b"));
+        line("C", "menu dialog", encoder.showDialog(
+                Java776Dialog.multiAction(word, word, submit, submit.get(0))));
+        line("C", "form dialog", encoder.showDialog(
+                Java776Dialog.multiAction(word, word, inputs, submit, submit.get(0))));
         line("C", "commands", encoder.commands(List.of(CommandNode.root(List.of(1, 2)),
                 CommandNode.literal("first", true, List.of()), CommandNode.alias("second", false, 1))));
 

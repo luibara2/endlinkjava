@@ -863,6 +863,7 @@ final class JavaPlaySession {
     private int openFormId;
     /** Whether that form's answer is a yes/no rather than a button index. */
     private boolean openFormIsModal;
+    private BedrockForms.CustomForm openCustomForm;
     /** How many of the window's slots are buttons, the rest being the player's own inventory. */
     private int openFormButtons;
     /**
@@ -11559,6 +11560,11 @@ final class JavaPlaySession {
      * {@link BedrockForms} for the reading and {@link Java776Dialog} for the writing.
      */
     private void onBackendForm(ModalFormRequestPacket form) {
+        Optional<BedrockForms.CustomForm> custom = BedrockForms.readCustomForm(form.getFormData());
+        if (custom.isPresent()) {
+            showCustomForm(form.getFormId(), custom.get());
+            return;
+        }
         Optional<BedrockForms.Menu> menu = BedrockForms.readMenu(form.getFormData());
         if (menu.isEmpty()) {
             // A dialogue of text fields and sliders rather than a list of choices. Answering it as
@@ -11577,6 +11583,7 @@ final class JavaPlaySession {
         synchronized (bedrockLock) {
             openFormId = form.getFormId();
             openFormIsModal = BedrockForms.isModal(form.getFormData());
+            openCustomForm = null;
         }
         try {
             channel.write(encoder.showDialog(Java776Dialog.multiAction(
@@ -11607,6 +11614,54 @@ final class JavaPlaySession {
      * whole thing through instead leaves the newline in the middle of the label, which a Java client
      * draws as an unknown-character box.
      */
+    private void showCustomForm(int formId, BedrockForms.CustomForm form) {
+        StringBuilder notes = new StringBuilder();
+        List<Java776Dialog.Input> inputs = new ArrayList<>();
+        for (int index = 0; index < form.elements().size(); index++) {
+            BedrockForms.Element element = form.elements().get(index);
+            String key = BedrockForms.CustomForm.key(index);
+            Java776Text label = BedrockChatText.convert(element.label().replace('\n', ' '), null);
+            switch (element.kind()) {
+                case NOTE, FIXED -> {
+                    if (!element.label().isBlank()) {
+                        notes.append(notes.isEmpty() ? "" : "\n").append(element.label()).append("\u00a7r");
+                    }
+                }
+                case TEXT -> inputs.add(new Java776Dialog.Input.Text(key,
+                        element.hint().isBlank() ? label : BedrockChatText.convert(
+                                element.label().replace('\n', ' ') + " \u00a7r\u00a77("
+                                        + element.hint().replace('\n', ' ') + "\u00a7r\u00a77)", null),
+                        (String) element.initial(), BedrockForms.MAX_TEXT_CHARACTERS));
+                case TOGGLE -> inputs.add(new Java776Dialog.Input.Toggle(key, label, (Boolean) element.initial()));
+                case CHOICE -> inputs.add(new Java776Dialog.Input.Choice(key, label,
+                        element.options().stream()
+                                .map(option -> BedrockChatText.convert(option.replace('\n', ' '), null)).toList(),
+                        (Integer) element.initial()));
+                case RANGE -> inputs.add(new Java776Dialog.Input.Range(key, label, element.start(),
+                        element.end(), element.step(), (Float) element.initial()));
+            }
+        }
+        synchronized (bedrockLock) {
+            openFormId = formId;
+            openFormIsModal = false;
+            openCustomForm = form;
+        }
+        try {
+            channel.write(encoder.showDialog(Java776Dialog.multiAction(
+                    BedrockChatText.convert(form.title().isBlank() ? "Menu" : form.title(), null),
+                    notes.isEmpty() ? null : BedrockChatText.convert(notes.toString(), null),
+                    inputs,
+                    List.of(new Java776Dialog.Button(
+                            BedrockChatText.convert(form.submit().replace('\n', ' '), null),
+                            FORM_ACTION + formId + "/0")),
+                    new Java776Dialog.Button(BedrockChatText.convert("Close", null),
+                            FORM_ACTION + formId + "/" + FORM_CANCEL))));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not show a backend form: " + exception);
+            answerForm(formId, null);
+        }
+    }
+
     private static Java776Dialog.Button button(String label, String actionId) {
         String text = label == null || label.isBlank() ? " " : label;
         int newline = text.indexOf('\n');
@@ -11647,6 +11702,7 @@ final class JavaPlaySession {
         }
         String choice = rest.substring(slash + 1);
         boolean modal;
+        BedrockForms.CustomForm custom;
         synchronized (bedrockLock) {
             if (openFormId != formId) {
                 // An answer to a form the backend has already withdrawn, or a second answer to one
@@ -11655,9 +11711,15 @@ final class JavaPlaySession {
             }
             openFormId = 0;
             modal = openFormIsModal;
+            custom = openCustomForm;
+            openCustomForm = null;
         }
         if (FORM_CANCEL.equals(choice)) {
             answerForm(formId, null);
+            return;
+        }
+        if (custom != null) {
+            answerForm(formId, custom.answer(click.answers()));
             return;
         }
         int button;

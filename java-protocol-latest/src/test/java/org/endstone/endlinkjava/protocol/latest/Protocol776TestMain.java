@@ -113,6 +113,7 @@ public final class Protocol776TestMain {
         test("26.3 is renumbered by name, and agrees with its own catalog", this::wireRenumbering777);
         test("26.4 and 26.4.1 are renumbered by name", this::wireRenumbering778);
         test("26.4's layouts", this::layouts778);
+        test("dialog inputs and their answers", this::dialogInputs);
         test("26.4's cancelled item use and shifted player actions", this::serverbound778);
         test("a 26.3 join writes its game modes the 26.3 way", this::joinGame777);
         test("a 26.3 entity position is a linear path with no delta", this::entityPositionSync777);
@@ -1842,6 +1843,39 @@ public final class Protocol776TestMain {
         equal(42, wire.registryId("minecraft:command_argument_type", "minecraft:quoted_string"), "quoted string");
         equal(62, wire.map("minecraft:command_argument_type", 5), "a word");
         equal(24, wire.map("minecraft:command_argument_type", 3), "an integer");
+    }
+
+    private void dialogInputs() throws Exception {
+        Java776Text label = Java776Text.literal("x");
+        byte[] nbt = Java776Dialog.multiAction(label, null, List.of(
+                new Java776Dialog.Input.Text("e0", label, "a", 16),
+                new Java776Dialog.Input.Toggle("e1", label, true),
+                new Java776Dialog.Input.Choice("e2", label, List.of(label, label), 1),
+                new Java776Dialog.Input.Range("e3", label, 0F, 10F, 2F, 4F)),
+                List.of(new Java776Dialog.Button(label, "a:b")), null);
+        String text = new String(nbt, StandardCharsets.ISO_8859_1);
+        for (String part : List.of("minecraft:text", "minecraft:boolean", "minecraft:single_option",
+                "minecraft:number_range", "max_length", "options", "step")) {
+            check(text.contains(part), "the dialog carries " + part);
+        }
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        out.writeByte(10);
+        out.writeByte(8);
+        out.writeUTF("e0");
+        out.writeUTF("typed");
+        out.writeByte(1);
+        out.writeUTF("e1");
+        out.writeByte(1);
+        out.writeByte(5);
+        out.writeUTF("e3");
+        out.writeFloat(6F);
+        out.writeByte(0);
+        equal(Map.of("e0", "typed", "e1", (byte) 1, "e3", 6F), Java776Dialog.readAnswers(bytes.toByteArray()),
+                "the values under their keys");
+        equal(Map.of(), Java776Dialog.readAnswers(new byte[] {0}), "a button that carries nothing");
+        expectProtocol(() -> Java776Dialog.readAnswers(new byte[] {10, 8, 0}), "a truncated answer");
+        expectProtocol(() -> Java776Dialog.readAnswers(new byte[] {10, 9, 0, 0}), "a nested list");
     }
 
     private void serverbound778() throws Exception {

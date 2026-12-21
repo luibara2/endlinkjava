@@ -322,6 +322,7 @@ public final class PluginTestMain {
         test("absolute login deadline interrupts session verification", this::authenticationDeadline);
         test("online login uses canonical identity and direct Endlink frontend", this::authenticatedBridge);
         test("a 26.4 client logs in through the key exchange", this::keyExchangeLogin);
+        test("a custom form is drawn and answered in its own order", this::customForms);
         test("session verification failure is encrypted and fail closed", this::authenticationFailure);
         test("missing finish-configuration acknowledgment closes the session",
                 this::configurationAcknowledgmentTimeout);
@@ -8482,6 +8483,35 @@ public final class PluginTestMain {
                     "two movement packets and one tick_end are one input tick, not three - the"
                             + " backend runs the player's physics on the count of these");
         }
+    }
+
+    private void customForms() throws Exception {
+        String json = """
+                {"type":"custom_form","title":"Auction","submit":"List it","content":[
+                {"type":"label","text":"Choose"},
+                {"type":"input","text":"Price","placeholder":"100","default":"5"},
+                {"type":"toggle","text":"Notify","default":true},
+                {"type":"dropdown","text":"Days","options":["1","3","7"],"default":1},
+                {"type":"step_slider","text":"Size","steps":["s","m"]},
+                {"type":"slider","text":"Amount","min":1,"max":64,"step":1,"default":10},
+                {"type":"slider","text":"Same","min":3,"max":3},
+                {"type":"dropdown","text":"None","options":[]},
+                {"type":"divider"}]}""";
+        BedrockForms.CustomForm form = BedrockForms.readCustomForm(json).orElseThrow();
+        equal("Auction", form.title(), "title");
+        equal("List it", form.submit(), "submit button");
+        equal("[null,\"5\",true,1,0,10,3,0,null]", form.answer(Map.of()), "untouched, everything keeps its default");
+        equal("[null,\"a \\\"b\\\\\\u000a\",false,2,1,64,3,0,null]", form.answer(Map.of(
+                "e1", "a \"b\\\n", "e2", (byte) 0, "e3", "2", "e4", "1", "e5", 64F)), "answers in form order");
+        equal("[null,\"5\",true,1,0,64,3,0,null]", form.answer(Map.of(
+                "e1", 7, "e3", "99", "e4", "-1", "e5", 1e30F, "e8", "x")), "nothing outside what was offered");
+        equal("[null,\"5\",true,1,0,10,3,0,null]", form.answer(Map.of(
+                "e3", "\u0663", "e5", Float.NaN)), "nor anything that is not a number");
+        equal(BedrockForms.MAX_TEXT_CHARACTERS + 2,
+                BedrockForms.readCustomForm("{\"type\":\"custom_form\",\"content\":[{\"type\":\"input\"}]}")
+                        .orElseThrow().answer(Map.of("e0", "x".repeat(60_000))).length() - 2,
+                "typed text is cut at what the field allows");
+        check(BedrockForms.readCustomForm("{\"type\":\"form\",\"buttons\":[]}").isEmpty(), "a menu is not one");
     }
 
     /**

@@ -442,8 +442,7 @@ public final class Java776ServerboundDecoder {
         String id = input.readString(MAX_IDENTIFIER_CHARACTERS);
         int payload = count(
                 input.readVarInt(), CustomClickAction.MAX_PAYLOAD_BYTES, "dialog payload bytes");
-        input.readBytes(payload);
-        return new CustomClickAction(id);
+        return new CustomClickAction(id, Java776Dialog.readAnswers(input.readBytes(payload)));
     }
 
     /**

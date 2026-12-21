@@ -61,6 +61,168 @@ final class BedrockForms {
      * All three end the same way - the player is not shown something made up, and the backend is
      * told the form was dismissed.
      */
+    enum Kind { NOTE, TEXT, TOGGLE, CHOICE, RANGE, FIXED }
+
+    static final int MAX_ELEMENTS = 100;
+    static final int MAX_OPTIONS = 512;
+    static final int MAX_TEXT_CHARACTERS = 1_024;
+
+    record Element(Kind kind, String label, String hint, List<String> options, Object initial,
+            float start, float end, float step) {
+        Element {
+            options = List.copyOf(options);
+        }
+
+        static Element note(String label) {
+            return new Element(Kind.NOTE, label, "", List.of(), null, 0, 0, 0);
+        }
+
+        static Element fixed(String label, Object value) {
+            return new Element(Kind.FIXED, label, "", List.of(), value, 0, 0, 0);
+        }
+    }
+
+    record CustomForm(String title, String submit, List<Element> elements) {
+        CustomForm {
+            elements = List.copyOf(elements);
+        }
+
+        String answer(java.util.Map<String, Object> given) {
+            StringBuilder json = new StringBuilder("[");
+            for (int index = 0; index < elements.size(); index++) {
+                if (index > 0) {
+                    json.append(',');
+                }
+                appendAnswer(json, elements.get(index), given.get(key(index)));
+            }
+            return json.append(']').toString();
+        }
+
+        static String key(int index) {
+            return "e" + index;
+        }
+    }
+
+    private static void appendAnswer(StringBuilder json, Element element, Object given) {
+        Object initial = element.initial();
+        switch (element.kind()) {
+            case NOTE -> json.append("null");
+            case FIXED -> json.append(number(((Number) initial).doubleValue()));
+            case TEXT -> {
+                String text = given instanceof String typed ? typed : (String) initial;
+                appendString(json, text.length() <= MAX_TEXT_CHARACTERS
+                        ? text : text.substring(0, MAX_TEXT_CHARACTERS));
+            }
+            case TOGGLE -> json.append(given instanceof Number flag
+                    ? flag.intValue() != 0 : given instanceof String word
+                    ? Boolean.parseBoolean(word) : (Boolean) initial);
+            case CHOICE -> {
+                int chosen = (Integer) initial;
+                if (given instanceof String id && id.length() <= 4 && !id.isEmpty()
+                        && id.chars().allMatch(digit -> digit >= '0' && digit <= '9')
+                        && Integer.parseInt(id) < element.options().size()) {
+                    chosen = Integer.parseInt(id);
+                }
+                json.append(chosen);
+            }
+            case RANGE -> {
+                float value = given instanceof Number number && Float.isFinite(number.floatValue())
+                        ? number.floatValue() : (Float) initial;
+                double steps = Math.round((Math.max(element.start(), Math.min(element.end(), value))
+                        - element.start()) / (double) element.step());
+                json.append(number(Math.min(element.end(), element.start() + steps * element.step())));
+            }
+        }
+    }
+
+    private static String number(double value) {
+        double rounded = Math.round(value * 10_000.0) / 10_000.0;
+        return rounded == Math.rint(rounded) && Math.abs(rounded) < 1e15
+                ? Long.toString((long) rounded) : Double.toString(rounded);
+    }
+
+    private static void appendString(StringBuilder json, String text) {
+        json.append('"');
+        for (int at = 0; at < text.length(); at++) {
+            char next = text.charAt(at);
+            if (next == '"' || next == '\\') {
+                json.append('\\').append(next);
+            } else if (next < 0x20 || next == 0x7f || Character.isSurrogate(next)) {
+                json.append(String.format("\\u%04x", (int) next));
+            } else {
+                json.append(next);
+            }
+        }
+        json.append('"');
+    }
+
+    static Optional<CustomForm> readCustomForm(String json) {
+        if (json == null || json.length() > MAX_JSON_CHARACTERS) {
+            return Optional.empty();
+        }
+        Object parsed;
+        try {
+            parsed = new Json(json).readDocument();
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+        if (!(parsed instanceof java.util.Map<?, ?> form) || !"custom_form".equals(asString(form.get("type")))
+                || !(form.get("content") instanceof List<?> content) || content.size() > MAX_ELEMENTS) {
+            return Optional.empty();
+        }
+        List<Element> elements = new ArrayList<>(content.size());
+        for (Object entry : content) {
+            elements.add(entry instanceof java.util.Map<?, ?> fields ? readElement(fields) : Element.note(""));
+        }
+        String submit = label(form.get("submit"));
+        return Optional.of(new CustomForm(label(form.get("title")), submit.isBlank() ? "Submit" : submit,
+                elements));
+    }
+
+    private static Element readElement(java.util.Map<?, ?> fields) {
+        String type = String.valueOf(asString(fields.get("type")));
+        String text = label(fields.get("text"));
+        Object chosen = fields.get("default");
+        return switch (type) {
+            case "input" -> new Element(Kind.TEXT, text, label(fields.get("placeholder")), List.of(),
+                    chosen == null ? "" : label(chosen), 0, 0, 0);
+            case "toggle" -> new Element(Kind.TOGGLE, text, "", List.of(), Boolean.TRUE.equals(chosen), 0, 0, 0);
+            case "dropdown", "step_slider" -> {
+                List<String> options = new ArrayList<>();
+                Object listed = fields.get(type.equals("dropdown") ? "options" : "steps");
+                if (listed instanceof List<?> values) {
+                    for (Object value : values) {
+                        if (options.size() < MAX_OPTIONS) {
+                            options.add(label(value));
+                        }
+                    }
+                }
+                int initial = chosen instanceof Number number ? number.intValue() : 0;
+                yield options.isEmpty()
+                        ? Element.fixed(text, 0)
+                        : new Element(Kind.CHOICE, text, "", options,
+                                initial < 0 || initial >= options.size() ? 0 : initial, 0, 0, 0);
+            }
+            case "slider" -> {
+                float start = decimal(fields.get("min"), 0F);
+                float end = decimal(fields.get("max"), 100F);
+                float step = decimal(fields.get("step"), 1F);
+                if (!(start < end)) {
+                    yield Element.fixed(text, start);
+                }
+                yield new Element(Kind.RANGE, text, "", List.of(),
+                        Math.max(start, Math.min(end, decimal(chosen, start))), start, end,
+                        step > 0 ? Math.min(step, end - start) : 1F);
+            }
+            default -> Element.note(text);
+        };
+    }
+
+    private static float decimal(Object value, float otherwise) {
+        return value instanceof Number number && Float.isFinite(number.floatValue())
+                ? number.floatValue() : otherwise;
+    }
+
     static Optional<Menu> readMenu(String json) {
         if (json == null || json.length() > MAX_JSON_CHARACTERS) {
             return Optional.empty();
@@ -95,6 +257,10 @@ final class BedrockForms {
                 }
                 Object kind = button.get("type");
                 if (kind != null && !"button".equals(asString(kind))) {
+                    String note = label(button.get("text"));
+                    if (!note.isBlank()) {
+                        content = content.isBlank() ? note : content + "\n" + note;
+                    }
                     continue;
                 }
                 buttons.add(label(button.get("text")));
