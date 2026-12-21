@@ -435,6 +435,15 @@ public final class PluginTestMain {
         test("an item Bedrock never flattened is drawn rather than dropped",
                 this::bedrockItemsWithAVariantInTheirDamage);
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
+        test("terrain sent ahead of a teleport survives the old place's movement",
+                this::terrainAheadOfATeleportIsKept);
+        test("movement from before a teleport does not undo it",
+                this::staleMovementDoesNotUndoATeleport);
+        test("a column sent again while it is being asked for is asked for again",
+                this::repeatedColumnIsAskedForAgain);
+        test("a column the backend could not find is not drawn as air",
+                this::missingColumnIsNotAir);
+        test("a column request nobody answers is made again", this::unansweredColumnIsAskedForAgain);
         test("the view follows the client, the cap and the backend's grant",
                 this::viewRadiusFollowsClientCapAndGrant);
         test("a packed column reads and changes as the one it was made from",
@@ -7427,6 +7436,189 @@ public final class PluginTestMain {
         }
     }
 
+    private interface JoinedTest {
+        void run(RecordingAcceptor acceptor, Client client) throws Exception;
+    }
+
+    private void whileJoined(JoinedTest body) throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+            PlayStatusPacket spawn = new PlayStatusPacket();
+            spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+            acceptor.transport.get().sendToFrontend(spawn);
+            awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            body.run(acceptor, client);
+        }
+    }
+
+    private static void publish(RecordingAcceptor acceptor, int blockX, int blockZ) {
+        NetworkChunkPublisherUpdatePacket publisher = new NetworkChunkPublisherUpdatePacket();
+        publisher.setPosition(Vector3i.from(blockX, 64, blockZ));
+        publisher.setRadius(128);
+        acceptor.transport.get().sendToFrontend(publisher);
+    }
+
+    private static void offerColumn(RecordingAcceptor acceptor, int chunkX, int chunkZ) {
+        LevelChunkPacket column = new LevelChunkPacket();
+        column.setChunkX(chunkX);
+        column.setChunkZ(chunkZ);
+        column.setRequestSubChunks(true);
+        column.setData(Unpooled.buffer(0));
+        acceptor.transport.get().sendToFrontend(column);
+    }
+
+    private static void answerColumn(RecordingAcceptor acceptor, SubChunkRequestPacket request,
+            SubChunkRequestResult result) {
+        SubChunkPacket reply = new SubChunkPacket();
+        reply.setCenterPosition(request.getSubChunkPosition());
+        reply.setDimension(request.getDimension());
+        for (Vector3i offset : request.getPositionOffsets()) {
+            SubChunkData section = new SubChunkData();
+            section.setPosition(offset);
+            section.setResult(result);
+            reply.getSubChunks().add(section);
+        }
+        acceptor.transport.get().sendToFrontend(reply);
+    }
+
+    private static List<byte[]> readFor(Client client, long millis) throws Exception {
+        List<byte[]> seen = new java.util.ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        while (System.nanoTime() < deadline) {
+            if (client.socket.getInputStream().available() > 0) {
+                seen.add(client.read(FRAME_BYTES));
+            } else {
+                Thread.sleep(5);
+            }
+        }
+        return seen;
+    }
+
+    private static List<String> centresAndUnloads(List<byte[]> packets) throws Exception {
+        List<String> seen = new java.util.ArrayList<>();
+        for (byte[] packet : packets) {
+            JavaPacketReader reader = new JavaPacketReader(packet);
+            int id = reader.readVarInt();
+            if (id == 0x5e) {
+                seen.add("centre " + reader.readVarInt() + " " + reader.readVarInt());
+            } else if (id == 0x25) {
+                int z = reader.readInt();
+                seen.add("unload " + reader.readInt() + " " + z);
+            }
+        }
+        return seen;
+    }
+
+    private void terrainAheadOfATeleportIsKept() throws Exception {
+        whileJoined((acceptor, client) -> {
+            publish(acceptor, 1600, 1600);
+            client.send(positionRotation(17.5, 100.0, 0.5, 0F, 0F, true), FRAME_BYTES);
+            offerColumn(acceptor, 100, 100);
+            answerColumn(acceptor, awaitColumnRequest(acceptor, 100, 100),
+                    SubChunkRequestResult.SUCCESS_ALL_AIR);
+            client.send(positionRotation(18.5, 100.0, 0.5, 0F, 0F, true), FRAME_BYTES);
+            List<byte[]> before = readFor(client, 700);
+            equal(List.of("centre 1 0"), centresAndUnloads(before),
+                    "the client keeps the world it is standing in until the teleport");
+            equal(0L, columnsIn(before), "and is not sent terrain it would throw away");
+            acceptor.transport.get().sendToFrontend(teleportTo(1600.5F, 1600.5F));
+            List<byte[]> landed = readFor(client, 700);
+            equal(List.of("centre 100 100"), centresAndUnloads(landed), "the teleport moves the centre");
+            equal(1L, columnsIn(landed), "and the terrain sent ahead of it follows");
+            client.send(teleportConfirm(2), FRAME_BYTES);
+            client.send(positionRotation(1618.5, 100.0, 1600.5, 0F, 0F, true), FRAME_BYTES);
+            equal(List.of("centre 101 100"), centresAndUnloads(readFor(client, 400)),
+                    "after which the centre follows the player again");
+        });
+    }
+
+    private static long columnsIn(List<byte[]> packets) throws Exception {
+        long columns = 0;
+        for (byte[] packet : packets) {
+            if (new JavaPacketReader(packet).readVarInt() == 0x2d) {
+                columns++;
+            }
+        }
+        return columns;
+    }
+
+    private static SubChunkRequestPacket awaitColumnRequest(
+            RecordingAcceptor acceptor, int chunkX, int chunkZ) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < deadline) {
+            if (acceptor.connection.sent.poll(250, TimeUnit.MILLISECONDS)
+                            instanceof SubChunkRequestPacket request
+                    && request.getSubChunkPosition().equals(Vector3i.from(chunkX, 0, chunkZ))) {
+                return request;
+            }
+        }
+        throw new AssertionError("column " + chunkX + " " + chunkZ + " was not asked for");
+    }
+
+    private static MovePlayerPacket teleportTo(float x, float z) {
+        MovePlayerPacket move = new MovePlayerPacket();
+        move.setRuntimeEntityId(42L);
+        move.setPosition(Vector3f.from(x, 101.62F, z));
+        move.setRotation(Vector3f.ZERO);
+        move.setMode(MovePlayerPacket.Mode.TELEPORT);
+        return move;
+    }
+
+    private void staleMovementDoesNotUndoATeleport() throws Exception {
+        whileJoined((acceptor, client) -> {
+            acceptor.transport.get().sendToFrontend(teleportTo(1600.5F, 1600.5F));
+            JavaPacketReader centre = new JavaPacketReader(readUntil(client, 0x5e));
+            equal(100, centre.readVarInt(), "the centre follows the teleport");
+            client.send(positionRotation(17.5, 100.0, 0.5, 0F, 0F, true), FRAME_BYTES);
+            equal(List.of(), centresAndUnloads(readFor(client, 400)),
+                    "a position sent before the client saw the teleport is not where the player is");
+            client.send(teleportConfirm(2), FRAME_BYTES);
+            client.send(positionRotation(1618.5, 100.0, 1600.5, 0F, 0F, true), FRAME_BYTES);
+            equal(List.of("centre 101 100"), centresAndUnloads(readFor(client, 400)),
+                    "one sent after confirming it is");
+        });
+    }
+
+    private void repeatedColumnIsAskedForAgain() throws Exception {
+        whileJoined((acceptor, client) -> {
+            offerColumn(acceptor, 1, 0);
+            SubChunkRequestPacket first =
+                    awaitPacket(acceptor, SubChunkRequestPacket.class, "the first request");
+            offerColumn(acceptor, 1, 0);
+            Thread.sleep(150);
+            answerColumn(acceptor, first, SubChunkRequestResult.SUCCESS_ALL_AIR);
+            awaitColumnRequest(acceptor, 1, 0);
+        });
+    }
+
+    private void missingColumnIsNotAir() throws Exception {
+        whileJoined((acceptor, client) -> {
+            offerColumn(acceptor, 1, 0);
+            answerColumn(acceptor, awaitPacket(acceptor, SubChunkRequestPacket.class, "the request"),
+                    SubChunkRequestResult.CHUNK_NOT_FOUND);
+            for (byte[] packet : readFor(client, 300)) {
+                check(new JavaPacketReader(packet).readVarInt() != 0x2d,
+                        "a column the backend does not have is not sent as an empty one");
+            }
+            awaitColumnRequest(acceptor, 1, 0);
+        });
+    }
+
+    private void unansweredColumnIsAskedForAgain() throws Exception {
+        whileJoined((acceptor, client) -> {
+            offerColumn(acceptor, 1, 0);
+            awaitPacket(acceptor, SubChunkRequestPacket.class, "the request");
+            awaitColumnRequest(acceptor, 1, 0);
+        });
+    }
+
     private void viewRadiusFollowsClientCapAndGrant() {
         JavaChunkView view = new JavaChunkView(12, 32);
         equal(12, view.wanted(), "the cap bounds what is asked for");
@@ -7526,7 +7718,7 @@ public final class PluginTestMain {
 
             deliverAirColumn(acceptor, client, -1, 2);
             NetworkChunkPublisherUpdatePacket publisher = new NetworkChunkPublisherUpdatePacket();
-            publisher.setPosition(Vector3i.from(1600, 64, 1600));
+            publisher.setPosition(Vector3i.from(80, 64, 32));
             publisher.setRadius(64);
             acceptor.transport.get().sendToFrontend(publisher);
             JavaPacketReader forgotten = new JavaPacketReader(readUntil(client, 0x25));

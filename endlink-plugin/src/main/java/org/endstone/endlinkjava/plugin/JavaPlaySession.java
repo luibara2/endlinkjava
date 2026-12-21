@@ -770,6 +770,28 @@ final class JavaPlaySession {
     /** Columns the backend has sent that are waiting for a request slot. */
     private final Deque<ColumnRequest> deferredColumns = new ArrayDeque<>();
 
+    private static final long COLUMN_TEND_NANOS = 50_000_000L;
+    private static final long COLUMN_ANSWER_NANOS = 3_000_000_000L;
+    private static final long COLUMN_MISSING_NANOS = 1_000_000_000L;
+    private static final long COLUMN_RETRY_NANOS = 250_000_000L;
+    private static final long COLUMN_RETRY_LONGEST_NANOS = 60_000_000_000L;
+    private static final int COLUMN_ATTEMPTS = 6;
+    private static final long LATENCY_HOLD_NANOS = 2_000_000_000L;
+    private static final double STALE_POSITION_BLOCKS = 8.0;
+    private static final long STALE_POSITION_NANOS = 5_000_000_000L;
+
+    private record ColumnRetry(long at, int attempts) {
+    }
+
+    private record HeldLatency(long timestamp, long deadline) {
+    }
+
+    private final Map<Long, ColumnRetry> columnRetries = new LinkedHashMap<>();
+    private final Deque<HeldLatency> heldLatency = new ArrayDeque<>();
+    private volatile boolean columnsAreRequested;
+    private long columnsTendedAt;
+    private long teleportSentAt;
+
     /** One column still to be asked for, once there is room in flight for it. */
     private record ColumnRequest(int chunkX, int chunkZ) {
     }
@@ -1414,7 +1436,8 @@ final class JavaPlaySession {
             // reads only the inline sections therefore renders an empty world - a sky, a hotbar and
             // nothing to stand on - which looks like a broken chunk encoder rather than a request
             // that was never sent.
-            requestSubChunks(packet.getChunkX(), packet.getChunkZ(), bedrockDimension);
+            columnsAreRequested = true;
+            onOfferedColumn(packet.getChunkX(), packet.getChunkZ(), bedrockDimension);
             return;
         }
         try {
@@ -1462,6 +1485,142 @@ final class JavaPlaySession {
      * flight at a time and the rest wait their turn, which costs nothing but the order they arrive
      * in.
      */
+    private void onOfferedColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
+        long key = columnKey(chunkX, chunkZ);
+        synchronized (pendingColumns) {
+            columnRetries.remove(key);
+            PendingColumn pending = pendingColumns.get(key);
+            if (pending != null) {
+                pending.superseded = true;
+                return;
+            }
+        }
+        requestSubChunks(chunkX, chunkZ, bedrockDimension);
+    }
+
+    private void retryColumnLater(long key) {
+        synchronized (pendingColumns) {
+            ColumnRetry before = columnRetries.get(key);
+            int attempts = before == null ? 1 : before.attempts() + 1;
+            long wait = Math.min(COLUMN_RETRY_LONGEST_NANOS,
+                    COLUMN_RETRY_NANOS << Math.min(attempts - 1, 10));
+            columnRetries.put(key, new ColumnRetry(System.nanoTime() + wait, attempts));
+        }
+    }
+
+    private void tendColumns() {
+        long now = System.nanoTime();
+        if (now - columnsTendedAt < COLUMN_TEND_NANOS) {
+            return;
+        }
+        columnsTendedAt = now;
+        answerHeldLatency(now);
+        BedrockDimension bedrockDimension = dimension;
+        if (bedrockDimension == null || !columnsAreRequested || !frontend.isOpen()) {
+            return;
+        }
+        List<Long> due = new ArrayList<>();
+        synchronized (pendingColumns) {
+            List<Long> unanswered = new ArrayList<>();
+            for (Map.Entry<Long, PendingColumn> entry : pendingColumns.entrySet()) {
+                if (now - entry.getValue().askedAt >= COLUMN_ANSWER_NANOS) {
+                    unanswered.add(entry.getKey());
+                }
+            }
+            for (long key : unanswered) {
+                pendingColumns.remove(key);
+                retryColumnLater(key);
+            }
+        }
+        List<Long> near = missingColumnsAroundThePlayer();
+        synchronized (pendingColumns) {
+            for (long key : near) {
+                columnRetries.putIfAbsent(key, new ColumnRetry(now + COLUMN_MISSING_NANOS, 0));
+            }
+            for (Map.Entry<Long, ColumnRetry> entry : columnRetries.entrySet()) {
+                ColumnRetry retry = entry.getValue();
+                if (now - retry.at() >= 0 && !pendingColumns.containsKey(entry.getKey())
+                        && (retry.attempts() <= COLUMN_ATTEMPTS || near.contains(entry.getKey()))) {
+                    due.add(entry.getKey());
+                }
+            }
+        }
+        for (long key : due) {
+            requestSubChunks(columnX(key), columnZ(key), bedrockDimension);
+        }
+        requestDeferredColumns(bedrockDimension);
+    }
+
+    private List<Long> missingColumnsAroundThePlayer() {
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            if (!teleportAcknowledged) {
+                return List.of();
+            }
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        List<Long> missing = new ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                missing.add(columnKey(centreX + dx, centreZ + dz));
+            }
+        }
+        synchronized (sentColumns) {
+            missing.removeIf(sentColumns::containsKey);
+        }
+        synchronized (queuedColumns) {
+            missing.removeIf(queuedColumns::containsKey);
+        }
+        return missing;
+    }
+
+    private boolean columnsAroundThePlayerAreOnTheirWay() {
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        synchronized (pendingColumns) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (pendingColumns.containsKey(columnKey(centreX + dx, centreZ + dz))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private void answerHeldLatency(long now) {
+        while (!heldLatency.isEmpty()) {
+            HeldLatency held = heldLatency.peekFirst();
+            if (now - held.deadline() < 0 && columnsAroundThePlayerAreOnTheirWay()) {
+                return;
+            }
+            heldLatency.pollFirst();
+            buildColumnsAroundThePlayer();
+            handshake.answerLatency(held.timestamp());
+        }
+    }
+
+    private void buildColumnsAroundThePlayer() {
+        int centreX;
+        int centreZ;
+        synchronized (positionLock) {
+            centreX = chunkOf(x);
+            centreZ = chunkOf(z);
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                buildColumnNow(centreX + dx, centreZ + dz);
+            }
+        }
+    }
+
     private void requestSubChunks(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
         if (!frontend.isOpen()) {
             return;
@@ -1475,12 +1634,16 @@ final class JavaPlaySession {
             if (now) {
                 pendingColumns.put(columnKey(chunkX, chunkZ), newPendingColumn(bedrockDimension));
             } else {
+                ColumnRequest request = new ColumnRequest(chunkX, chunkZ);
+                if (deferredColumns.contains(request)) {
+                    return;
+                }
                 // Dropping the oldest keeps the ones nearest the player, which are the ones still
                 // being delivered; a dropped column simply never renders.
                 if (deferredColumns.size() >= MAX_PENDING_COLUMNS) {
                     deferredColumns.pollFirst();
                 }
-                deferredColumns.addLast(new ColumnRequest(chunkX, chunkZ));
+                deferredColumns.addLast(request);
             }
         }
         if (now) {
@@ -1559,7 +1722,8 @@ final class JavaPlaySession {
     /** Files one batch of sections into its column, and renders the column once they have all landed. */
     private void onSubChunk(SubChunkPacket packet) {
         BedrockDimension bedrockDimension = dimension;
-        if (bedrockDimension == null || packet.getCenterPosition() == null) {
+        if (bedrockDimension == null || packet.getCenterPosition() == null
+                || packet.getDimension() != bedrockDimension.bedrockId()) {
             return;
         }
         if (packet.isCacheEnabled()) {
@@ -1588,8 +1752,13 @@ final class JavaPlaySession {
             if (pending == null || sectionIndex < 0 || sectionIndex >= pending.sections.length) {
                 continue;
             }
-            // Anything that is not a delivered section stays air: the backend is saying it has
-            // nothing there, or nothing it will hand over, and either way there is no block to draw.
+            if (pending.answered.get(sectionIndex)) {
+                continue;
+            }
+            pending.answered.set(sectionIndex);
+            if (refused(entry.getResult())) {
+                pending.refused++;
+            }
             if (entry.getResult() == SubChunkRequestResult.SUCCESS && entry.getData() != null) {
                 try {
                     BedrockChunkReader.Column decoded =
@@ -1607,14 +1776,36 @@ final class JavaPlaySession {
             if (--pending.outstanding > 0) {
                 continue;
             }
+            boolean draw;
             synchronized (pendingColumns) {
                 pendingColumns.remove(key);
+                ColumnRetry retry = columnRetries.get(key);
+                draw = !pending.superseded && (pending.refused == 0
+                        || pending.refused < pending.sections.length
+                                && retry != null && retry.attempts() >= COLUMN_ATTEMPTS);
+                if (draw) {
+                    columnRetries.remove(key);
+                } else if (!pending.superseded) {
+                    retryColumnLater(key);
+                }
+            }
+            if (pending.superseded) {
+                requestSubChunks(chunkX, chunkZ, bedrockDimension);
             }
             // A completed column is a free request slot, so whatever was waiting for one goes now.
             requestDeferredColumns(bedrockDimension);
+            if (!draw) {
+                continue;
+            }
             sendColumn(chunkX, chunkZ, bedrockDimension, pending.sections,
                     pending.bedrockSections, pending.blockEntities);
         }
+    }
+
+    private static boolean refused(SubChunkRequestResult result) {
+        return result != SubChunkRequestResult.SUCCESS
+                && result != SubChunkRequestResult.SUCCESS_ALL_AIR
+                && result != SubChunkRequestResult.INDEX_OUT_OF_BOUNDS;
     }
 
     void deferColumns() {
@@ -1622,6 +1813,7 @@ final class JavaPlaySession {
     }
 
     boolean buildQueuedColumn() {
+        tendColumns();
         if (!buildNearestColumn()) {
             return false;
         }
@@ -1687,6 +1879,9 @@ final class JavaPlaySession {
                     best = distance;
                     next = column;
                 }
+            }
+            if (best > view.clientReach()) {
+                return false;
             }
             if (next != null) {
                 queuedColumns.remove(columnKey(next.chunkX(), next.chunkZ()));
@@ -1900,13 +2095,14 @@ final class JavaPlaySession {
         }
         int centreX = centre.getX() >> 4;
         int centreZ = centre.getZ() >> 4;
-        moveCentreForJump(centreX, centreZ);
         int reach = JavaChunkView.publisherReach(publisher.getRadius());
-        List<Long> distant;
-        synchronized (sentColumns) {
-            distant = JavaChunkView.beyond(sentColumns.keySet(), centreX, centreZ, reach);
+        if (!aheadOfThePlayer(centreX, centreZ)) {
+            List<Long> distant;
+            synchronized (sentColumns) {
+                distant = JavaChunkView.beyond(sentColumns.keySet(), centreX, centreZ, reach);
+            }
+            unloadColumns(distant);
         }
-        unloadColumns(distant);
         synchronized (queuedColumns) {
             List<Long> dropped = JavaChunkView.beyond(queuedColumns.keySet(), centreX, centreZ, reach);
             queuedColumns.keySet().removeAll(dropped);
@@ -1915,6 +2111,8 @@ final class JavaPlaySession {
         synchronized (pendingColumns) {
             pendingColumns.keySet().removeAll(
                     JavaChunkView.beyond(pendingColumns.keySet(), centreX, centreZ, reach));
+            columnRetries.keySet().removeAll(
+                    JavaChunkView.beyond(columnRetries.keySet(), centreX, centreZ, reach));
             deferredColumns.removeIf(request -> Math.max(Math.abs(request.chunkX() - centreX),
                     Math.abs(request.chunkZ() - centreZ)) > reach);
         }
@@ -1926,23 +2124,13 @@ final class JavaPlaySession {
 
     private static final int CENTRE_JUMP_CHUNKS = 6;
 
-    private void moveCentreForJump(int centreX, int centreZ) {
+    private boolean aheadOfThePlayer(int centreX, int centreZ) {
         long current;
         synchronized (positionLock) {
             current = centreChunk;
         }
-        if (current == Long.MIN_VALUE) {
-            return;
-        }
-        int apart = Math.max(Math.abs(columnX(current) - centreX), Math.abs(columnZ(current) - centreZ));
-        if (apart < CENTRE_JUMP_CHUNKS) {
-            return;
-        }
-        try {
-            writeChunkCentre(centreX, centreZ);
-        } catch (IOException | RuntimeException exception) {
-            safeLog("Could not move the Java client's chunk centre to a teleport: " + exception);
-        }
+        return current != Long.MIN_VALUE && Math.max(Math.abs(columnX(current) - centreX),
+                Math.abs(columnZ(current) - centreZ)) >= CENTRE_JUMP_CHUNKS;
     }
 
     private void onBackendChunkRadius(ChunkRadiusUpdatedPacket packet) {
@@ -2217,7 +2405,11 @@ final class JavaPlaySession {
         private final int[][] bedrockSections;
         /** Every section's block entities, gathered as the sections land. */
         private final List<NbtMap> blockEntities = new ArrayList<>();
+        private final java.util.BitSet answered = new java.util.BitSet();
+        private final long askedAt = System.nanoTime();
         private int outstanding;
+        private int refused;
+        private boolean superseded;
 
         private PendingColumn(int[][] sections, int[][] bedrockSections, int outstanding) {
             this.sections = sections;
@@ -2791,6 +2983,12 @@ final class JavaPlaySession {
             if (!movementAccepted()) {
                 // Movement before the spawn teleport is confirmed is stale (PLAY-030), and so is
                 // movement the client sent before it had seen a teleport it has yet to confirm.
+                return;
+            }
+            if (pendingTeleportId != NO_TELEPORT
+                    && System.nanoTime() - teleportSentAt < STALE_POSITION_NANOS
+                    && square(newX - x) + square(newY - y) + square(newZ - z)
+                            > square(STALE_POSITION_BLOCKS)) {
                 return;
             }
             x = newX;
@@ -6287,6 +6485,8 @@ final class JavaPlaySession {
         synchronized (pendingColumns) {
             pendingColumns.clear();
             deferredColumns.clear();
+            columnRetries.clear();
+            columnsAreRequested = false;
         }
         synchronized (queuedColumns) {
             queuedColumns.clear();
@@ -6627,6 +6827,7 @@ final class JavaPlaySession {
                 return;
             }
             pendingTeleportId = teleportId;
+            teleportSentAt = System.nanoTime();
             traceTeleport("sent " + teleportId + " (" + why + ")");
             // The next input tick is measured from here, not from where the client used to be, and
             // it tells the backend the teleport landed rather than that the player leapt.
@@ -10145,17 +10346,13 @@ final class JavaPlaySession {
         if (!latency.isFromServer()) {
             return;
         }
-        int centreX;
-        int centreZ;
-        synchronized (positionLock) {
-            centreX = chunkOf(x);
-            centreZ = chunkOf(z);
+        long now = System.nanoTime();
+        if (columnsDeferred && heldLatency.size() < 64) {
+            heldLatency.addLast(new HeldLatency(latency.getTimestamp(), now + LATENCY_HOLD_NANOS));
+            answerHeldLatency(now);
+            return;
         }
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                buildColumnNow(centreX + dx, centreZ + dz);
-            }
-        }
+        buildColumnsAroundThePlayer();
         handshake.answerLatency(latency.getTimestamp());
     }
 
