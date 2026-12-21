@@ -207,7 +207,12 @@ final class BedrockWorldEvents {
         }
         Vector3f position = at;
         BedrockParticles.forIdentifier(packet.getIdentifier()).ifPresentOrElse(
-                burst -> send(burst, position),
+                burst -> {
+                    logOnce.accept("particle sent " + packet.getIdentifier(), "draws particle "
+                            + packet.getIdentifier() + " molang " + packet.getMolangVariablesJson() + " as " + burst.particle().name()
+                            + " x" + burst.count());
+                    send(burst, position);
+                },
                 () -> logOnce.accept("particle " + packet.getIdentifier(),
                         "has no Java particle for " + packet.getIdentifier()));
     }

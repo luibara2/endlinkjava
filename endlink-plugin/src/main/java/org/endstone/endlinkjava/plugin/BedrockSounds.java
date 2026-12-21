@@ -417,6 +417,8 @@ final class BedrockSounds {
             Map.entry("random.fizz", new Sound("minecraft:block.fire.extinguish", BLOCKS)),
             Map.entry("random.glass", new Sound("minecraft:block.glass.break", BLOCKS)),
             Map.entry("random.hurt", new Sound("minecraft:entity.player.hurt", PLAYERS)),
+            Map.entry("random.enderchestopen", new Sound("minecraft:block.ender_chest.open", BLOCKS)),
+            Map.entry("random.enderchestclosed", new Sound("minecraft:block.ender_chest.close", BLOCKS)),
             Map.entry("block.barrel.open", new Sound("minecraft:block.barrel.open", BLOCKS)),
             Map.entry("block.barrel.close", new Sound("minecraft:block.barrel.close", BLOCKS)),
             Map.entry("open.iron_door", new Sound("minecraft:block.iron_door.open", BLOCKS)),

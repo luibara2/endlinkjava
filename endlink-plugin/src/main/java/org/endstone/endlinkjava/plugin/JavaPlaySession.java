@@ -11249,6 +11249,8 @@ final class JavaPlaySession {
             return;
         }
         Vector3f at = packet.getPosition();
+        logOnce("named sound played " + packet.getSound(),
+                "plays named sound " + packet.getSound() + " as " + sound.get().id());
         playSound(sound.get(), at == null ? Vector3f.ZERO : at,
                 packet.getVolume(), packet.getPitch());
     }
