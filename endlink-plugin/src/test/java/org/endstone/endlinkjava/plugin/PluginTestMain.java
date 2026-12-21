@@ -2674,6 +2674,11 @@ public final class PluginTestMain {
         check(!coloured.contains("%"), "the percent sign does not reach the client");
         check(!coloured.contains("§"), "the colour became style rather than characters");
 
+        String badge = nbtTextOf(BedrockChatText.convert(
+                "{\"rawtext\":[{\"translate\":\"§r§f\uE806§r\"}]}", ""));
+        check(!badge.contains("§"), "a glyph with colour codes is styled text, not a key");
+        check(!badge.contains("translate"), "a glyph with colour codes is not translated");
+
         // Anything unparseable is still shown rather than swallowed.
         equal("{\"rawtext\":", nbtTextOf(BedrockChatText.convert("{\"rawtext\":", "")),
                 "a truncated document falls back to its own text");

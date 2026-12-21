@@ -178,7 +178,7 @@ final class BedrockChatText {
                 // translates what follows the percent sign. Read whole, that becomes a key nothing
                 // can resolve, and the player is shown the key.
                 List<Java776Text> arguments = arguments(entry);
-                parts.add(translate.indexOf(KEY_MARK) >= 0
+                parts.add(translate.indexOf(KEY_MARK) >= 0 || translate.indexOf(SECTION) >= 0
                         ? styled(translate, arguments)
                         : translated(translate, arguments));
             }
