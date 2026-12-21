@@ -1801,6 +1801,13 @@ public final class PluginTestMain {
                 "and nothing else is claimed");
     }
 
+    private static int hangingSign(
+            BedrockBlockMapping mapping, String wood, int attached, int facing, int ground, int hanging) {
+        return mapping.javaStateForNetworkId(BedrockBlockHash.of("minecraft:" + wood + "_hanging_sign",
+                java.util.Map.of("attached_bit", (byte) attached, "facing_direction", facing,
+                        "ground_sign_direction", ground, "hanging", (byte) hanging)));
+    }
+
     private void bedrockBlockMapping() throws Exception {
         BedrockBlockMapping mapping = BedrockBlockMapping.load();
         check(mapping.size() > 10_000, "the Bedrock palette is loaded: " + mapping.size());
@@ -1812,6 +1819,36 @@ public final class PluginTestMain {
         check(!hanging.apply(2).equals(hanging.apply(4)), "a hanging sign turns a quarter with its facing");
         check(hanging.apply(5) - hanging.apply(3) == 24,
                 "south and east differ by three quarter turns of the sign");
+        java.util.Map<String, int[]> northAndWall = java.util.Map.ofEntries(
+                java.util.Map.entry("oak", new int[] {5940, 6676}),
+                java.util.Map.entry("spruce", new int[] {6004, 6684}),
+                java.util.Map.entry("birch", new int[] {6068, 6692}),
+                java.util.Map.entry("acacia", new int[] {6132, 6700}),
+                java.util.Map.entry("cherry", new int[] {6196, 6708}),
+                java.util.Map.entry("jungle", new int[] {6260, 6716}),
+                java.util.Map.entry("dark_oak", new int[] {6324, 6724}),
+                java.util.Map.entry("pale_oak", new int[] {6388, 6732}),
+                java.util.Map.entry("crimson", new int[] {6452, 6748}),
+                java.util.Map.entry("warped", new int[] {6516, 6756}),
+                java.util.Map.entry("mangrove", new int[] {6580, 6740}),
+                java.util.Map.entry("bamboo", new int[] {6644, 6764}));
+        for (String wood : northAndWall.keySet()) {
+            int ceiling = northAndWall.get(wood)[0];
+            int wall = northAndWall.get(wood)[1];
+            int[] turns = {0, 0, 8, 0, 4, 12};
+            int[] sides = {0, 0, 0, 2, 4, 6};
+            for (int facing = 2; facing <= 5; facing++) {
+                equal(ceiling + turns[facing] * 2, hangingSign(mapping, wood, 0, facing, 0, 1),
+                        wood + " under a block, facing " + facing);
+                equal(wall + sides[facing], hangingSign(mapping, wood, 0, facing, 0, 0),
+                        wood + " on the side of a block, facing " + facing);
+            }
+            for (int ground = 0; ground < 16; ground++) {
+                int state = hangingSign(mapping, wood, 1, 2, ground, 1);
+                equal(ceiling - 32 + ground * 2, state,
+                        wood + " on a chain, turned " + ground);
+            }
+        }
 
         int mapped = 0;
         for (int index = 0; index < mapping.size(); index++) {

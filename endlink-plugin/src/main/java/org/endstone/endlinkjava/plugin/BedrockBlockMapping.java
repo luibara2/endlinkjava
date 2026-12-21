@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Map;
 
 /**
  * Translates a Bedrock block runtime id into a Java block-state id.
@@ -59,19 +60,26 @@ final class BedrockBlockMapping {
         turnHangingSigns();
     }
 
-    private static final String[] WOODS = {"oak", "spruce", "birch", "jungle", "acacia", "dark_oak",
-            "mangrove", "cherry", "pale_oak", "bamboo", "crimson", "warp"};
+    private static final Map<String, Integer> WALL_STATE_BY_WOOD = Map.ofEntries(
+            Map.entry("oak", 6676), Map.entry("spruce", 6684), Map.entry("birch", 6692),
+            Map.entry("acacia", 6700), Map.entry("cherry", 6708), Map.entry("jungle", 6716),
+            Map.entry("dark_oak", 6724), Map.entry("pale_oak", 6732), Map.entry("mangrove", 6740),
+            Map.entry("crimson", 6748), Map.entry("warped", 6756), Map.entry("bamboo", 6764));
 
     private static final int[] ROTATION_BY_FACING = {0, 0, 8, 0, 4, 12};
 
+    private static final int[] WALL_STATE_BY_FACING = {0, 0, 0, 2, 4, 6};
+
     private void turnHangingSigns() {
-        for (String wood : WOODS) {
-            String identifier = "minecraft:" + wood + "_hanging_sign";
+        for (Map.Entry<String, Integer> wood : WALL_STATE_BY_WOOD.entrySet()) {
+            String identifier = "minecraft:" + wood.getKey() + "_hanging_sign";
             for (int facing = 2; facing <= 5; facing++) {
                 for (int ground = 0; ground < 16; ground++) {
                     for (int hanging = 0; hanging < 2; hanging++) {
                         int from = stateOf(identifier, 0, facing, ground, hanging);
-                        int to = stateOf(identifier, 0, 0, ROTATION_BY_FACING[facing], hanging);
+                        int to = hanging == 0
+                                ? wood.getValue() + WALL_STATE_BY_FACING[facing]
+                                : stateOf(identifier, 0, 0, ROTATION_BY_FACING[facing], hanging);
                         if (from == UNMAPPED || to == UNMAPPED) {
                             continue;
                         }
@@ -98,9 +106,9 @@ final class BedrockBlockMapping {
         return at < 0 ? UNMAPPED : javaStateByHash[at];
     }
 
-    private static java.util.Map<String, Object> signStates(
+    private static Map<String, Object> signStates(
             int attached, int facing, int ground, int hanging) {
-        java.util.Map<String, Object> states = new java.util.HashMap<>();
+        Map<String, Object> states = new java.util.HashMap<>();
         states.put("attached_bit", (byte) attached);
         states.put("facing_direction", facing);
         states.put("ground_sign_direction", ground);
