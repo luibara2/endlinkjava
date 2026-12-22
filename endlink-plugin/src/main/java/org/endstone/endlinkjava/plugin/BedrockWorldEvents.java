@@ -166,8 +166,9 @@ final class BedrockWorldEvents {
                     send(BedrockParticles.burst("egg_crack", 0.4F, 0F, 6), at);
             case "PARTICLE_KNOCKBACK_ROAR" -> send(BedrockParticles.burst("poof", 1.5F, 0.2F, 30), at);
             case "PARTICLE_SMASH_ATTACK_GROUND_DUST" -> levelEvent(2013, block, data > 0 ? data : 100);
-            case "PARTICLE_WIND_EXPLOSION", "PARTICLE_BREEZE_WIND_EXPLOSION" ->
-                    send(BedrockParticles.burst("gust_emitter_small", 0F, 0F, 1), at);
+            case "PARTICLE_WIND_EXPLOSION" -> send(BedrockParticles.burst("gust_emitter_small", 0F, 0F, 1), at);
+            case "PARTICLE_BREEZE_WIND_EXPLOSION" ->
+                    send(BedrockParticles.burst("gust_emitter_large", 0F, 0F, 1), at);
             case "SCULK_CATALYST_BLOOM" -> send(BedrockParticles.burst("sculk_soul", 0.2F, 0.02F, 2), at);
             case "SCULK_CHARGE", "SCULK_CHARGE_POP" ->
                     send(BedrockParticles.burst("sculk_charge_pop", 0.3F, 0F, 4), at);
@@ -206,12 +207,16 @@ final class BedrockWorldEvents {
             at = anchor.add(at);
         }
         Vector3f position = at;
+        if ("minecraft:shriek_particle".equals(packet.getIdentifier())) {
+            levelEvent(3007, position.toInt(), 0);
+            return;
+        }
         BedrockParticles.forIdentifier(packet.getIdentifier()).ifPresentOrElse(
                 burst -> {
                     logOnce.accept("particle sent " + packet.getIdentifier(), "draws particle "
                             + packet.getIdentifier() + " molang " + packet.getMolangVariablesJson() + " as " + burst.particle().name()
                             + " x" + burst.count());
-                    send(burst, position);
+                    send(BedrockParticles.with(burst, packet.getMolangVariablesJson().orElse(null)), position);
                 },
                 () -> logOnce.accept("particle " + packet.getIdentifier(),
                         "has no Java particle for " + packet.getIdentifier()));
@@ -474,8 +479,8 @@ final class BedrockWorldEvents {
     }
 
     private void send(BedrockParticles.Burst burst, Vector3f at) {
-        write(() -> encoder.levelParticles(burst.particle(), at.getX(), at.getY(), at.getZ(),
-                burst.spread(), burst.spread(), burst.spread(), burst.speed(), burst.count()));
+        write(() -> encoder.levelParticles(burst.particle(), at.getX(), at.getY() + burst.up(), at.getZ(),
+                burst.spreadX(), burst.spreadY(), burst.spreadZ(), burst.speed(), burst.count()));
     }
 
     private void play(String sound, int source, Vector3f at, float volume, float pitch) {

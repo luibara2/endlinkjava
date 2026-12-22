@@ -395,6 +395,7 @@ public final class GenerateJavaPackFromBedrock {
                 convertItems();
             }
             convertFonts();
+            convertParticles();
             carryVanillaBlockTextures();
             if (options.entities()) {
                 convertEntities();
@@ -797,6 +798,91 @@ public final class GenerateJavaPackFromBedrock {
             output.put("assets/" + options.namespace() + "/textures/item/" + name + ".png",
                     Files.readAllBytes(file));
             return options.namespace() + ":item/" + name;
+        }
+
+        private void convertParticles() throws IOException {
+            for (Path pack : options.resourcePacks()) {
+                Path folder = pack.resolve("particles");
+                if (!Files.isDirectory(folder)) {
+                    continue;
+                }
+                List<Path> files;
+                try (Stream<Path> walked = Files.walk(folder)) {
+                    files = walked.filter(file -> file.toString().endsWith(".json")).sorted().toList();
+                }
+                for (Path file : files) {
+                    Object effect = Json.get(Json.parse(read(file)), "particle_effect");
+                    Object description = Json.get(effect, "description");
+                    if (Json.get(description, "identifier") instanceof String identifier
+                            && !identifier.startsWith("minecraft:")) {
+                        convertParticle(pack, identifier, description, Json.get(effect, "components"));
+                    }
+                }
+            }
+        }
+
+        private void convertParticle(Path pack, String identifier, Object description, Object components)
+                throws IOException {
+            Object steady = Json.get(components, "minecraft:emitter_rate_steady");
+            double seconds = constant(Json.get(Json.get(components, "minecraft:emitter_lifetime_once"),
+                    "active_time"), 1);
+            double count = steady != null ? constant(Json.get(steady, "spawn_rate"), 1) * seconds
+                    : constant(Json.get(Json.get(components, "minecraft:emitter_rate_instant"), "num_particles"), 1);
+            double lives = constant(Json.get(Json.get(components, "minecraft:particle_lifetime_expression"),
+                    "max_lifetime"), 2);
+            count = Math.max(1, Math.min(200, count * Math.max(1, Math.min(2, lives / 3))));
+            double[] half = {0, 0, 0};
+            boolean falls = false;
+            for (String shape : List.of("box", "point", "sphere", "disc", "custom")) {
+                Object at = Json.get(components, "minecraft:emitter_shape_" + shape);
+                if (at == null) {
+                    continue;
+                }
+                double radius = constant(Json.get(at, "radius"), 0);
+                for (int axis = 0; axis < 3; axis++) {
+                    half[axis] = Json.get(at, "half_dimensions") instanceof List<?> sizes && sizes.size() == 3
+                            ? constant(sizes.get(axis), 0) : radius;
+                }
+                falls = Json.get(at, "direction") instanceof List<?> way && way.size() == 3
+                        && constant(way.get(1), 0) < 0;
+            }
+            falls |= Json.get(Json.get(components, "minecraft:particle_motion_dynamic"), "linear_acceleration")
+                    instanceof List<?> pull && pull.size() == 3 && constant(pull.get(1), 0) < 0;
+            int colour = Json.get(Json.get(description, "basic_render_parameters"), "texture") instanceof String texture
+                    ? averageColour(pack.resolve(texture + ".png")) : 0xFFFFFF;
+            boolean white = (colour >> 16 & 255) > 190 && (colour >> 8 & 255) > 190 && (colour & 255) > 190;
+            mappingLines.add(String.format(Locale.ROOT, "particle.%s = %s %d %.2f,%.2f,%.2f 0%s", identifier,
+                    white && falls ? "snowflake" : white ? "end_rod" : "dust", Math.round(count),
+                    half[0] * 0.58, half[1] * 0.58, half[2] * 0.58,
+                    white ? "" : String.format(" rgb=%06x", colour)));
+        }
+
+        private static double constant(Object value, double otherwise) {
+            if (value instanceof Number number) {
+                return number.doubleValue();
+            }
+            Matcher first = Pattern.compile("^\\s*(-?[0-9]+(?:\\.[0-9]+)?)").matcher(String.valueOf(value));
+            return first.find() ? Double.parseDouble(first.group(1)) : otherwise;
+        }
+
+        private static int averageColour(Path file) throws IOException {
+            BufferedImage image = Files.isRegularFile(file) ? ImageIO.read(file.toFile()) : null;
+            if (image == null) {
+                return 0xFFFFFF;
+            }
+            long[] sums = new long[4];
+            for (int y = 0; y < image.getHeight(); y++) {
+                for (int x = 0; x < image.getWidth(); x++) {
+                    int pixel = image.getRGB(x, y);
+                    int alpha = pixel >>> 24;
+                    sums[0] += (long) (pixel >> 16 & 255) * alpha;
+                    sums[1] += (long) (pixel >> 8 & 255) * alpha;
+                    sums[2] += (long) (pixel & 255) * alpha;
+                    sums[3] += alpha;
+                }
+            }
+            return sums[3] == 0 ? 0xFFFFFF
+                    : (int) (sums[0] / sums[3] << 16 | sums[1] / sums[3] << 8 | sums[2] / sums[3]);
         }
 
         private void carryVanillaBlockTextures() throws IOException {

@@ -31,6 +31,26 @@ final class WorldEventsTests {
             encoder.levelParticles(BedrockParticles.forType(type, 0).orElseThrow().particle(),
                     0, 0, 0, 0, 0, 0, 0, 1);
         }
+        BedrockParticles.Burst wire = BedrockParticles.forIdentifier("minecraft:redstone_wire_dust_particle").orElseThrow();
+        check(wire.count() == 1 && wire.particle().argument() == 0xFFFF0000, "one red speck");
+        String blue = "[{\"name\":\"variable.color\",\"value\":{\"type\":\"member_array\",\"value\":["
+                + "{\"name\":\".r\",\"value\":{\"type\":\"float\",\"value\":0.0}},"
+                + "{\"name\":\".g\",\"value\":{\"type\":\"float\",\"value\":0.5}},"
+                + "{\"name\":\".b\",\"value\":{\"type\":\"float\",\"value\":1.0}}]}}]";
+        BedrockParticles.Burst spell = BedrockParticles.forIdentifier("minecraft:mobspell_emitter").orElseThrow();
+        check(BedrockParticles.with(spell, blue).particle().argument() == 0xFF0080FF, "the backend's colour");
+        check(BedrockParticles.with(spell, blue.replace("variable.color", "variable.other")).equals(spell), "no colour");
+        for (String bad : List.of("", "[", "{}", "[1]", "[{\"name\":1}]", "[{\"name\":\"variable.color\",\"value\":{}}]")) {
+            check(BedrockParticles.with(spell, bad).equals(spell), "unreadable variables are left alone");
+        }
+        BedrockParticles.Burst spark = BedrockParticles.with(
+                BedrockParticles.forIdentifier("minecraft:basic_crit_particle").orElseThrow(),
+                blue.replace("color", "direction").replace(".r", ".x").replace(".g", ".y").replace(".b", ".z"));
+        check(spark.count() == 0 && spark.spreadX() == 0F && spark.spreadY() == 0.5F && spark.spreadZ() == 1F,
+                "a direction becomes the particle's motion");
+        check(BedrockParticles.note(new float[] {0.35F, 0.91F, 0F}) == 0, "the first note is green");
+        BedrockParticles.Burst snow = BedrockParticles.read("snowflake 168 10.44,2.32,10.44 0");
+        check(snow.count() == 168 && snow.spreadY() == 2.32F && snow.spreadZ() == 10.44F, "a pack's own particle");
         byte[] simple = encoder.levelParticles(
                 Java776ClientboundEncoder.Particle.of("flame"), 1, 2, 3, 0, 0, 0, 0, 1);
         check(simple[0] == 0x2f && simple.length == 1 + 2 + 24 + 16 + 4 + 1, "particle layout");
