@@ -3669,6 +3669,12 @@ public final class Java776ClientboundEncoder {
         record Potion(int potionId) implements ItemExtra {
         }
 
+        record Banner(List<BannerLayer> layers) implements ItemExtra {
+            public Banner {
+                layers = List.copyOf(layers);
+            }
+        }
+
         record WritableBook(List<String> pages) implements ItemExtra {
             public WritableBook {
                 pages = List.copyOf(pages);
@@ -3683,6 +3689,10 @@ public final class Java776ClientboundEncoder {
         }
     }
 
+    public record BannerLayer(int pattern, int dye) {
+    }
+
+    private static final int BANNER_PATTERNS_COMPONENT = 72;
     private static final int GLINT_COMPONENT = 21;
     private static final int EQUIPPABLE_COMPONENT = 32;
 
@@ -3720,6 +3730,12 @@ public final class Java776ClientboundEncoder {
                     .writeBoolean(false)
                     .writeVarInt(0)
                     .writeBoolean(false);
+        } else if (extra instanceof ItemExtra.Banner banner) {
+            output.writeVarInt(component(BANNER_PATTERNS_COMPONENT)).writeVarInt(banner.layers().size());
+            for (BannerLayer layer : banner.layers()) {
+                output.writeVarInt(wire.map("minecraft:banner_pattern", layer.pattern()) + 1)
+                        .writeVarInt(layer.dye());
+            }
         } else if (extra instanceof ItemExtra.WritableBook book) {
             output.writeVarInt(component(WRITABLE_BOOK_COMPONENT)).writeVarInt(book.pages().size());
             for (String page : book.pages()) {

@@ -513,6 +513,9 @@ final class BedrockInventory implements JavaWindow {
         if (potion != null) {
             return potion;
         }
+        if ("minecraft:banner".equals(identifier)) {
+            return BedrockBlockEntities.bannerExtra(item.getTag(), facts);
+        }
         return BedrockMaps.FILLED_MAP.equals(identifier)
                 ? maps.extra(identifier, item)
                 : BedrockBooks.extra(identifier, item);

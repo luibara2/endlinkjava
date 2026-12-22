@@ -6,6 +6,8 @@ package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtType;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Font;
@@ -200,25 +202,49 @@ final class BedrockBlockEntities {
         return !Arrays.equals(entity.nbt(), NO_DATA);
     }
 
-    private static byte[] banner(NbtMap tag) throws JavaProtocolException {
-        List<JavaNbt> layers = new ArrayList<>();
+    record BannerLayer(String pattern, String colour) {
+    }
+
+    static List<BannerLayer> bannerLayers(NbtMap tag) {
+        List<BannerLayer> layers = new ArrayList<>();
         if (tag.getInt("Type", 0) == 1) {
             for (String[] layer : OMINOUS_LAYERS) {
-                layers.add(layer(layer[0], layer[1]));
+                layers.add(new BannerLayer("minecraft:" + layer[0], layer[1]));
             }
         } else {
             for (NbtMap stored : tag.getList("Patterns", NbtType.COMPOUND, List.of())) {
                 String pattern = BANNER_PATTERNS.get(stored.getString("Pattern", ""));
                 if (pattern != null) {
-                    layers.add(layer(pattern, DYES.get(15 - (stored.getInt("Color", 0) & 15))));
+                    layers.add(new BannerLayer("minecraft:" + pattern,
+                            DYES.get(15 - (stored.getInt("Color", 0) & 15))));
                 }
             }
         }
-        return JavaNbt.compound().putCompoundList("patterns", layers).toBytes();
+        return layers;
     }
 
-    private static JavaNbt layer(String pattern, String colour) throws JavaProtocolException {
-        return JavaNbt.compound().putString("pattern", "minecraft:" + pattern).putString("color", colour);
+    static ItemExtra bannerExtra(NbtMap tag, Java776Facts facts) {
+        if (tag == null) {
+            return null;
+        }
+        List<Java776ClientboundEncoder.BannerLayer> layers = new ArrayList<>();
+        for (BannerLayer layer : bannerLayers(tag)) {
+            OptionalInt pattern = facts.catalog().entryIndex("minecraft:banner_pattern", layer.pattern());
+            if (pattern.isPresent()) {
+                layers.add(new Java776ClientboundEncoder.BannerLayer(
+                        pattern.getAsInt(), DYES.indexOf(layer.colour())));
+            }
+        }
+        return layers.isEmpty() ? null : new ItemExtra.Banner(layers);
+    }
+
+    private static byte[] banner(NbtMap tag) throws JavaProtocolException {
+        List<JavaNbt> layers = new ArrayList<>();
+        for (BannerLayer layer : bannerLayers(tag)) {
+            layers.add(JavaNbt.compound()
+                    .putString("pattern", layer.pattern()).putString("color", layer.colour()));
+        }
+        return JavaNbt.compound().putCompoundList("patterns", layers).toBytes();
     }
 
     private byte[] decoratedPot(NbtMap tag) throws JavaProtocolException {

@@ -3,7 +3,10 @@ package org.endstone.endlinkjava.plugin;
 import org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ContainerType;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.transport.JavaPacketReader;
+import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
 
 final class MenuTests {
     private MenuTests() {
@@ -40,6 +43,62 @@ final class MenuTests {
         loom.set(2, item("minecraft:creeper_banner_pattern", 1));
         check(BedrockMenuCraft.loom(loom).isPresent(), "a client picks a pattern item's pattern unasked");
         check(BedrockMenuCraft.loomPattern(loom).orElseThrow().equals("cre"), "the item's own pattern");
+    }
+
+    static void bannerItems() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        org.cloudburstmc.nbt.NbtMap tag = org.cloudburstmc.nbt.NbtMap.builder().putList("Patterns",
+                org.cloudburstmc.nbt.NbtType.COMPOUND,
+                org.cloudburstmc.nbt.NbtMap.builder().putString("Pattern", "bs").putInt("Color", 1).build(),
+                org.cloudburstmc.nbt.NbtMap.builder().putString("Pattern", "unheard").putInt("Color", 1).build(),
+                org.cloudburstmc.nbt.NbtMap.builder().putString("Pattern", "cre").putInt("Color", 15).build()).build();
+        var extra = BedrockBlockEntities.bannerExtra(tag, facts);
+        var patterns = facts.catalog();
+        int stripe = patterns.entryIndex("minecraft:banner_pattern", "minecraft:stripe_bottom").getAsInt();
+        int creeper = patterns.entryIndex("minecraft:banner_pattern", "minecraft:creeper").getAsInt();
+        check(extra.equals(new Java776ClientboundEncoder.ItemExtra.Banner(java.util.List.of(
+                new Java776ClientboundEncoder.BannerLayer(stripe, 14),
+                new Java776ClientboundEncoder.BannerLayer(creeper, 0)))),
+                "a red stripe, then a white creeper, and nothing for an unknown pattern: " + extra);
+        check(BedrockBlockEntities.bannerExtra(null, facts) == null, "a plain banner carries nothing");
+        for (String pattern : BedrockBlockEntities.BANNER_PATTERNS.values()) {
+            check(patterns.entryIndex("minecraft:banner_pattern", "minecraft:" + pattern).isPresent(), pattern);
+        }
+        var ominous = (Java776ClientboundEncoder.ItemExtra.Banner) BedrockBlockEntities.bannerExtra(
+                org.cloudburstmc.nbt.NbtMap.builder().putInt("Type", 1).build(), facts);
+        check(ominous.layers().size() == 8, "the ominous banner has eight layers");
+        for (int[] release : new int[][] {{776, 72}, {778, 75}}) {
+            Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(4096);
+            JavaWireVersion wire = JavaWireVersion.forProtocol(release[0]).orElseThrow();
+            encoder.useWire(wire);
+            JavaPacketReader sent = new JavaPacketReader(encoder.containerSetSlot(0, 1, 5,
+                    new Java776ClientboundEncoder.ItemStack(1, 1, null, java.util.List.of(), null,
+                            java.util.List.of(), 0, extra)));
+            sent.readVarInt();
+            sent.readVarInt();
+            sent.readVarInt();
+            sent.readShort();
+            sent.readVarInt();
+            sent.readVarInt();
+            check(sent.readVarInt() == 1 && sent.readVarInt() == 0, "one component added, none removed");
+            check(sent.readVarInt() == release[1], "banner_patterns in protocol " + release[0]);
+            check(sent.readVarInt() == 2, "two layers");
+            check(sent.readVarInt() == wire.map("minecraft:banner_pattern", stripe) + 1
+                    && sent.readVarInt() == 14, "a registered pattern counts from one");
+            check(sent.readVarInt() == wire.map("minecraft:banner_pattern", creeper) + 1
+                    && sent.readVarInt() == 0, "the second layer");
+            sent.requireFullyRead();
+        }
+    }
+
+    static void materialColours() throws Exception {
+        for (String[] code : new String[][] {{"m", "#971607"}, {"n", "#B4684D"}}) {
+            String sent = new String(BedrockItemText.styled("\u00a7" + code[0] + "fork").toNbt(),
+                    java.nio.charset.StandardCharsets.ISO_8859_1);
+            check(sent.contains(code[1]), code[0] + " is a colour on Bedrock");
+            check(!sent.contains("strikethrough") && !sent.contains("underlined"),
+                    code[0] + " draws no line through or under the text");
+        }
     }
 
     static void beacon() throws Exception {

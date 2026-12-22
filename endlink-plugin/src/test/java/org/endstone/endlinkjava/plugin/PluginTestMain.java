@@ -297,6 +297,8 @@ public final class PluginTestMain {
         test("block cracking, weather and own actions", WorldEventsTests::cracksWeatherAndOwnActions);
         test("a cartography table makes its result", MenuTests::cartography);
         test("a loom weaves the chosen pattern", MenuTests::loom);
+        test("a banner in a slot keeps its patterns", MenuTests::bannerItems);
+        test("redstone and copper text is coloured, not crossed out", MenuTests::materialColours);
         test("a beacon is levelled and paid", MenuTests::beacon);
         test("a mount shows its own inventory", MenuTests::horse);
         test("a container is laid out the way its pack draws it", MenuTests::screen);

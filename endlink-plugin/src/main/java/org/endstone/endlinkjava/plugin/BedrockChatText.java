@@ -56,6 +56,8 @@ final class BedrockChatText {
             case 'h' -> "gray";          // material quartz
             case 'i' -> "gray";          // material iron
             case 'j' -> "dark_gray";     // material netherite
+            case 'm' -> "#971607";
+            case 'n' -> "#B4684D";
             case 'p' -> "gold";          // material gold
             case 'q' -> "dark_green";    // material emerald
             case 's' -> "aqua";          // material diamond
@@ -285,8 +287,6 @@ final class BedrockChatText {
             switch (code) {
                 case 'k' -> obfuscated = true;
                 case 'l' -> bold = true;
-                case 'm' -> strikethrough = true;
-                case 'n' -> underlined = true;
                 case 'o' -> italic = true;
                 case 'r' -> {
                     color = null;
