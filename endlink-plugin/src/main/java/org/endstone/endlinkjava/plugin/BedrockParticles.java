@@ -41,7 +41,7 @@ final class BedrockParticles {
             basic_portal_particle portal 1 0 0.5
             basic_smoke_particle smoke 1 0 0
             biome_tinted_leaves_particle tinted_leaves 1 0.3,0,0.3 0 rgb=48b518
-            bleach angry_villager 1 0 0
+            bleach angry_villager 1 0 0 up=-0.5
             breaking_item_icon poof 1 0.1 0.02
             breeze_wind_explosion_emitter gust_emitter_large 1 0 0
             bubble_column_bubble bubble_column_up 1 0 0
@@ -198,7 +198,7 @@ final class BedrockParticles {
             trial_spawner_detection_ominous trial_spawner_detection_ominous 35 0.35,0.23,0.35 0
             underwater_torch_particle bubble 1 0 0
             vault_connection_particle vault_connection 1 0 0.5
-            villager_angry angry_villager 1 0 0
+            villager_angry angry_villager 1 0 0 up=-0.5
             villager_happy happy_villager 1 0 0
             warden_dig poof 40 0.4,0,0.4 0.05
             water_drip_particle dripping_water 1 0 0
