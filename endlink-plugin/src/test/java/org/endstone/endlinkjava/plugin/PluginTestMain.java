@@ -316,6 +316,8 @@ public final class PluginTestMain {
         test("silent connections cannot keep players out", this::silentConnectionsGiveWay);
         test("a failed accept does not end the listener", this::acceptFailureIsTransient);
         test("Java players beyond the limit are told the server is full", this::fullForJavaPlayers);
+        test("only listed Java accounts get in", this::allowlistedLogin);
+        test("the Java allowlist follows accounts, not names", this::allowlistRules);
         test("an IPv6 network counts as one address", this::ipv6Network);
         test("listener close cannot miss a concurrently accepted socket", this::listenerCloseAcceptRace);
         test("shutdown never writes after its terminal login packet", this::shutdownFinalPacketOrdering);
@@ -876,7 +878,9 @@ public final class PluginTestMain {
                             "",
                             "",
                             false,
-                            8
+                            8,
+                            false,
+                            "closed"
                     ),
                     "one hundred players exceeds declared target"
             );
@@ -1037,6 +1041,108 @@ public final class PluginTestMain {
                 client.close();
             }
         }
+    }
+
+    private void allowlistRules() throws Exception {
+        Path directory = Files.createTempDirectory("endlinkjava-allowlist-test-");
+        try {
+            Path file = directory.resolve(JavaAllowlist.FILE_NAME);
+            JavaAllowlist list = new JavaAllowlist(file, ignored -> { });
+            UUID first = UUID.randomUUID();
+            UUID second = UUID.randomUUID();
+            check(!list.admits(first, "Tester"), "a missing file lets nobody in");
+            list.createIfMissing();
+            check(!list.admits(first, "Tester"), "an empty list lets nobody in");
+            Files.writeString(file, Files.readString(file) + "tester\n");
+            check(!list.admits(second, "Tester2"), "a longer name is another name");
+            check(list.admits(first, "Tester"), "the name in any case");
+            check(Files.readString(file).contains("Tester " + first), "the account id is saved");
+            check(Files.readString(file).startsWith("#"), "the notes stay");
+            check(!list.admits(second, "Tester"), "another account under the same name stays out");
+            check(list.admits(first, "Renamed"), "the same account under a new name gets in");
+            Files.writeString(file, "\uFEFFother\r\nbroken line here\r\nbad not-an-id\r\n");
+            check(list.admits(second, "Other"), "an edit applies at once, past lines that cannot be read");
+            check(!list.admits(first, "bad"), "a broken id is not a bare name");
+            check(!list.admits(first, "Tester"), "a removed account stays out");
+            Files.delete(file);
+            Files.createDirectory(file);
+            check(!list.admits(second, "Other"), "an unreadable list lets nobody in");
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    private void allowlistedLogin() throws Exception {
+        Path directory = Files.createTempDirectory("endlinkjava-allowlist-test-");
+        try {
+            Path file = directory.resolve(JavaAllowlist.FILE_NAME);
+            JavaAllowlist list = new JavaAllowlist(file, ignored -> { });
+            list.createIfMissing();
+            for (int protocol : new int[] {776, 778, 779}) {
+                for (boolean listed : new boolean[] {false, true}) {
+                    if (listed) {
+                        Files.writeString(file, "canonical_1\n");
+                    }
+                    RecordingAcceptor acceptor = new RecordingAcceptor();
+                    int port = unusedPort();
+                    acceptor.port.set(port);
+                    EndlinkJavaConfig config = withAllowlist(testConfig(port, "Standalone test",
+                            Duration.ofSeconds(5), 4, false));
+                    try (JavaTcpListener listener = new JavaTcpListener(config, acceptor,
+                            JavaOnlineCrypto.generateRsaKeyPair(), canonicalVerifier(), list, ignored -> { })) {
+                        listener.start();
+                        for (int attempt = 0; attempt < (listed ? 1 : 10); attempt++) {
+                            try (Client client = Client.connect(listener.localAddress())) {
+                                byte[] packet = firstConfigurationPacket(client, protocol, port);
+                                if (listed) {
+                                    assertBrandMessage(packet);
+                                } else {
+                                    equal(2, new JavaPacketReader(packet).readVarInt(), "disconnected");
+                                    check(new String(packet, StandardCharsets.UTF_8).contains("closed"),
+                                            "with the operator's text");
+                                }
+                            }
+                        }
+                    }
+                }
+                Files.writeString(file, "");
+            }
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    private static byte[] firstConfigurationPacket(Client client, int protocol, int port) throws Exception {
+        client.send(handshake(protocol, port, 2), PRE_AUTH_FRAME_BYTES);
+        client.send(loginStart("canonical_1", UUID.randomUUID()), PRE_AUTH_FRAME_BYTES);
+        if (protocol == 776) {
+            client.completeEncryptionHandshake();
+        } else {
+            client.completeKeyExchange(protocol, "canonical_1");
+        }
+        JavaPacketReader compression = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+        compression.readVarInt();
+        int threshold = compression.readVarInt();
+        if (protocol == 776) {
+            client.enableCompression(threshold);
+        }
+        client.read(FRAME_BYTES);
+        client.send(new byte[] {3}, FRAME_BYTES);
+        if (protocol != 776) {
+            client.enableCompression(threshold);
+        }
+        return client.read(FRAME_BYTES);
+    }
+
+    private static EndlinkJavaConfig withAllowlist(EndlinkJavaConfig c) {
+        return new EndlinkJavaConfig(c.listenerAddress(), c.listenerPort(), c.maximumPlayers(),
+                c.maximumConnectionsPerAddress(), c.statusDescription(), c.compressionThreshold(),
+                c.handshakeTimeout(), c.loginTimeout(), c.configurationTimeout(), c.verifyClientIp(),
+                c.authenticationGlobalAttemptsPerMinute(), c.authenticationGlobalBurst(),
+                c.authenticationAddressAttemptsPerMinute(), 20,
+                c.authenticationUpstreamBackoff(), c.resourcePackPort(), c.resourcePackBindAddress(),
+                c.resourcePackUrl(), c.resourcePackRequired(), c.captureDirectory(), c.mineskinApiKey(),
+                c.geyserSkinLookup(), c.viewDistance(), true, "closed");
     }
 
     private void ipv6Network() throws Exception {
@@ -9586,7 +9692,9 @@ public final class PluginTestMain {
                 "",
                 "",
                 false,
-                8
+                8,
+                false,
+                "closed"
         );
     }
 

@@ -47,6 +47,7 @@ final class JavaTcpListener implements AutoCloseable {
     private final FrontendAcceptor frontendAcceptor;
     private final KeyPair loginKeyPair;
     private final SessionVerifier sessionVerifier;
+    private final JavaAllowlist allowlist;
     private final Consumer<String> logger;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -66,6 +67,21 @@ final class JavaTcpListener implements AutoCloseable {
             SessionVerifier sessionVerifier,
             Consumer<String> logger
     ) {
+        this(config, frontendAcceptor, loginKeyPair, sessionVerifier, null, logger);
+    }
+
+    JavaTcpListener(
+            EndlinkJavaConfig config,
+            FrontendAcceptor frontendAcceptor,
+            KeyPair loginKeyPair,
+            SessionVerifier sessionVerifier,
+            JavaAllowlist allowlist,
+            Consumer<String> logger
+    ) {
+        if (config.allowlistEnabled() && allowlist == null) {
+            throw new IllegalArgumentException("allowlist-enabled needs an allowlist");
+        }
+        this.allowlist = allowlist;
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.frontendAcceptor = java.util.Objects.requireNonNull(frontendAcceptor, "frontendAcceptor");
         this.loginKeyPair = java.util.Objects.requireNonNull(loginKeyPair, "loginKeyPair");
@@ -209,6 +225,7 @@ final class JavaTcpListener implements AutoCloseable {
                     frontendAcceptor,
                     loginKeyPair,
                     sessionVerifier,
+                    allowlist,
                     authenticationAdmission,
                     this::authenticatedConnections,
                     deadlineScheduler,

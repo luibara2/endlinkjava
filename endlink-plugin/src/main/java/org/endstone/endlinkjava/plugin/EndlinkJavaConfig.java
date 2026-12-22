@@ -38,7 +38,9 @@ record EndlinkJavaConfig(
         String captureDirectory,
         String mineskinApiKey,
         boolean geyserSkinLookup,
-        int viewDistance
+        int viewDistance,
+        boolean allowlistEnabled,
+        String allowlistMessage
 ) {
     static final String FILE_NAME = "config.properties";
 
@@ -51,6 +53,7 @@ record EndlinkJavaConfig(
      * default with it.
      */
     static final int DEFAULT_RESOURCE_PACK_PORT = 25566;
+    static final String DEFAULT_ALLOWLIST_MESSAGE = "This server is not open to every Java player yet.";
     private static final String DEFAULT_RESOURCE = "/endlinkjava.example.properties";
 
     /**
@@ -122,6 +125,7 @@ record EndlinkJavaConfig(
                 "auth-upstream-backoff-seconds"
         );
         viewDistance = range(viewDistance, JavaChunkView.MINIMUM, JavaChunkView.MAXIMUM, "view-distance");
+        allowlistMessage = requireText(allowlistMessage, "allowlist-message", 256);
         resourcePackPort = range(resourcePackPort, 0, 65_535, "resource-pack-port");
         resourcePackBindAddress = resourcePackBindAddress == null ? "" : resourcePackBindAddress.trim();
         resourcePackUrl = resourcePackUrl == null ? "" : resourcePackUrl.trim();
@@ -214,7 +218,9 @@ record EndlinkJavaConfig(
                 property(values, "capture-directory", ""),
                 property(values, "mineskin-api-key", ""),
                 bool(values, "geyser-skin-lookup", true),
-                integer(values, "view-distance", JavaChunkView.DEFAULT_CAP)
+                integer(values, "view-distance", JavaChunkView.DEFAULT_CAP),
+                bool(values, "allowlist-enabled", false),
+                property(values, "allowlist-message", DEFAULT_ALLOWLIST_MESSAGE)
         );
     }
 

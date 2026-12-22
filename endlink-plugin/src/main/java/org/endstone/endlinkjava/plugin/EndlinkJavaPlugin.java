@@ -40,6 +40,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
 
     private PluginContext context;
     private EndlinkJavaConfig config;
+    private JavaAllowlist allowlist;
     private EndlinkJavaRuntime protocolRuntime;
     private KeyPair loginKeyPair;
     private JdkSessionVerifier sessionVerifier;
@@ -60,6 +61,12 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         boolean enabled = false;
         try {
             config = EndlinkJavaConfig.load(context.dataFolder());
+            allowlist = new JavaAllowlist(
+                    context.dataFolder().resolve(JavaAllowlist.FILE_NAME), context::info);
+            allowlist.createIfMissing();
+            context.info(config.allowlistEnabled()
+                    ? "Java allowlist is on with " + allowlist.entries().size() + " accounts"
+                    : "Java allowlist is off: every Java account may join");
             // The Java frontend presents as 2169 (CANONICAL_BEDROCK); the proxy's own graph reaches
             // 2193 through its 2169->2193 upgrade edge, and this edge completes the chain to 2225,
             // so Java players can join 1.26.60-1.26.66 backends. Owned by the addon on purpose:
@@ -251,6 +258,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     acceptor,
                     loginKeyPair,
                     sessionVerifier,
+                    allowlist,
                     context::info
             );
             newListener.start();

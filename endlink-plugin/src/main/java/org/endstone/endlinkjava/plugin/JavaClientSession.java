@@ -87,6 +87,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final long BYTE_RATE = 2L * 1_024 * 1_024;
     private static final long BYTE_BURST = 4L * 1_024 * 1_024;
     private static final int MAX_CONFIGURATION_PACKETS = 16;
+    private static final String NOT_LISTED_REASON = "Java account is not on the allowlist";
     private static final String FULL_REASON = "The server is full for Java players";
     private static final String LEAVE_REASON = "Java connection closed";
     private static final int MAX_PENDING_BACKEND_PACKETS = 512;
@@ -96,6 +97,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final FrontendAcceptor frontendAcceptor;
     private final KeyPair loginKeyPair;
     private final SessionVerifier sessionVerifier;
+    private final JavaAllowlist allowlist;
     private final AuthenticationAdmission authenticationAdmission;
     private final IntSupplier activeConnections;
     private final ScheduledExecutorService deadlineScheduler;
@@ -147,6 +149,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             FrontendAcceptor frontendAcceptor,
             KeyPair loginKeyPair,
             SessionVerifier sessionVerifier,
+            JavaAllowlist allowlist,
             AuthenticationAdmission authenticationAdmission,
             IntSupplier activeConnections,
             ScheduledExecutorService deadlineScheduler,
@@ -158,6 +161,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         this.frontendAcceptor = java.util.Objects.requireNonNull(frontendAcceptor, "frontendAcceptor");
         this.loginKeyPair = java.util.Objects.requireNonNull(loginKeyPair, "loginKeyPair");
         this.sessionVerifier = java.util.Objects.requireNonNull(sessionVerifier, "sessionVerifier");
+        this.allowlist = allowlist;
         this.authenticationAdmission = java.util.Objects.requireNonNull(
                 authenticationAdmission,
                 "authenticationAdmission"
@@ -414,6 +418,13 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
     private void handleConfiguration(Handshake handshake, AuthenticatedProfile authenticated)
             throws IOException {
+        if (config.allowlistEnabled() && !allowlist.admits(authenticated.profileId(), authenticated.username())) {
+            safeLog("Refused Java player " + authenticated.username() + " (" + authenticated.profileId()
+                    + "): not on the allowlist");
+            tryDisconnect(NOT_LISTED_REASON, shownReason(config.allowlistMessage()));
+            close(NOT_LISTED_REASON);
+            return;
+        }
         if (!admitPlayer()) {
             return;
         }
