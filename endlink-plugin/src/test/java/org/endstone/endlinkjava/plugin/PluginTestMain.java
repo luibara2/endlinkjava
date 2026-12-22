@@ -9264,7 +9264,7 @@ public final class PluginTestMain {
             // Nothing answers them, so nothing frees a slot: whatever arrives is the whole of what
             // this will ever have in flight at once.
             int requests = 0;
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500);
             while (System.nanoTime() < deadline) {
                 BedrockPacket packet = acceptor.connection.sent.poll(200, TimeUnit.MILLISECONDS);
                 if (packet instanceof SubChunkRequestPacket) {

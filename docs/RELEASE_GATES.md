@@ -146,7 +146,12 @@ shipped. All bots walk in one spot, so every bot sees every other: the worst cas
 - Found by reading the code as an attacker, fixed the same night, covered by unit tests: silent connections
   could fill every player slot; one failed `accept` ended the listener and every Java session; an IPv6 network
   counted as unlimited addresses; sixteen stalled downloads blocked the resource pack server.
-- Not covered: the effect on Bedrock players, a run on the live host, and floods from many networks at once.
+- A Bedrock player's command round trip was 147 ms alone, 289 ms beside 20 bots and 301 ms (one in ten 3.8 s or
+  more) beside 40. With that player on a separate proxy it was no better (142, 735 and 3,974 ms), so the delay is
+  the test server's and this rig cannot show what the proxy itself adds.
+- Reloading: without players nothing stays behind. With a player each time, memory stops growing at six old copies,
+  about 50 MB, after the fifth reload and stays flat through the ninth.
+- Not covered: a run on the live host, and floods from many networks at once.
 
 ## Gate 8: operator and release review
 
