@@ -164,6 +164,17 @@ final class MenuTests {
         }
     }
 
+    static void badgeWidths() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Font plain =
+                org.endstone.endlinkjava.protocol.latest.Java776Font.load();
+        org.endstone.endlinkjava.protocol.latest.Java776Font named = plain.withAdvances(java.util.Map.of(0xe870, 41));
+        check(named.advance(0xe870, false) == 41 && plain.advance(0xe870, false) != 41,
+                "a pack's own picture is as wide as its line says, and only there");
+        check(named.advance('a', false) == plain.advance('a', false), "letters keep their width");
+        check(named.withAdvances(java.util.Map.of(0xe871, 5_000)).advance(0xe871, false) <= 64,
+                "a width no glyph can have is bounded");
+    }
+
     private static int travel(org.endstone.endlinkjava.protocol.latest.Java776Text text, boolean icon, boolean sign)
             throws Exception {
         org.endstone.endlinkjava.protocol.latest.Java776Font font =

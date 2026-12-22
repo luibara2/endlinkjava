@@ -4255,7 +4255,7 @@ final class JavaPlaySession {
             return whole.singleLine();
         }
         try {
-            return Java776TextRows.rows(rows, Java776Font.load());
+            return Java776TextRows.rows(rows, content.textFont());
         } catch (JavaProtocolException exception) {
             safeLog("Could not lay a message out over several lines: " + exception);
             return whole.singleLine();

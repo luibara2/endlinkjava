@@ -144,6 +144,15 @@ public final class Java776Font {
      * <p>Only bold changes a width, and it changes every glyph under it: a part inherits its
      * parent's boldness unless it sets its own, which is Java's own rule for a component tree.
      */
+    public Java776Font withAdvances(Map<Integer, Integer> added) {
+        if (added.isEmpty()) {
+            return this;
+        }
+        Map<Integer, Integer> all = new HashMap<>(advances);
+        added.forEach((codepoint, advance) -> all.put(codepoint, Math.max(0, Math.min(advance, MAX_ADVANCE))));
+        return new Java776Font(sheets, all, spaces, cells);
+    }
+
     public int width(Java776Text text) {
         return text == null ? 0 : text.measure(this, false);
     }

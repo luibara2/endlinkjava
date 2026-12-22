@@ -73,6 +73,12 @@ A character the default font's own sheets do not hold needs its width in both fo
 
     menu.glyph.27a5 = 8
 
+A picture one of your packs adds to the default font, such as a rank badge, needs its width named so
+that text of several lines (action bar, titles, name tags) stays centred. The pack has to add it to
+the fonts endlinkjava:down1 to endlinkjava:down15 too, each with an ascent 9 lower than the last:
+
+    text.glyph.e870 = 41
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

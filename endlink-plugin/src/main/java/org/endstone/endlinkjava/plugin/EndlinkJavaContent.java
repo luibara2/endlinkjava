@@ -518,7 +518,8 @@ final class EndlinkJavaContent {
                     extras.put(name, value);
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
-                        || name.startsWith("screen.") || name.startsWith(BedrockMenuLook.PREFIX)) {
+                        || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH)
+                        || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
@@ -1023,6 +1024,29 @@ final class EndlinkJavaContent {
         } catch (NumberFormatException exception) {
             return 0;
         }
+    }
+
+    private static final String TEXT_GLYPH = "text.glyph.";
+    private volatile Java776Font textFont;
+
+    Java776Font textFont() throws org.endstone.endlinkjava.transport.JavaProtocolException {
+        Java776Font known = textFont;
+        if (known == null) {
+            Map<Integer, Integer> advances = new HashMap<>();
+            for (Map.Entry<String, String> line : extras.entrySet()) {
+                if (line.getKey().startsWith(TEXT_GLYPH)) {
+                    try {
+                        advances.put(Integer.parseInt(line.getKey().substring(TEXT_GLYPH.length()), 16),
+                                Integer.parseInt(line.getValue().trim()));
+                    } catch (NumberFormatException malformed) {
+                        continue;
+                    }
+                }
+            }
+            known = Java776Font.load().withAdvances(advances);
+            textFont = known;
+        }
+        return known;
     }
 
     BedrockMenuLook menuLook() {
