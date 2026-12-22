@@ -301,7 +301,7 @@ final class JavaPlaySession {
     private static final String OVERWORLD = "minecraft:overworld";
     private static final String DEFAULT_BIOME = "minecraft:plains";
     /** Bedrock anchors a player at eye height where Java uses the feet ({@code MOVE-011}). */
-    private static final double BEDROCK_EYE_HEIGHT = 1.62;
+    private static final double BEDROCK_EYE_HEIGHT = BedrockFeet.EYE_HEIGHT;
     /**
      * How far the backend's own idea of the player may be from the client's before it is
      * worth saying so. The publisher centre is a block position and the backend lags the
@@ -1206,7 +1206,7 @@ final class JavaPlaySession {
                         "generated catalog has no " + bedrockDimension.javaDimensionType()));
 
         x = handshake.spawnPosition().getX();
-        y = handshake.spawnPosition().getY() - BEDROCK_EYE_HEIGHT;
+        y = BedrockFeet.fromEyes(handshake.spawnPosition().getY());
         z = handshake.spawnPosition().getZ();
         yaw = handshake.spawnRotation().getY();
         pitch = handshake.spawnRotation().getX();
@@ -6994,7 +6994,7 @@ final class JavaPlaySession {
         }
         customBlockDisplays.clear();
 
-        double feetY = position == null ? y : position.getY() - BEDROCK_EYE_HEIGHT;
+        double feetY = position == null ? y : BedrockFeet.fromEyes(position.getY());
         double newX = position == null ? x : position.getX();
         double newZ = position == null ? z : position.getZ();
 
@@ -7081,7 +7081,7 @@ final class JavaPlaySession {
         Vector3f rotation = move.getRotation();
         applyBackendPosition(
                 position.getX(),
-                position.getY() - BEDROCK_EYE_HEIGHT,   // Bedrock's eye anchor, Java's feet (MOVE-011).
+                BedrockFeet.fromEyes(position.getY()),   // Bedrock's eye anchor, Java's feet (MOVE-011).
                 position.getZ(),
                 rotation == null ? null : rotation.getY(),
                 rotation == null ? null : rotation.getX(),
@@ -7121,7 +7121,7 @@ final class JavaPlaySession {
         }
         applyBackendPosition(
                 position.getX(),
-                position.getY() - BEDROCK_EYE_HEIGHT,
+                BedrockFeet.fromEyes(position.getY()),
                 position.getZ(),
                 null,
                 null,
@@ -7230,7 +7230,7 @@ final class JavaPlaySession {
             double replayY = 0;
             double replayZ = 0;
             if (reported != null) {
-                double reportedFeetY = reported.getY() - BEDROCK_EYE_HEIGHT;
+                double reportedFeetY = BedrockFeet.fromEyes(reported.getY());
                 apart = Math.sqrt(square(newX - reported.getX())
                         + square(newY - reportedFeetY)
                         + square(newZ - reported.getZ()));

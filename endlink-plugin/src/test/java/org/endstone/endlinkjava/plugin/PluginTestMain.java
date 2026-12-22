@@ -299,6 +299,7 @@ public final class PluginTestMain {
         test("a container is laid out the way its pack draws it", MenuTests::screen);
         test("a menu button draws two lines and an icon", MenuTests::buttons);
         test("a badge a pack adds is measured as wide as it is", MenuTests::badgeWidths);
+        test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
         test("tripwire, chorus, kelp and snowy grass take their neighbours' shape", BlockShapesTests::otherShapes);
