@@ -44,12 +44,16 @@ final class JavaSkinPixels {
     /** A skin is a few kilobytes; anything near this is not one. */
     private static final int MAX_IMAGE_BYTES = 256 * 1024;
     private static final Duration TIMEOUT = Duration.ofSeconds(3);
-    private static final HttpClient HTTP = HttpClient.newBuilder()
+    private static final OwnedHttpClient HTTP = new OwnedHttpClient(() -> HttpClient.newBuilder()
             .connectTimeout(TIMEOUT)
             .followRedirects(HttpClient.Redirect.NEVER)
-            .build();
+            .build());
 
     private JavaSkinPixels() {
+    }
+
+    static void disable() {
+        HTTP.close();
     }
 
     /** The player's skin, or nothing for a default-skinned player or one whose skin cannot be had. */
@@ -79,7 +83,7 @@ final class JavaSkinPixels {
     }
 
     private static byte[] download(String url) throws IOException, InterruptedException {
-        HttpResponse<InputStream> response = HTTP.send(
+        HttpResponse<InputStream> response = HTTP.get().send(
                 HttpRequest.newBuilder(URI.create(url)).timeout(TIMEOUT).GET().build(),
                 HttpResponse.BodyHandlers.ofInputStream());
         try (InputStream body = response.body()) {

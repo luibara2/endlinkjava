@@ -296,6 +296,8 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
             }
         }
         EndlinkJavaContent.uninstall();
+        BedrockSkins.disable();
+        JavaSkinPixels.disable();
         JdkSessionVerifier verifier = sessionVerifier;
         sessionVerifier = null;
         if (verifier != null) {

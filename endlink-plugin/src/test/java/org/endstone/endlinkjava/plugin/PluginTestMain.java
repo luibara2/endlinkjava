@@ -542,6 +542,7 @@ public final class PluginTestMain {
                 this::glyphLinesReadBackIntoWords);
         test("entity properties are read by name whichever index space the backend numbers them in",
                 this::entityPropertiesAreReadByName);
+        test("an HTTP client ends with the plugin that opened it", this::anHttpClientEndsWithItsOwner);
         test("a model's body follows its head, and a statue stays as it was turned",
                 this::aModelsBodyFollowsItsHead);
         test("a rig's own animation is evaluated against the properties it carries",
@@ -762,6 +763,26 @@ public final class PluginTestMain {
         equal(1F, BedrockMolang.rigTransform(alive, "arm", Map.of(), 0, 1F, 1)[0][1], "and is carried along");
         check(BedrockMolang.rigTransform(rig, "tail", Map.of(), 0, 1F) == null,
                 "a limb the rig does not have is not placed");
+    }
+
+    private void anHttpClientEndsWithItsOwner() throws Exception {
+        OwnedHttpClient owned = new OwnedHttpClient(java.net.http.HttpClient::newHttpClient);
+        check(!owned.isOpen(), "nothing is opened until it is asked for");
+        long before = httpThreads();
+        check(owned.get() == owned.get() && httpThreads() == before + 1, "one client, with its own thread");
+        owned.close();
+        check(!owned.isOpen(), "closing lets go of it");
+        if (Runtime.version().feature() >= 21) {
+            for (int wait = 0; wait < 50 && httpThreads() > before; wait++) {
+                Thread.sleep(100);
+            }
+            equal(before, httpThreads(), "and its thread ends");
+        }
+    }
+
+    private static long httpThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(thread -> thread.getName().endsWith("SelectorManager")).count();
     }
 
     private void aModelsBodyFollowsItsHead() {

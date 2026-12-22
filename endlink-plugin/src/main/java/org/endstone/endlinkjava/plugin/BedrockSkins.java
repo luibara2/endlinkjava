@@ -72,9 +72,10 @@ final class BedrockSkins {
     private final boolean geyserLookup;
     private final Path cacheFile;
     private final Consumer<String> log;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
+    private final OwnedHttpClient http = new OwnedHttpClient(
+            () -> HttpClient.newBuilder().connectTimeout(TIMEOUT).build());
     /** One MineSkin job at a time: a key's grant is one concurrent job. */
-    private final ExecutorService mineskinWorker = Executors.newSingleThreadExecutor(daemon("endlinkjava-mineskin"));
+    private final ExecutorService mineskinWorker = Executors.newFixedThreadPool(1, daemon("endlinkjava-mineskin"));
     private final ExecutorService lookupWorkers = Executors.newFixedThreadPool(2, daemon("endlinkjava-skin-lookup"));
     private final Map<String, List<ProfileProperty>> signed = synchronizedLru();
     private final Map<String, CompletableFuture<List<ProfileProperty>>> inFlight = new ConcurrentHashMap<>();
@@ -98,6 +99,13 @@ final class BedrockSkins {
                 + (geyserLookup ? "GeyserMC's last known skin" : "");
         log.accept("Bedrock players' skins come from " + (routes.isEmpty() ? "nowhere: they are drawn in a"
                 + " default skin" : routes));
+    }
+
+    static void disable() {
+        BedrockSkins previous = instance;
+        instance = new BedrockSkins("", false, null, message -> {
+        });
+        previous.shutdown();
     }
 
     static BedrockSkins get() {
@@ -200,7 +208,7 @@ final class BedrockSkins {
             long deadline = System.nanoTime() + JOB_DEADLINE.toNanos();
             Map<?, ?> queued = null;
             while (queued == null) {
-                HttpResponse<InputStream> response = http.send(mineskin("/v2/queue")
+                HttpResponse<InputStream> response = http.get().send(mineskin("/v2/queue")
                                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                                 .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build(),
                         HttpResponse.BodyHandlers.ofInputStream());
@@ -219,7 +227,7 @@ final class BedrockSkins {
             String jobId = String.valueOf(queued.get("id"));
             while (System.nanoTime() < deadline) {
                 Thread.sleep(2_000);
-                HttpResponse<InputStream> response = http.send(mineskin("/v2/queue/" + jobId).GET().build(),
+                HttpResponse<InputStream> response = http.get().send(mineskin("/v2/queue/" + jobId).GET().build(),
                         HttpResponse.BodyHandlers.ofInputStream());
                 Map<?, ?> answer = json(response);
                 String status = answer.get("job") instanceof Map<?, ?> job ? String.valueOf(job.get("status")) : "";
@@ -243,7 +251,7 @@ final class BedrockSkins {
     /** The skin GeyserMC last converted for this XUID, or none. */
     private List<ProfileProperty> geyser(String xuid) {
         try {
-            HttpResponse<InputStream> response = http.send(HttpRequest.newBuilder(URI.create(GEYSER_SKIN + xuid))
+            HttpResponse<InputStream> response = http.get().send(HttpRequest.newBuilder(URI.create(GEYSER_SKIN + xuid))
                     .timeout(TIMEOUT).header("User-Agent", USER_AGENT).GET().build(),
                     HttpResponse.BodyHandlers.ofInputStream());
             Map<?, ?> answer = json(response);
@@ -350,6 +358,7 @@ final class BedrockSkins {
     }
 
     private void shutdown() {
+        http.close();
         mineskinWorker.shutdownNow();
         lookupWorkers.shutdownNow();
     }

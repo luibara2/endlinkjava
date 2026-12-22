@@ -126,10 +126,11 @@ public final class JdkSessionVerifier implements SessionVerifier {
                     .build();
             HttpResponse<byte[]> response;
             AtomicInteger observedStatus = new AtomicInteger(-1);
+            IntConsumer statusObserver = responseStatusObserver;
             try {
                 response = client.send(httpRequest, information -> {
                     if (observedStatus.compareAndSet(-1, information.statusCode())) {
-                        responseStatusObserver.accept(information.statusCode());
+                        statusObserver.accept(information.statusCode());
                     }
                     return boundedBodySubscriber(information);
                 });
