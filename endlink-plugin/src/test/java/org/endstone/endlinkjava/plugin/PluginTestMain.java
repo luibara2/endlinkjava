@@ -5477,6 +5477,20 @@ public final class PluginTestMain {
         check(opening.getLegacySlots().isEmpty(), "names no slot");
         check(opening.getActions().isEmpty(), "and claims no inventory change");
 
+        ItemData sign = bedrockItem("minecraft:oak_sign", 3).toBuilder()
+                .blockDefinition(() -> BedrockItemActions.HASHED_AIR)
+                .build();
+        InventoryTransactionPacket signUse = BedrockItemActions.useOnBlock(
+                -296, 0, sign, eye, Vector3i.from(0, 97, 0), -567203660, 1,
+                Vector3f.from(0.5F, 1F, 0.5F));
+        check(signUse.getItemInHand().getBlockDefinition() == null,
+                "an item whose block is air is used as an item without a block");
+        equal(-296, signUse.getLegacyRequestId(), "and still declared as a placement");
+        check(signUse.getActions().get(0).getFromItem().getBlockDefinition() == null
+                        && signUse.getActions().get(0).getToItem().getBlockDefinition() == null,
+                "without the air in the slot change either");
+        check(onBlock.getItemInHand().getBlockDefinition() != null, "a real block keeps its definition");
+
         // Descending in twos from -2: below -1 and even, which is the pair of conditions the codec
         // writes the slot list under, and never repeating within a session.
         equal(-2, BedrockItemActions.nextLegacyRequestId(0), "the first id is -2");

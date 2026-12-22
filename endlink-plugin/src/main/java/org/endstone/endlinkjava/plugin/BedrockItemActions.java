@@ -169,7 +169,7 @@ final class BedrockItemActions {
         transaction.setTriggerType(ItemUseTransaction.TriggerType.PLAYER_INPUT);
         transaction.setClientInteractPrediction(ItemUseTransaction.PredictedResult.SUCCESS);
         if (placesABlock(item)) {
-            declarePlacement(transaction, legacyRequestId, hotbarSlot, item);
+            declarePlacement(transaction, legacyRequestId, hotbarSlot, withoutAir(item));
         }
         return transaction;
     }
@@ -272,7 +272,16 @@ final class BedrockItemActions {
         if (item == null || item.isNull()) {
             return ItemData.AIR;
         }
-        return item.toBuilder().usingNetId(false).netId(0).build();
+        return withoutAir(item).toBuilder().usingNetId(false).netId(0).build();
+    }
+
+    static final int HASHED_AIR = -604749536;
+
+    private static ItemData withoutAir(ItemData item) {
+        if (item.getBlockDefinition() == null || item.getBlockDefinition().getRuntimeId() != HASHED_AIR) {
+            return item;
+        }
+        return item.toBuilder().blockDefinition(null).build();
     }
 
     /**
