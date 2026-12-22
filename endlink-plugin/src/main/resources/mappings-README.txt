@@ -65,6 +65,10 @@ that glyph moves the cursor. Button-width is 150 unless a line says otherwise, u
     menu.font.icons = decor:menu_icons
     menu.icon.textures/ui/cancel = \ue001 17
 
+Colours a server picked for a light panel can be swapped, in menus only, by their section sign codes:
+
+    menu.colours = 0:7 1:9 4:c
+
 A character the default font's own sheets do not hold needs its width in both fonts named, by its code:
 
     menu.glyph.27a5 = 8

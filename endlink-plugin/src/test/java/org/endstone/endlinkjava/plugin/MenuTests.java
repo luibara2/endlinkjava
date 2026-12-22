@@ -144,6 +144,10 @@ final class MenuTests {
                 "a line wider than the button stays a tooltip");
         check(!text(look.button("Back", "textures/ui/unheard", "a:b", true, font)).contains("net:"),
                 "an icon the pack does not name is left out");
+        BedrockMenuLook swapped = new BedrockMenuLook(java.util.Map.of("menu.colours", "1:9 4:c"));
+        check(swapped.recoloured("\u00a71a1\u00a7l4\u00a74b\u00a7", true).equals("\u00a79a1\u00a7l4\u00a7cb\u00a7"),
+                "only the colour codes named are swapped");
+        check(swapped.recoloured("\u00a71a", false).equals("\u00a71a"), "and only beside the pack");
         BedrockMenuLook plain = new BedrockMenuLook(java.util.Map.of());
         check(plain.button(two, "textures/ui/cancel", "a:b", true, font).tooltip() != null
                 && plain.button("Back", null, "a:b", true, font).width() == 150, "no lines, no change");

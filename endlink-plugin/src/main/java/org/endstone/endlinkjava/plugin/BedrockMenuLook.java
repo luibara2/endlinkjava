@@ -44,7 +44,7 @@ final class BedrockMenuLook {
 
     Java776Dialog.Button button(String label, String image, String actionId, boolean packsLoaded,
             Java776Font font) {
-        String text = label == null || label.isBlank() ? " " : label;
+        String text = label == null || label.isBlank() ? " " : recoloured(label, packsLoaded);
         List<Java776Text> lines = BedrockChatText.convert(text.strip(), null).lines();
         Java776Text first = lines.get(0);
         Java776Text rest = null;
@@ -114,6 +114,26 @@ final class BedrockMenuLook {
         }
         String glyph = BedrockScreen.unescape(words[0]);
         return glyph.isEmpty() ? null : glyph + " " + words[1];
+    }
+
+    String recoloured(String text, boolean packsLoaded) {
+        String named = packsLoaded && text != null ? values.get(PREFIX + "colours") : null;
+        if (named == null || text.indexOf('\u00a7') < 0) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text);
+        for (int index = 0; index + 1 < out.length(); index++) {
+            if (out.charAt(index) == '\u00a7') {
+                index++;
+                for (String pair : named.trim().split("\\s+")) {
+                    if (pair.length() == 3 && pair.charAt(1) == ':' && pair.charAt(0) == out.charAt(index)) {
+                        out.setCharAt(index, pair.charAt(2));
+                        break;
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 
     private int measure(String text, Java776Text drawn, Java776Font font) {

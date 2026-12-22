@@ -4871,10 +4871,10 @@ final class JavaPlaySession {
             Java776Dialog.Button leave = button("Close", null, NPC_ACTION + FORM_CANCEL);
             boolean bare = buttons.isEmpty();
             channel.write(encoder.showDialog(Java776Dialog.multiAction(
-                    BedrockChatText.convert(packet.getNpcName() == null || packet.getNpcName().isBlank()
-                            ? "NPC" : packet.getNpcName(), null),
+                    menuText(packet.getNpcName() == null || packet.getNpcName().isBlank()
+                            ? "NPC" : packet.getNpcName()),
                     packet.getDialogue() == null || packet.getDialogue().isBlank() ? null
-                            : BedrockChatText.convert(packet.getDialogue(), null),
+                            : menuText(packet.getDialogue()),
                     bare ? List.of(leave) : buttons, bare ? null : leave)));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not show an NPC's words: " + exception);
@@ -12148,11 +12148,11 @@ final class JavaPlaySession {
         }
         try {
             channel.write(encoder.showDialog(Java776Dialog.multiAction(
-                    BedrockChatText.convert(
-                            drawn.title().isBlank() ? "Menu" : drawn.title(), null),
+                    menuText(
+                            drawn.title().isBlank() ? "Menu" : drawn.title()),
                     drawn.content().isBlank()
                             ? null
-                            : BedrockChatText.convert(drawn.content(), null),
+                            : menuText(drawn.content()),
                     buttons,
                     // Not decoration: a dialog's exit button is also what an Escape does, so this is
                     // what stops a player walking away from a question the backend is still waiting
@@ -12179,7 +12179,7 @@ final class JavaPlaySession {
         for (int index = 0; index < form.elements().size(); index++) {
             BedrockForms.Element element = form.elements().get(index);
             String key = BedrockForms.CustomForm.key(index);
-            Java776Text label = BedrockChatText.convert(element.label().replace('\n', ' '), null);
+            Java776Text label = menuText(element.label().replace('\n', ' '));
             switch (element.kind()) {
                 case NOTE, FIXED -> {
                     if (!element.label().isBlank()) {
@@ -12187,14 +12187,14 @@ final class JavaPlaySession {
                     }
                 }
                 case TEXT -> inputs.add(new Java776Dialog.Input.Text(key,
-                        element.hint().isBlank() ? label : BedrockChatText.convert(
+                        element.hint().isBlank() ? label : menuText(
                                 element.label().replace('\n', ' ') + " \u00a7r\u00a77("
-                                        + element.hint().replace('\n', ' ') + "\u00a7r\u00a77)", null),
+                                        + element.hint().replace('\n', ' ') + "\u00a7r\u00a77)"),
                         (String) element.initial(), BedrockForms.MAX_TEXT_CHARACTERS));
                 case TOGGLE -> inputs.add(new Java776Dialog.Input.Toggle(key, label, (Boolean) element.initial()));
                 case CHOICE -> inputs.add(new Java776Dialog.Input.Choice(key, label,
                         element.options().stream()
-                                .map(option -> BedrockChatText.convert(option.replace('\n', ' '), null)).toList(),
+                                .map(option -> menuText(option.replace('\n', ' '))).toList(),
                         (Integer) element.initial()));
                 case RANGE -> inputs.add(new Java776Dialog.Input.Range(key, label, element.start(),
                         element.end(), element.step(), (Float) element.initial()));
@@ -12207,18 +12207,22 @@ final class JavaPlaySession {
         }
         try {
             channel.write(encoder.showDialog(Java776Dialog.multiAction(
-                    BedrockChatText.convert(form.title().isBlank() ? "Menu" : form.title(), null),
-                    notes.isEmpty() ? null : BedrockChatText.convert(notes.toString(), null),
+                    menuText(form.title().isBlank() ? "Menu" : form.title()),
+                    notes.isEmpty() ? null : menuText(notes.toString()),
                     inputs,
                     List.of(new Java776Dialog.Button(
-                            BedrockChatText.convert(form.submit().replace('\n', ' '), null),
+                            menuText(form.submit().replace('\n', ' ')),
                             FORM_ACTION + formId + "/0")),
-                    new Java776Dialog.Button(BedrockChatText.convert("Close", null),
+                    new Java776Dialog.Button(menuText("Close"),
                             FORM_ACTION + formId + "/" + FORM_CANCEL))));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not show a backend form: " + exception);
             answerForm(formId, null);
         }
+    }
+
+    private Java776Text menuText(String text) {
+        return BedrockChatText.convert(content.menuLook().recoloured(text, packLoaded), null);
     }
 
     private Java776Dialog.Button button(String label, String image, String actionId) {
