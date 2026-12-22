@@ -13,6 +13,8 @@ final class PackedColumn {
         this.sections = sections;
     }
 
+    private static final int SECTION_BLOCKS = 4_096;
+
     static PackedColumn of(int[][] blocks) {
         Section[] sections = new Section[blocks.length];
         for (int index = 0; index < blocks.length; index++) {
@@ -56,9 +58,11 @@ final class PackedColumn {
     }
 
     synchronized void set(int section, int offset, int value) {
-        if (section < 0 || section >= sections.length || sections[section] == null
-                || sections[section].get(offset) == value) {
+        if (section < 0 || section >= sections.length || get(section, offset) == value) {
             return;
+        }
+        if (sections[section] == null) {
+            sections[section] = Section.of(new int[SECTION_BLOCKS]);
         }
         sections[section].set(offset, value);
     }

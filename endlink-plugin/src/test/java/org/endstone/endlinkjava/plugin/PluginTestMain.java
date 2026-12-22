@@ -439,6 +439,9 @@ public final class PluginTestMain {
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
         test("terrain sent ahead of a teleport survives the old place's movement",
                 this::terrainAheadOfATeleportIsKept);
+        test("water comes and goes inside a block", this::waterInsideBlocks);
+        test("paintings hang where Bedrock hangs them", this::paintings);
+        test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
         test("movement from before a teleport does not undo it",
                 this::staleMovementDoesNotUndoATeleport);
@@ -2361,7 +2364,7 @@ public final class PluginTestMain {
      * <p>The ids run 0 to 40 with no gap, and the backend refuses {@code /enchant} for exactly the
      * two Java enchantments left over. See {@link BedrockEnchantments}.
      */
-    private static final int LAST_MEASURED_BEDROCK_ENCHANTMENT = 40;
+    private static final int LAST_MEASURED_BEDROCK_ENCHANTMENT = 41;
 
 
     /**
@@ -7649,6 +7652,83 @@ public final class PluginTestMain {
         move.setRotation(Vector3f.ZERO);
         move.setMode(MovePlayerPacket.Mode.TELEPORT);
         return move;
+    }
+
+    private void waterInsideBlocks() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        Java776Facts facts = Java776Facts.load();
+        int water = facts.requireBlockStateId("minecraft:water");
+        int air = facts.requireBlockStateId("minecraft:air");
+        int waterId = -1;
+        int airId = -1;
+        List<Integer> holders = new java.util.ArrayList<>();
+        for (int id = 1; id < 16_000 && (waterId < 0 || airId < 0 || holders.size() < 2); id++) {
+            int state = mapping.javaState(id, false);
+            if (state == water) {
+                waterId = id;
+            } else if (state == air) {
+                airId = id;
+            } else if (state != BedrockBlockMapping.UNMAPPED && holders.size() < 2
+                    && facts.blockStates().dry(state) == state && facts.blockStates().waterlogged(state) != state) {
+                holders.add(id);
+            }
+        }
+        int first = holders.get(0);
+        int second = holders.get(1);
+        int[][] steps = {{0, first}, {1, waterId}, {0, second}, {1, airId}};
+        int[] wanted = {mapping.javaState(first, false),
+                facts.blockStates().waterlogged(mapping.javaState(first, false)),
+                facts.blockStates().waterlogged(mapping.javaState(second, false)), mapping.javaState(second, false)};
+        whileJoined((acceptor, client) -> {
+            offerColumn(acceptor, 0, 0);
+            answerColumn(acceptor, awaitColumnRequest(acceptor, 0, 0), SubChunkRequestResult.SUCCESS_ALL_AIR);
+            readUntil(client, 0x2d);
+            for (int step = 0; step < steps.length; step++) {
+                UpdateBlockPacket update = new UpdateBlockPacket();
+                update.setBlockPosition(Vector3i.from(5, 70, 5));
+                update.setDataLayer(steps[step][0]);
+                update.setDefinition(bedrockBlock(steps[step][1]));
+                acceptor.transport.get().sendToFrontend(update);
+                JavaPacketReader seen = new JavaPacketReader(readUntil(client, 0x08));
+                seen.readLong();
+                equal(wanted[step], seen.readVarInt(), "the block after step " + step);
+            }
+        });
+    }
+
+    private void paintings() {
+        BedrockPaintings.Hung small = BedrockPaintings.hang(10.5, 70.5, 3.03, 0, "Kebab").orElseThrow();
+        equal(List.of(10, 70, 3, 3), List.of(small.x(), small.y(), small.z(), small.direction()), "one block, south");
+        BedrockPaintings.Hung wide = BedrockPaintings.hang(11.0, 71.0, 3.03, 0, "SkullAndRoses").orElseThrow();
+        equal(List.of(10, 70, 3), List.of(wide.x(), wide.y(), wide.z()), "two by two, south");
+        BedrockPaintings.Hung north = BedrockPaintings.hang(11.0, 71.0, 3.97, 2, "SkullAndRoses").orElseThrow();
+        equal(List.of(11, 70, 3, 2), List.of(north.x(), north.y(), north.z(), north.direction()), "and north");
+        check(BedrockPaintings.hang(0, 0, 0, 0, "NoSuchPicture").isEmpty(), "an unknown picture is not drawn");
+        check(BedrockPaintings.hang(0, 0, 0, 7, "Kebab").isEmpty(), "nor an unknown wall");
+        equal(51, BedrockPaintings.count(), "every variant");
+    }
+
+    private void locksDialoguesAndToasts() throws Exception {
+        whileJoined((acceptor, client) -> {
+            var locks = new org.cloudburstmc.protocol.bedrock.packet.UpdateClientInputLocksPacket();
+            locks.setLockComponentData(4);
+            readFor(client, 300);
+            acceptor.transport.get().sendToFrontend(locks);
+            readUntil(client, 0x83);
+            var npc = new org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket();
+            npc.setUniqueEntityId(77L);
+            npc.setAction(org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket.Action.OPEN);
+            npc.setNpcName("Guide");
+            npc.setDialogue("Hello");
+            npc.setSceneName("scene");
+            npc.setActionJson("[{\"button_name\":\"\",\"mode\":1},{\"button_name\":\"Go\",\"mode\":0}]");
+            acceptor.transport.get().sendToFrontend(npc);
+            readUntil(client, 0x8c);
+        });
+        equal(List.of(new BedrockForms.NpcButton(0, "", 1), new BedrockForms.NpcButton(1, "Go", 0)),
+                BedrockForms.readNpcButtons("[{\"button_name\":\"\",\"mode\":1},{\"button_name\":\"Go\",\"mode\":0}]"),
+                "an NPC's buttons");
+        equal(List.of(), BedrockForms.readNpcButtons("{broken"), "unreadable buttons");
     }
 
     private void teleportReplacesAnUnconfirmedOne() throws Exception {

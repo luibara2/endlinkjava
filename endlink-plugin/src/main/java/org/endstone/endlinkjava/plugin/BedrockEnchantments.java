@@ -104,7 +104,8 @@ final class BedrockEnchantments {
             Map.entry(37, "minecraft:swift_sneak"),
             Map.entry(38, "minecraft:wind_burst"),
             Map.entry(39, "minecraft:density"),
-            Map.entry(40, "minecraft:breach"));
+            Map.entry(40, "minecraft:breach"),
+            Map.entry(41, "minecraft:lunge"));
 
     private BedrockEnchantments() {
     }

@@ -525,6 +525,7 @@ final class JavaPlaySession {
      * client's copy of every block in it, so it forgets that column's entries.
      */
     private final Map<Long, Map<Long, Integer>> blockUpdatesSent = new java.util.HashMap<>();
+    private final int waterStateId;
 
     private final java.util.LinkedHashMap<Long, SentColumn> sentColumns =
             new java.util.LinkedHashMap<>();
@@ -1115,6 +1116,7 @@ final class JavaPlaySession {
         int biomeCount = facts.catalog().entryCount(BIOME_REGISTRY).orElseThrow(
                 () -> new JavaProtocolException("generated catalog has no biome registry"));
         this.airStateId = facts.requireBlockStateId("minecraft:air");
+        this.waterStateId = facts.requireBlockStateId("minecraft:water");
         this.blockMapping = BedrockBlockMapping.load();
         this.worldEvents = new BedrockWorldEvents(
                 encoder,
@@ -1975,6 +1977,7 @@ final class JavaPlaySession {
                     translateBlockEntities(bedrockBlockEntities));
             synchronized (blockUpdatesSent) {
                 blockUpdatesSent.remove(columnKey(chunkX, chunkZ));
+                liquids.remove(columnKey(chunkX, chunkZ));
             }
             channel.write(encoder.chunkBatchStart());
             // Lit against whatever is already beside it, so a wall with a sunlit street on the
@@ -2096,6 +2099,7 @@ final class JavaPlaySession {
         }
         synchronized (blockUpdatesSent) {
             blockUpdatesSent.keySet().removeAll(gone);
+            liquids.keySet().removeAll(gone);
         }
         synchronized (chestlikeBlocks) {
             chestlikeBlocks.keySet().removeIf(block ->
@@ -3604,6 +3608,7 @@ final class JavaPlaySession {
         if (packet instanceof StartGamePacket start) {
             bedrockRuntimeEntityId = handshake.runtimeEntityId();
             bedrockUniqueEntityId = start.getUniqueEntityId();
+            inputLocks = 0;
             learnBackendContent(start);
             inventory.maps().forget();
             if (hud.learnSpawn(start.getDefaultSpawn())) {
@@ -3892,6 +3897,22 @@ final class JavaPlaySession {
             if (riding.link(add.getEntityLinks())) {
                 reseatRider();
             }
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.AddPaintingPacket painting) {
+            onAddPainting(painting);
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.UpdateClientInputLocksPacket locks) {
+            onBackendInputLocks(locks.getLockComponentData());
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket npc) {
+            onBackendNpcDialogue(npc);
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.ToastRequestPacket toast) {
+            onBackendToast(toast);
             return;
         }
         if (packet instanceof AddItemEntityPacket item) {
@@ -4680,6 +4701,136 @@ final class JavaPlaySession {
      * them further on. Written whenever either changes, including to nothing, which is what takes
      * the modifier off again.
      */
+    private static final int LOCK_MOVEMENT = 1 << 2;
+    private static final int LOCK_LATERAL = 1 << 4;
+    private static final int LOCK_JUMP = 1 << 6;
+    private static final double PLAYER_JUMP_STRENGTH = 0.42F;
+    private volatile int inputLocks;
+
+    private void onBackendInputLocks(int locks) {
+        int previous = inputLocks;
+        inputLocks = locks;
+        if (previous != locks && joined) {
+            writeMovementSpeed();
+            writeJumpStrength();
+        }
+    }
+
+    private void writeJumpStrength() {
+        boolean held = (inputLocks & (LOCK_MOVEMENT | LOCK_JUMP)) != 0;
+        try {
+            channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, List.of(
+                    new Java776ClientboundEncoder.AttributeValue(Java776Packets.ATTRIBUTE_JUMP_STRENGTH,
+                            held ? 0 : PLAYER_JUMP_STRENGTH))));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver the player's jump strength: " + exception);
+        }
+    }
+
+    private void onBackendToast(org.cloudburstmc.protocol.bedrock.packet.ToastRequestPacket toast) {
+        String title = String.valueOf(toast.getTitle()).strip();
+        String content = String.valueOf(toast.getContent()).strip();
+        String words = title.isEmpty() ? content : content.isEmpty() ? title : title + "\u00a7r\n" + content;
+        if (words.isEmpty() || words.length() > MAX_TOAST_CHARACTERS || !joined) {
+            return;
+        }
+        try {
+            channel.write(encoder.systemChat(BedrockChatText.convert(words, null), false));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a toast: " + exception);
+        }
+    }
+
+    private static final int MAX_TOAST_CHARACTERS = 2_048;
+    private static final String NPC_ACTION = "endlinkjava:npc/";
+
+    private record NpcTalk(long runtimeEntityId, String scene, List<Integer> buttons, boolean closes) {
+    }
+
+    private NpcTalk openNpcTalk;
+
+    private void onBackendNpcDialogue(org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket packet) {
+        boolean opens = packet.getAction() == org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket.Action.OPEN;
+        try {
+            if (!opens) {
+                boolean open;
+                synchronized (bedrockLock) {
+                    open = openNpcTalk != null;
+                    openNpcTalk = null;
+                }
+                if (open) {
+                    channel.write(encoder.clearDialog());
+                }
+                return;
+            }
+            List<BedrockForms.NpcButton> all = BedrockForms.readNpcButtons(packet.getActionJson());
+            List<Integer> indexes = new ArrayList<>();
+            List<Java776Dialog.Button> buttons = new ArrayList<>();
+            boolean closes = false;
+            for (BedrockForms.NpcButton button : all) {
+                closes |= button.mode() == BedrockForms.NpcButton.ON_CLOSE;
+                if (button.mode() == BedrockForms.NpcButton.PRESSED && buttons.size() < Java776Dialog.MAX_BUTTONS) {
+                    buttons.add(new Java776Dialog.Button(BedrockChatText.convert(
+                            button.name().isBlank() ? "Next" : button.name().replace('\n', ' '), null),
+                            NPC_ACTION + indexes.size()));
+                    indexes.add(button.index());
+                }
+            }
+            long runtimeId;
+            synchronized (bedrockLock) {
+                BedrockEntityTracker.Tracked npc = entities.byUniqueId(packet.getUniqueEntityId());
+                runtimeId = npc == null ? packet.getUniqueEntityId() : npc.runtimeEntityId();
+                openNpcTalk = new NpcTalk(runtimeId, packet.getSceneName(), List.copyOf(indexes), closes);
+            }
+            Java776Dialog.Button leave = new Java776Dialog.Button(BedrockChatText.convert("Close", null),
+                    NPC_ACTION + FORM_CANCEL);
+            boolean bare = buttons.isEmpty();
+            channel.write(encoder.showDialog(Java776Dialog.multiAction(
+                    BedrockChatText.convert(packet.getNpcName() == null || packet.getNpcName().isBlank()
+                            ? "NPC" : packet.getNpcName(), null),
+                    packet.getDialogue() == null || packet.getDialogue().isBlank() ? null
+                            : BedrockChatText.convert(packet.getDialogue(), null),
+                    bare ? List.of(leave) : buttons, bare ? null : leave)));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not show an NPC's words: " + exception);
+        }
+    }
+
+    private void onNpcAnswer(String choice) {
+        NpcTalk talk;
+        synchronized (bedrockLock) {
+            talk = openNpcTalk;
+            openNpcTalk = null;
+        }
+        if (talk == null || !frontend.isOpen()) {
+            return;
+        }
+        int button = -1;
+        try {
+            button = Integer.parseInt(choice);
+        } catch (NumberFormatException closing) {
+            button = -1;
+        }
+        if (button >= 0 && button < talk.buttons().size()) {
+            sendNpcRequest(talk, org.cloudburstmc.protocol.bedrock.data.NpcRequestType.EXECUTE_COMMAND_ACTION,
+                    talk.buttons().get(button));
+        }
+        if (talk.closes()) {
+            sendNpcRequest(talk, org.cloudburstmc.protocol.bedrock.data.NpcRequestType.EXECUTE_CLOSING_COMMANDS, 0);
+        }
+    }
+
+    private void sendNpcRequest(NpcTalk talk, org.cloudburstmc.protocol.bedrock.data.NpcRequestType type, int action) {
+        org.cloudburstmc.protocol.bedrock.packet.NpcRequestPacket request =
+                new org.cloudburstmc.protocol.bedrock.packet.NpcRequestPacket();
+        request.setRuntimeEntityId(talk.runtimeEntityId());
+        request.setRequestType(type);
+        request.setCommand("");
+        request.setActionType(action);
+        request.setSceneName(talk.scene() == null ? "" : talk.scene());
+        frontend.sendToProxy(request);
+    }
+
     private void writeMovementSpeed() {
         List<Java776ClientboundEncoder.AttributeModifier> modifiers;
         boolean sprinting;
@@ -4693,7 +4844,8 @@ final class JavaPlaySession {
             channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, List.of(
                     new Java776ClientboundEncoder.AttributeValue(
                             Java776Packets.ATTRIBUTE_MOVEMENT_SPEED,
-                            Java776Packets.PLAYER_MOVEMENT_SPEED,
+                            (inputLocks & (LOCK_MOVEMENT | LOCK_LATERAL)) != 0 ? 0
+                                    : Java776Packets.PLAYER_MOVEMENT_SPEED,
                             modifiers))));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver the player's speed: " + exception);
@@ -5479,6 +5631,33 @@ final class JavaPlaySession {
      * item draws as nothing at all, so a player can walk over a dropped stack, pick it up, and never
      * have seen it. That is the one field {@link Java776ClientboundEncoder#entityItem} carries.
      */
+    private void onAddPainting(org.cloudburstmc.protocol.bedrock.packet.AddPaintingPacket packet) {
+        Vector3f position = packet.getPosition();
+        if (position == null) {
+            return;
+        }
+        Optional<BedrockPaintings.Hung> hung = BedrockPaintings.hang(position.getX(), position.getY(),
+                position.getZ(), packet.getDirection(), packet.getMotive());
+        if (hung.isEmpty()) {
+            logOnce("painting " + packet.getMotive(), "has no Java painting for " + packet.getMotive());
+            return;
+        }
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = entities.spawn(packet.getRuntimeEntityId(), packet.getUniqueEntityId(),
+                    entityUuid(packet.getUniqueEntityId()), hung.get().x(), hung.get().y(), hung.get().z(),
+                    0F, 0F, 0F, facts.entityTypeId("minecraft:painting").orElseThrow(), "minecraft:painting");
+            if (tracked == null) {
+                return;
+            }
+            tracked.setPainting(hung.get());
+            if (!joined) {
+                return;
+            }
+        }
+        sendSpawn(tracked);
+    }
+
     private void onAddItemEntity(AddItemEntityPacket packet) {
         Vector3f position = packet.getPosition();
         if (position == null) {
@@ -5537,7 +5716,12 @@ final class JavaPlaySession {
                     tracked.yaw(),
                     tracked.pitch(),
                     tracked.headYaw(),
-                    0));
+                    tracked.painting() == null ? 0 : tracked.painting().direction()));
+            if (tracked.painting() != null) {
+                channel.write(encoder.painting(tracked.entityId(), tracked.painting().direction(),
+                        tracked.painting().variant()));
+                return;
+            }
             if (tracked.isBoxOnly()) {
                 // A box and nothing else. An interaction entity has no appearance, and the fields
                 // an armour stand is furnished with are other fields on one - its width is index 8,
@@ -6555,6 +6739,7 @@ final class JavaPlaySession {
         }
         synchronized (blockUpdatesSent) {
             blockUpdatesSent.clear();
+            liquids.clear();
         }
         // The old world's blocks were drawn by entities of this side's own, and the respawn below
         // does not take an entity away - it takes the world away and leaves them standing in the
@@ -6609,6 +6794,10 @@ final class JavaPlaySession {
         // effects, while a Bedrock backend that changed the player's dimension does not send them
         // again - so without this, night vision went dark at every portal.
         writeAllEffects();
+        if (inputLocks != 0) {
+            writeMovementSpeed();
+            writeJumpStrength();
+        }
         // The respawn above carried the mode, and a Java client derives that mode's abilities from
         // one exactly as it does from a join, so only what the backend added to them is resent.
         writePlayerAbilities();
@@ -10391,13 +10580,17 @@ final class JavaPlaySession {
      * waterlogged block is broken and nothing else.
      */
     private void onBackendBlockUpdate(UpdateBlockPacket packet) {
-        if (packet.getDataLayer() != BLOCK_LAYER) {
-            logUnhandled("a backend block update on layer " + packet.getDataLayer());
-            return;
-        }
         Vector3i at = packet.getBlockPosition();
         BlockDefinition definition = packet.getDefinition();
         if (at == null || definition == null) {
+            return;
+        }
+        if (packet.getDataLayer() == LIQUID_LAYER) {
+            writeLiquidUpdate(at.getX(), at.getY(), at.getZ(), definition.getRuntimeId());
+            return;
+        }
+        if (packet.getDataLayer() != BLOCK_LAYER) {
+            logUnhandled("a backend block update on layer " + packet.getDataLayer());
             return;
         }
         writeBlockUpdate(at.getX(), at.getY(), at.getZ(), definition.getRuntimeId());
@@ -10426,9 +10619,62 @@ final class JavaPlaySession {
             }
             writeBlockUpdate(at.getX(), at.getY(), at.getZ(), entry.getDefinition().getRuntimeId());
         }
-        if (!packet.getExtraBlocks().isEmpty()) {
-            logUnhandled("a backend block update on layer " + LIQUID_LAYER);
+        for (BlockChangeEntry entry : packet.getExtraBlocks()) {
+            Vector3i at = entry.getPosition();
+            if (at != null && entry.getDefinition() != null) {
+                writeLiquidUpdate(at.getX(), at.getY(), at.getZ(), entry.getDefinition().getRuntimeId());
+            }
         }
+    }
+
+    private void writeLiquidUpdate(int x, int y, int z, int runtimeId) {
+        if (holdUntilColumnIsBuilt(x, z, () -> writeLiquidUpdate(x, y, z, runtimeId))) {
+            return;
+        }
+        buildColumnNow(chunkOf(x), chunkOf(z));
+        int liquid = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        int block = bedrockIdAt(x, y, z);
+        if (liquid == BedrockBlockMapping.UNMAPPED || block == 0) {
+            return;
+        }
+        synchronized (blockUpdatesSent) {
+            Map<Long, Integer> column = liquids.computeIfAbsent(columnKey(chunkOf(x), chunkOf(z)),
+                    ignored -> new java.util.HashMap<>());
+            if (column.size() >= MAX_REMEMBERED_UPDATES_PER_COLUMN) {
+                column.clear();
+            }
+            column.put(blockKey(x, y, z), liquid);
+        }
+        writeBlockUpdate(x, y, z, block, true);
+    }
+
+    private final Map<Long, Map<Long, Integer>> liquids = new java.util.HashMap<>();
+
+    private int withLiquid(int x, int y, int z, int state) {
+        Integer liquid;
+        synchronized (blockUpdatesSent) {
+            Map<Long, Integer> column = liquids.get(columnKey(chunkOf(x), chunkOf(z)));
+            liquid = column == null ? null : column.get(blockKey(x, y, z));
+        }
+        if (liquid == null) {
+            BedrockDimension bedrockDimension = dimension;
+            int local = bedrockDimension == null ? -1 : y - bedrockDimension.minimumY();
+            if (local < 0 || local >> 4 >= bedrockDimension.sections()) {
+                return state;
+            }
+            synchronized (sentColumns) {
+                SentColumn sent = sentColumns.get(columnKey(chunkOf(x), chunkOf(z)));
+                if (sent == null || !facts.blockStates().isWaterlogged(sent.get(local >> 4,
+                        ColumnNeighbourhood.index(x & 15, local, z & 15), airStateId))) {
+                    return facts.blockStates().dry(state);
+                }
+            }
+            liquid = waterStateId;
+        }
+        if (liquid == airStateId) {
+            return facts.blockStates().dry(state);
+        }
+        return state == airStateId ? liquid : facts.blockStates().waterlogged(state);
     }
 
     /**
@@ -10440,11 +10686,15 @@ final class JavaPlaySession {
      * themselves wherever a neighbour changed.
      */
     private void writeBlockUpdate(int x, int y, int z, int runtimeId) {
+        writeBlockUpdate(x, y, z, runtimeId, false);
+    }
+
+    private void writeBlockUpdate(int x, int y, int z, int runtimeId, boolean liquidChanged) {
         if (holdUntilColumnIsBuilt(x, z, () -> writeBlockUpdate(x, y, z, runtimeId))) {
             return;
         }
         buildColumnNow(chunkOf(x), chunkOf(z));
-        if (restatesKnownBlock(x, y, z, runtimeId)) {
+        if (!liquidChanged && restatesKnownBlock(x, y, z, runtimeId)) {
             return;
         }
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
@@ -10475,7 +10725,7 @@ final class JavaPlaySession {
             return;
         }
         if (state != BedrockBlockMapping.UNMAPPED) {
-            state = shapedBlock(x, y, z, state);
+            state = shapedBlock(x, y, z, withLiquid(x, y, z, state));
         }
         if (state != BedrockBlockMapping.UNMAPPED && !awaitingAckAt(x, y, z)
                 && !noteBlockUpdate(x, y, z, state)) {
@@ -11712,6 +11962,10 @@ final class JavaPlaySession {
      * passed on as an answer to this one.
      */
     private void onCustomClickAction(CustomClickAction click) {
+        if (click.id().startsWith(NPC_ACTION)) {
+            onNpcAnswer(click.id().substring(NPC_ACTION.length()));
+            return;
+        }
         if (!click.id().startsWith(FORM_ACTION)) {
             logUnhandled("dialog action " + click.id());
             return;

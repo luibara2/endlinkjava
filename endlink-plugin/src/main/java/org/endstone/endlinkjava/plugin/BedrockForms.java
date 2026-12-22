@@ -356,6 +356,34 @@ final class BedrockForms {
      *
      * @throws IllegalArgumentException for anything malformed or over-deep
      */
+    record NpcButton(int index, String name, int mode) {
+        static final int PRESSED = 0;
+        static final int ON_CLOSE = 1;
+    }
+
+    static java.util.List<NpcButton> readNpcButtons(String json) {
+        java.util.List<NpcButton> buttons = new java.util.ArrayList<>();
+        if (json == null || json.isBlank()) {
+            return buttons;
+        }
+        Object read;
+        try {
+            read = parseJson(json);
+        } catch (IllegalArgumentException exception) {
+            return buttons;
+        }
+        if (read instanceof java.util.List<?> all) {
+            for (int index = 0; index < all.size() && index < 256; index++) {
+                if (all.get(index) instanceof java.util.Map<?, ?> action) {
+                    buttons.add(new NpcButton(index,
+                            action.get("button_name") instanceof String name ? name : "",
+                            action.get("mode") instanceof Number mode ? mode.intValue() : 0));
+                }
+            }
+        }
+        return buttons;
+    }
+
     static Object parseJson(String json) {
         return new Json(json).readDocument();
     }

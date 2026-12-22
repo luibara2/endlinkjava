@@ -2347,6 +2347,24 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    public byte[] painting(int entityId, int direction, int variant) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(HANGING_DIRECTION_INDEX)
+                .writeVarInt(DIRECTION_SERIALIZER)
+                .writeVarInt(direction)
+                .writeByte(PAINTING_VARIANT_INDEX)
+                .writeVarInt(PAINTING_VARIANT_SERIALIZER)
+                .writeVarInt(variant + 1)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    private static final int HANGING_DIRECTION_INDEX = 8;
+    private static final int PAINTING_VARIANT_INDEX = 9;
+    private static final int DIRECTION_SERIALIZER = 12;
+    private static final int PAINTING_VARIANT_SERIALIZER = 34;
+
     public byte[] itemFrame(int entityId, ItemStack item, int rotation) throws JavaProtocolException {
         requireEntityId(entityId);
         return packet(JavaConnectionPhase.PLAY, 0x63, output -> {

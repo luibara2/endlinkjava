@@ -83,6 +83,7 @@ final class BedrockEntityTracker {
          */
         private boolean boxOnly;
         private int itemCount;
+        private BedrockPaintings.Hung painting;
         private double x;
         private double y;
         private double z;
@@ -313,6 +314,14 @@ final class BedrockEntityTracker {
         }
 
         /** The item model this entity is drawn as, or null when it is not a Java item display. */
+        BedrockPaintings.Hung painting() {
+            return painting;
+        }
+
+        void setPainting(BedrockPaintings.Hung hung) {
+            painting = hung;
+        }
+
         String itemDisplayModel() {
             return itemDisplayModel;
         }
