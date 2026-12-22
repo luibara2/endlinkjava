@@ -175,7 +175,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
         String closeReason = "Java connection closed";
         try {
-            packets = new JavaPacketStream(socket.getInputStream(), socket.getOutputStream());
+            packets = new JavaPacketStream(
+                    new java.io.BufferedInputStream(socket.getInputStream()), socket.getOutputStream());
             setStageDeadline(config.handshakeTimeout());
             Handshake handshake = requirePacket(
                     Handshake.class,
@@ -680,6 +681,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
      * rate limit, and a client that is this far behind is not going to catch up.
      */
     private static final int MAX_QUEUED_OUTBOUND = 8192;
+    private static final int WRITE_BATCH_BYTES = 128 * 1_024;
 
     /**
      * The Java socket operations the play state borrows, written by a thread of their own.
@@ -695,11 +697,15 @@ final class JavaClientSession implements Runnable, AutoCloseable {
      * needs while letting every other thread return at once.
      */
     private final class SessionChannel implements JavaPlaySession.Channel {
-        private final java.util.concurrent.BlockingQueue<byte[]> outbound =
-                new java.util.concurrent.ArrayBlockingQueue<>(MAX_QUEUED_OUTBOUND);
+        private final OutboundQueue outbound;
         private final Thread writer;
 
-        private SessionChannel() {
+        private SessionChannel() throws IOException {
+            JavaWireVersion wire = encoder.wire();
+            this.outbound = new OutboundQueue(MAX_QUEUED_OUTBOUND,
+                    wire.clientbound(JavaConnectionPhase.PLAY, 0x23),
+                    wire.clientbound(JavaConnectionPhase.PLAY, 0x53),
+                    wire.clientbound(JavaConnectionPhase.PLAY, 0x63));
             this.writer = new Thread(this::drain, "endlinkjava-java-writer");
             this.writer.setDaemon(true);
             this.writer.start();
@@ -722,7 +728,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
         private String commonest() {
             java.util.Map<Integer, Integer> counts = new java.util.HashMap<>();
-            for (byte[] packet : outbound) {
+            for (byte[] packet : outbound.waiting()) {
                 counts.merge(packet.length == 0 ? -1 : packet[0] & 0xff, 1, Integer::sum);
             }
             return counts.entrySet().stream()
@@ -736,9 +742,12 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         private void drain() {
             try {
                 while (!closed.get()) {
-                    byte[] packet = outbound.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (packet != null) {
-                        writePacket(packet, FRAME_BYTES);
+                    List<byte[]> batch = outbound.take(200, WRITE_BATCH_BYTES);
+                    if (!batch.isEmpty()) {
+                        synchronized (outboundProtocolLock) {
+                            requireOutboundOpen();
+                            packets.writePackets(batch, FRAME_BYTES);
+                        }
                     }
                 }
             } catch (InterruptedException interrupted) {

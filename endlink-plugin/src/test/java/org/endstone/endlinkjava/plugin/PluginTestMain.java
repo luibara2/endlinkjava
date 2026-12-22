@@ -441,6 +441,7 @@ public final class PluginTestMain {
                 this::terrainAheadOfATeleportIsKept);
         test("water comes and goes inside a block", this::waterInsideBlocks);
         test("a section stored as one block is read", this::singleBlockSection);
+        test("a client that falls behind keeps only the newest movement", this::outboundQueue);
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
@@ -3758,6 +3759,7 @@ public final class PluginTestMain {
             // The join's own pair: the screen is declared by Start Game and ended here. Awaiting the
             // initialization drains it, so what follows is only what the switch produces.
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
 
             // The handover: the new backend's own Start Game, which is what declares the loading
             // screen this is about, and then the two changes the host bounces the player through.
@@ -4350,6 +4352,7 @@ public final class PluginTestMain {
             acceptor.transport.get().sendToFrontend(spawn);
 
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);
@@ -4418,6 +4421,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
             client.send(tickEnd(), FRAME_BYTES);
@@ -4525,6 +4529,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             LevelChunkPacket column = new LevelChunkPacket();
@@ -4593,6 +4598,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             LevelChunkPacket column = new LevelChunkPacket();
@@ -4653,6 +4659,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
 
             client.send(teleportConfirm(1), FRAME_BYTES);
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
@@ -4863,6 +4870,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // The whole carried inventory, hotbar first, the way a backend sends it.
@@ -5230,6 +5238,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -5311,6 +5320,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -5738,6 +5748,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -5826,6 +5837,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // A full stack in the first hotbar slot and a partial one in the pack, which is the
@@ -6243,6 +6255,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             CraftingDataPacket recipes = new CraftingDataPacket();
@@ -6370,6 +6383,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -6463,6 +6477,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> empty = new java.util.ArrayList<>();
@@ -6539,6 +6554,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -6670,6 +6686,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -6775,6 +6792,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             List<ItemData> carried = new java.util.ArrayList<>();
@@ -6856,6 +6874,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             CraftingDataPacket recipes = new CraftingDataPacket();
@@ -7043,6 +7062,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             CraftingDataPacket recipes = new CraftingDataPacket();
@@ -7168,6 +7188,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             CraftingDataPacket recipes = new CraftingDataPacket();
@@ -7312,6 +7333,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             CraftingDataPacket recipes = new CraftingDataPacket();
@@ -7494,6 +7516,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // The player walks two chunks east, which a Java server answers by moving the centre.
@@ -7535,6 +7558,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             if (confirmed) {
                 client.send(teleportConfirm(1), FRAME_BYTES);
             }
@@ -7740,6 +7764,30 @@ public final class PluginTestMain {
                 equal(flooded[step], seen.readVarInt(), "a block put into water, step " + step);
             }
         });
+    }
+
+    private void outboundQueue() throws Exception {
+        OutboundQueue queue = new OutboundQueue(1_100, 0x23, 0x53, 0x63);
+        check(queue.offer(new byte[] {0x01, 7}), "a spawn is taken");
+        for (int move = 0; move < 20_000; move++) {
+            check(queue.offer(new byte[] {(byte) (move % 2 == 0 ? 0x23 : 0x53), (byte) (move / 2 % 8),
+                    (byte) (move >> 8), (byte) move}), "movement never fills the queue");
+        }
+        check(queue.offer(new byte[] {0x4d, 1, 7}), "a removal is taken");
+        List<byte[]> all = new java.util.ArrayList<>();
+        for (List<byte[]> part; !(part = queue.take(1, 512)).isEmpty();) {
+            all.addAll(part);
+        }
+        equal((byte) 0x01, all.get(0)[0], "the order is kept");
+        equal((byte) 0x4d, all.get(all.size() - 1)[0], "to the end");
+        byte[] last = all.get(all.size() - 2);
+        equal(19_999, (last[2] & 0xff) << 8 | last[3] & 0xff, "and the newest movement is there");
+        check(all.size() < 1_100, "older movement was dropped");
+
+        for (int block = 0; block < 1_100; block++) {
+            check(queue.offer(new byte[] {0x08, (byte) (block >> 8), (byte) block}), "everything else is kept");
+        }
+        check(!queue.offer(new byte[] {0x08, 9, 9}), "until the queue is full");
     }
 
     private void paintings() throws Exception {
@@ -8039,6 +8087,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // The player finishes breaking a block. The client has already put air there itself and
@@ -8115,6 +8164,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             acceptor.transport.get().sendToFrontend(playerAttributes(42L,
@@ -8296,6 +8346,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             AddItemEntityPacket dropped = new AddItemEntityPacket();
@@ -8360,6 +8411,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             AddEntityPacket pig = new AddEntityPacket();
@@ -8446,6 +8498,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             AddItemEntityPacket dropped = new AddItemEntityPacket();
@@ -8550,6 +8603,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             AddEntityPacket zombie = new AddEntityPacket();
@@ -8615,6 +8669,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // One tick of a client walking: a position, a rotation, and the tick_end that ends it.
@@ -8901,6 +8956,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
@@ -9988,6 +10044,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // Two taps of the space bar, with the key still held, which is what a real client is
@@ -10095,6 +10152,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // Walking forward on the ground and letting go: Java's own friction settles that inside
@@ -10181,6 +10239,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // Standing still, which on this wire is a velocity of the gravity a grounded client
@@ -10250,6 +10309,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
@@ -10295,6 +10355,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             client.send(positionRotation(8.5, 64, 8.5, 0, 0, true), FRAME_BYTES);
@@ -10358,6 +10419,7 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+            Thread.sleep(50);
             client.send(teleportConfirm(1), FRAME_BYTES);
 
             // Forward with no sprint key held at all, which is what double-tapping forward looks

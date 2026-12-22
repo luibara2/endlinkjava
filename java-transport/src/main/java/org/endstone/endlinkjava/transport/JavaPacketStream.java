@@ -133,6 +133,35 @@ public final class JavaPacketStream {
         }
     }
 
+    public void writePackets(java.util.List<byte[]> batch, int maxFrameBytes) throws IOException {
+        Objects.requireNonNull(batch, "batch");
+        requireFrameLimit(maxFrameBytes);
+        synchronized (writeLock) {
+            if (writePoisoned) {
+                throw new JavaProtocolException("Packet stream write side is poisoned after an earlier failure");
+            }
+            java.io.ByteArrayOutputStream frames = new java.io.ByteArrayOutputStream(8_192);
+            for (byte[] packetData : batch) {
+                byte[] frame = compression == null
+                        ? JavaFrames.encode(packetData, maxFrameBytes)
+                        : compression.encodeFrame(packetData);
+                validateEncodedFrame(frame, maxFrameBytes);
+                if (capture != null) {
+                    capture.record('C', packetData);
+                }
+                frames.write(frame, 0, frame.length);
+            }
+            byte[] bytes = frames.toByteArray();
+            try {
+                output.write(encryptCipher == null ? bytes : updateCipher(encryptCipher, bytes, 0, bytes.length));
+                output.flush();
+            } catch (IOException exception) {
+                writePoisoned = true;
+                throw exception;
+            }
+        }
+    }
+
     /**
      * Enables Java packet compression once, at a packet boundary.
      *
