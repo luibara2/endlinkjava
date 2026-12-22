@@ -2710,6 +2710,20 @@ public final class Protocol776TestMain {
         check(encoded.contains(Java776TextRows.SPACE_FONT),
                 "and the winding-back names the pack's space font");
 
+        String raised = new String(Java776TextRows.rows(List.of(wide, narrow, wide, narrow), font, 2).toNbt(),
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        check(raised.indexOf(Java776TextRows.raisedFontName(2)) >= 0
+                        && raised.indexOf(Java776TextRows.raisedFontName(2))
+                                < raised.indexOf(Java776TextRows.raisedFontName(1)),
+                "with raised fonts the first row is the highest");
+        check(raised.contains(Java776TextRows.raisedFontName(0)),
+                "and the row at the bottom is placed by the pack too");
+        check(raised.contains(Java776TextRows.fontName(1)) && !raised.contains(Java776TextRows.fontName(2)),
+                "and rows past the raised fonts still go down");
+        check(!new String(Java776TextRows.rows(List.of(wide, narrow), font, 9).toNbt(),
+                        java.nio.charset.StandardCharsets.ISO_8859_1).contains(Java776TextRows.raisedFontName(2)),
+                "and two rows are raised by one line only");
+
         // More rows than can be drawn are folded onto the last rather than lost.
         List<Java776Text> many = new java.util.ArrayList<>();
         for (int index = 0; index < Java776TextRows.MAX_ROWS + 3; index++) {

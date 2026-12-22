@@ -32,6 +32,10 @@ import java.util.Map;
  * no such limit. A pack that tried to stack upwards would be rejected by the client and every row
  * would land on the first.
  *
+ * <p><b>Upwards with an operator's pack.</b> A sheet whose cells carry empty space under the letter
+ * is as tall as the client asks for while the letter keeps its size. That needs textures of its own,
+ * so this pack cannot carry it; an operator's pack can, in {@link #raisedFontName}.
+ *
  * <p><b>What makes it line up.</b> Winding back has to be exact, and the game centres the whole
  * thing by its own measured width, so this side measures every row the way the game does - see
  * {@link Java776Font} - and pads each row to the centre of the widest. Every row therefore takes a
@@ -100,6 +104,10 @@ public final class Java776TextRows {
      * @return the composed component, or the single row itself when there is only one
      */
     public static Java776Text rows(List<Java776Text> rows, Java776Font font) {
+        return rows(rows, font, 0);
+    }
+
+    public static Java776Text rows(List<Java776Text> rows, Java776Font font, int raisedFonts) {
         if (rows == null || rows.isEmpty()) {
             return Java776Text.literal("");
         }
@@ -114,13 +122,16 @@ public final class Java776TextRows {
             widest = Math.max(widest, widths[index]);
         }
 
+        int raised = Math.max(0, Math.min(raisedFonts, drawn.size() - 1));
         List<Java776Text> parts = new ArrayList<>(drawn.size() * 3 + 1);
         for (int index = 0; index < drawn.size(); index++) {
             int left = (widest - widths[index]) / 2;
             // Each row moves the cursor to where it should start, draws, and puts the cursor back,
             // so a row takes no width of its own and the rows stack rather than run on.
             append(parts, pad(left));
-            parts.add(shifted(drawn.get(index), index));
+            parts.add(raised > 0 && index <= raised
+                    ? drawn.get(index).withFont(raisedFontName(raised - index))
+                    : shifted(drawn.get(index), index - raised));
             append(parts, pad(-(left + widths[index])));
         }
         // And this is the width the game centres, which is the width of the widest row.
@@ -145,6 +156,10 @@ public final class Java776TextRows {
     /** One row in the font that draws it {@code down} lines below the first. */
     private static Java776Text shifted(Java776Text row, int down) {
         return down == 0 ? row : row.withFont(fontName(down));
+    }
+
+    public static String raisedFontName(int up) {
+        return NAMESPACE + ":up" + up;
     }
 
     /** The pack's font for text drawn {@code down} lines below the first row. */

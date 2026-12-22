@@ -518,7 +518,7 @@ final class EndlinkJavaContent {
                     extras.put(name, value);
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
-                        || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH)
+                        || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH) || name.equals(ACTION_BAR_RAISED)
                         || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
@@ -1027,7 +1027,17 @@ final class EndlinkJavaContent {
     }
 
     private static final String TEXT_GLYPH = "text.glyph.";
+    private static final String ACTION_BAR_RAISED = "text.actionbar.raised";
     private volatile Java776Font textFont;
+
+    int raisedActionBarRows() {
+        try {
+            return Math.max(0, Math.min(Java776TextRows.MAX_ROWS - 1,
+                    Integer.parseInt(extras.getOrDefault(ACTION_BAR_RAISED, "0").trim())));
+        } catch (NumberFormatException malformed) {
+            return 0;
+        }
+    }
 
     Java776Font textFont() throws org.endstone.endlinkjava.transport.JavaProtocolException {
         Java776Font known = textFont;

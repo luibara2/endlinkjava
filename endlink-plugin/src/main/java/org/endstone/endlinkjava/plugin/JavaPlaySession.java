@@ -4142,7 +4142,7 @@ final class JavaPlaySession {
                 // component, because splitting a string is exact where splitting a tree is not.
                 deliverActionBar(localised(text)
                         ? body.singleLine()
-                        : oneSurface(text.getMessage(),
+                        : actionBar(text.getMessage(),
                                 row -> BedrockChatText.convert(row, text.getSourceName())));
             } else {
                 deliverSystemMessage(body);
@@ -4194,7 +4194,7 @@ final class JavaPlaySession {
                 case SUBTITLE, SUBTITLE_JSON ->
                         channel.write(encoder.setSubtitleText(titleText(packet)));
                 case ACTIONBAR, ACTIONBAR_JSON ->
-                        channel.write(encoder.setActionBarText(titleText(packet)));
+                        channel.write(encoder.setActionBarText(actionBar(packet.getText(), row -> BedrockChatText.convert(row, ""))));
                 case TIMES -> channel.write(encoder.setTitlesAnimation(
                         packet.getFadeInTime(), packet.getStayTime(), packet.getFadeOutTime()));
                 // Clear takes the title down and leaves the times alone; reset puts both back.
@@ -4226,13 +4226,23 @@ final class JavaPlaySession {
      */
     private Java776Text oneSurface(
             String message, java.util.function.Function<String, Java776Text> convert) {
+        return oneSurface(message, convert, 0);
+    }
+
+    private Java776Text actionBar(
+            String message, java.util.function.Function<String, Java776Text> convert) {
+        return oneSurface(message, convert, content.raisedActionBarRows());
+    }
+
+    private Java776Text oneSurface(
+            String message, java.util.function.Function<String, Java776Text> convert, int raised) {
         Java776Text converted = convert.apply(message == null ? "" : message);
         // The built component is split, not the message it was built from. A Bedrock message often
         // arrives as rawtext - JSON with the break written inside a string as an escape - so the
         // message itself holds no break and only the component does. Splitting the message found
         // nothing, the break reached the client, and the client drew it as the box its font has for
         // a character it cannot print, which is exactly what a player reported.
-        return laidOut(converted.lines(), converted);
+        return laidOut(converted.lines(), converted, raised);
     }
 
     /**
@@ -4248,6 +4258,10 @@ final class JavaPlaySession {
      * @return one component, whether that is one row or all of them
      */
     private Java776Text laidOut(List<Java776Text> rows, Java776Text whole) {
+        return laidOut(rows, whole, 0);
+    }
+
+    private Java776Text laidOut(List<Java776Text> rows, Java776Text whole, int raised) {
         if (rows.size() <= 1) {
             return whole;
         }
@@ -4255,7 +4269,7 @@ final class JavaPlaySession {
             return whole.singleLine();
         }
         try {
-            return Java776TextRows.rows(rows, content.textFont());
+            return Java776TextRows.rows(rows, content.textFont(), raised);
         } catch (JavaProtocolException exception) {
             safeLog("Could not lay a message out over several lines: " + exception);
             return whole.singleLine();

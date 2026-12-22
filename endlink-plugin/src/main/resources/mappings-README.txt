@@ -79,6 +79,13 @@ the fonts endlinkjava:down1 to endlinkjava:down15 too, each with an ascent 9 low
 
     text.glyph.e870 = 41
 
+An action bar of several lines grows down into the hotbar. When one of your packs has the fonts
+endlinkjava:up0, endlinkjava:up1 and so on, each with an ascent 9 higher than the last, name the
+highest one: the last line is drawn in up0, wherever that puts it, and the others stack above it.
+Java refuses an ascent above the height, so the sheets need empty space under every letter:
+
+    text.actionbar.raised = 9
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 
