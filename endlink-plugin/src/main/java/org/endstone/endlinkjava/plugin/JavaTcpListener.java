@@ -32,6 +32,7 @@ import java.util.function.Consumer;
 final class JavaTcpListener implements AutoCloseable {
     private static final int MAXIMUM_TRACKED_AUTH_ADDRESSES = 4_096;
     private static final long GRACEFUL_CLOSE_MILLIS = 250;
+    private static final int BACKLOG = 128;
     private static final int WAITING_WORKERS = 64;
     static final int MAXIMUM_WAITING = 48;
     private static final long ACCEPT_RETRY_MILLIS = 100;
@@ -115,7 +116,7 @@ final class JavaTcpListener implements AutoCloseable {
         boolean bound = false;
         try {
             socket.setReuseAddress(true);
-            socket.bind(config.bindAddress(), Math.min(config.maximumPlayers(), 128));
+            socket.bind(config.bindAddress(), BACKLOG);
             serverSocket = socket;
             running.set(true);
             Thread thread = new Thread(this::acceptLoop, "endlinkjava-accept");

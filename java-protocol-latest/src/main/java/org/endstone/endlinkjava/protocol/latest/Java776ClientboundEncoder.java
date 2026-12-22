@@ -2843,6 +2843,40 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    public byte[] moveDisplay(int entityId, float[] translation, float[] rotation, float[] scale, int ticks)
+            throws JavaProtocolException {
+        requireEntityId(entityId);
+        if (translation.length != 3 || rotation.length != 4 || scale.length != 3 || ticks < 0) {
+            throw new IllegalArgumentException("a translation, a quaternion, a scale and a time are needed");
+        }
+        for (float[] part : new float[][] {translation, rotation, scale}) {
+            for (float value : part) {
+                requireFinite(value, "display");
+            }
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
+            output.writeVarInt(entityId)
+                    .writeByte(DISPLAY_INTERPOLATION_DELAY_INDEX).writeVarInt(INT_SERIALIZER).writeVarInt(0)
+                    .writeByte(DISPLAY_INTERPOLATION_DURATION_INDEX).writeVarInt(INT_SERIALIZER).writeVarInt(ticks)
+                    .writeByte(ITEM_DISPLAY_TRANSLATION_INDEX).writeVarInt(VECTOR3_SERIALIZER);
+            for (float value : translation) {
+                output.writeFloat(value);
+            }
+            output.writeByte(DISPLAY_SCALE_INDEX).writeVarInt(VECTOR3_SERIALIZER);
+            for (float value : scale) {
+                output.writeFloat(value);
+            }
+            output.writeByte(DISPLAY_LEFT_ROTATION_INDEX).writeVarInt(QUATERNION_SERIALIZER);
+            for (float value : rotation) {
+                output.writeFloat(value);
+            }
+            output.writeByte(END_OF_ENTITY_DATA);
+        });
+    }
+
+    private static final int DISPLAY_INTERPOLATION_DELAY_INDEX = 8;
+    private static final int DISPLAY_INTERPOLATION_DURATION_INDEX = 9;
+
     /** {@code Display.DATA_TRANSLATION_ID}, which moves the model after it is turned and scaled. */
     private static final int ITEM_DISPLAY_TRANSLATION_INDEX = 11;
 

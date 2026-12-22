@@ -705,7 +705,9 @@ public final class PluginTestMain {
                 "q.property('example:size') == 2 ? 1.7 : (q.property('example:size') == 0 ? 0.55 : 1.0)",
                 values, 0, 1), "a nested choice picks its branch");
         equal(0.0, BedrockMolang.evaluate("math.sin(query.life_time * 34) * 1.6", values, 0, 0),
-                "time is at rest, so a bob is still");
+                "without a clock a bob is still");
+        check(Math.abs(BedrockMolang.evaluate("math.sin(query.life_time * 45) * 3", values, 0, 2, 0) - 3) < 1e-9,
+                "and with one it bobs");
         check(Math.abs(BedrockMolang.evaluate("math.sin(90)", values, 0, 0) - 1.0) < 1e-9,
                 "Molang's trigonometry is in degrees");
         equal(0.0, BedrockMolang.evaluate("v.unknown + q.something_else", values, 0, 1),
@@ -747,6 +749,13 @@ public final class PluginTestMain {
         check(Math.abs(arm[0][0] + 0.5 * turned[0] - (-2.5 / 16)) < 1e-5
                 && Math.abs(landedY - 17 / 16.0) < 1e-5 && Math.abs(landedZ) < 1e-5,
                 "the shoulder is where the half-sized body carried it");
+        EndlinkJavaContent.Rig alive = new EndlinkJavaContent.Rig(Map.of(
+                "body", new EndlinkJavaContent.RigBone(null, new float[3], new float[3],
+                        rest, new String[] {"0", "math.sin(q.life_time * 90) * 16", "0"}, unit),
+                "arm", new EndlinkJavaContent.RigBone("body", new float[3], new float[3], rest, rest, unit)));
+        check(BedrockMolang.moves(alive, "arm") && !BedrockMolang.moves(rig, "arm"),
+                "a limb moves when anything it hangs from does");
+        equal(1F, BedrockMolang.rigTransform(alive, "arm", Map.of(), 0, 1F, 1)[0][1], "and is carried along");
         check(BedrockMolang.rigTransform(rig, "tail", Map.of(), 0, 1F) == null,
                 "a limb the rig does not have is not placed");
     }

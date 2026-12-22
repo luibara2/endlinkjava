@@ -2863,6 +2863,7 @@ final class JavaPlaySession {
             settleEmptyFrameBreak();
             settleTimedBreak();
             worldEvents.tick();
+            animateRigs();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
         }
@@ -6230,28 +6231,147 @@ final class JavaPlaySession {
         if (rig == null && transform == null) {
             return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
         }
-        Map<String, Number> values;
-        synchronized (bedrockLock) {
-            values = new java.util.HashMap<>(tracked.properties());
-        }
-        float[][] placed = null;
-        if (rig != null) {
-            String limb = model.equals(tracked.itemDisplayModel()) ? content.bodyBone(identifier) : null;
-            for (EndlinkJavaContent.EntityPart part : content.entityParts(identifier)) {
-                if (limb == null && part.model().equals(model)) {
-                    limb = part.bone();
-                }
-            }
-            placed = limb == null ? null
-                    : BedrockMolang.rigTransform(rig, limb, values, tracked.yaw(), factor);
-        } else {
-            placed = BedrockMolang.transform(transform, values, tracked.yaw(), factor);
-        }
+        float[][] placed = placement(tracked, model, rigSeconds());
         if (placed == null) {
             return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
         }
         return encoder.itemDisplay(entityId, displayCarrierItemId(), model,
                 placed[0], placed[1], placed[2]);
+    }
+
+    private static final long RIG_BEAT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final int RIG_BEAT_TICKS = 4;
+    private static final double RIG_REACH = 24;
+    private static final int MAX_RIG_MOVES = 96;
+    private static final float RIG_STILL = 0.002F;
+    private final long rigClockStart = System.nanoTime();
+    private long nextRigBeat = rigClockStart;
+    private final Map<String, Boolean> movingModels = new java.util.HashMap<>();
+    private final Map<Integer, float[][]> rigPoses = new java.util.HashMap<>();
+
+    private double rigSeconds() {
+        return (System.nanoTime() - rigClockStart) / 1e9;
+    }
+
+    private void animateRigs() throws IOException {
+        long now = System.nanoTime();
+        if (now - nextRigBeat < 0) {
+            return;
+        }
+        nextRigBeat = now + RIG_BEAT_NANOS;
+        double atX;
+        double atY;
+        double atZ;
+        synchronized (positionLock) {
+            atX = x;
+            atY = y;
+            atZ = z;
+        }
+        List<BedrockEntityTracker.Tracked> near = new ArrayList<>();
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+            for (BedrockEntityTracker.Tracked tracked : entities.all()) {
+                if (tracked.itemDisplayModel() != null && Math.abs(tracked.x() - atX) <= RIG_REACH
+                        && Math.abs(tracked.y() - atY) <= RIG_REACH && Math.abs(tracked.z() - atZ) <= RIG_REACH) {
+                    near.add(tracked);
+                }
+            }
+        }
+        near.sort(java.util.Comparator.comparingDouble(tracked -> Math.abs(tracked.x() - atX)
+                + Math.abs(tracked.y() - atY) + Math.abs(tracked.z() - atZ)));
+        double seconds = rigSeconds() + RIG_BEAT_TICKS / 20.0;
+        Map<Integer, float[][]> drawn = new java.util.HashMap<>();
+        int moves = 0;
+        for (BedrockEntityTracker.Tracked tracked : near) {
+            moves += animate(tracked, tracked.entityId(), tracked.itemDisplayModel(), seconds, drawn);
+            int[] parts = tracked.partIds();
+            String[] models = tracked.partModels();
+            for (int index = 0; index < parts.length && index < models.length; index++) {
+                if (parts[index] >= 0) {
+                    moves += animate(tracked, parts[index], models[index], seconds, drawn);
+                }
+            }
+            if (moves >= MAX_RIG_MOVES) {
+                break;
+            }
+        }
+        rigPoses.clear();
+        rigPoses.putAll(drawn);
+    }
+
+    private int animate(BedrockEntityTracker.Tracked tracked, int entityId, String model, double seconds,
+            Map<Integer, float[][]> drawn) throws IOException {
+        if (!movingModels.computeIfAbsent(tracked.backendIdentifier() + ' ' + model,
+                key -> moves(tracked, model))) {
+            return 0;
+        }
+        float[][] placed = placement(tracked, model, seconds);
+        if (placed == null) {
+            return 0;
+        }
+        float[][] before = rigPoses.get(entityId);
+        if (before != null && still(before, placed)) {
+            drawn.put(entityId, before);
+            return 0;
+        }
+        drawn.put(entityId, placed);
+        channel.write(encoder.moveDisplay(entityId, placed[0], placed[1], placed[2], RIG_BEAT_TICKS));
+        return 1;
+    }
+
+    private static boolean still(float[][] before, float[][] after) {
+        for (int part = 0; part < before.length; part++) {
+            for (int axis = 0; axis < before[part].length; axis++) {
+                if (Math.abs(before[part][axis] - after[part][axis]) > RIG_STILL) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean moves(BedrockEntityTracker.Tracked tracked, String model) {
+        String identifier = tracked.backendIdentifier();
+        EndlinkJavaContent.Rig rig = content.rigOf(identifier);
+        if (rig != null) {
+            String limb = limbOf(tracked, model);
+            return limb != null && BedrockMolang.moves(rig, limb);
+        }
+        EndlinkJavaContent.EntityTransform transform = content.entityTransform(identifier);
+        return transform != null && BedrockMolang.moves(transform);
+    }
+
+    private String limbOf(BedrockEntityTracker.Tracked tracked, String model) {
+        String identifier = tracked.backendIdentifier();
+        if (model.equals(tracked.itemDisplayModel())) {
+            return content.bodyBone(identifier);
+        }
+        for (EndlinkJavaContent.EntityPart part : content.entityParts(identifier)) {
+            if (part.model().equals(model)) {
+                return part.bone();
+            }
+        }
+        return null;
+    }
+
+    private float[][] placement(BedrockEntityTracker.Tracked tracked, String model, double seconds) {
+        float factor = Math.min(tracked.itemDisplayScale(), MAX_ITEM_DISPLAY_SCALE);
+        String identifier = tracked.backendIdentifier();
+        EndlinkJavaContent.Rig rig = content.rigOf(identifier);
+        EndlinkJavaContent.EntityTransform transform = content.entityTransform(identifier);
+        Map<String, Number> values;
+        synchronized (bedrockLock) {
+            values = new java.util.HashMap<>(tracked.properties());
+        }
+        if (rig == null) {
+            return transform == null ? null
+                    : BedrockMolang.transform(transform, values, tracked.yaw(), factor, seconds);
+        }
+        String limb = limbOf(tracked, model);
+        return limb == null ? null
+                : BedrockMolang.rigTransform(rig, limb, values, tracked.yaw(), factor, seconds);
     }
 
     /** Places the body and every part again, after a property their placement reads has changed. */

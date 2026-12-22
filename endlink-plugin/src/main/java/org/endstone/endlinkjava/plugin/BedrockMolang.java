@@ -20,9 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>What is understood: numbers, {@code q.property('name')}, {@code query.body_y_rotation},
  * arithmetic, comparison, {@code &&}, {@code ||}, {@code !}, the ternary, and the common
- * {@code math.} functions, which take degrees as Molang's do. <b>Time is zero</b>: an animation that
- * sways or bobs with {@code query.life_time} is a pose at rest here, because a display is drawn once
- * rather than every frame. Anything else - a variable, another query, a string - is zero rather than
+ * {@code math.} functions, which take degrees as Molang's do. {@code query.life_time} and
+ * {@code query.anim_time} are the seconds the caller gives, zero for a pose at rest. Anything else - a variable, another query, a string - is zero rather than
  * an error: this is presentation, and an expression it half understands must not stop a join.
  */
 final class BedrockMolang {
@@ -35,7 +34,7 @@ final class BedrockMolang {
     }
 
     /** What an expression is evaluated against. */
-    private record Scope(Map<String, Number> properties, double bodyYaw) {
+    private record Scope(Map<String, Number> properties, double bodyYaw, double seconds) {
     }
 
     private interface Node {
@@ -45,6 +44,39 @@ final class BedrockMolang {
     /** An expression's value, or {@code otherwise} when it cannot be read or is not finite. */
     static double evaluate(String expression, Map<String, Number> properties, double bodyYaw,
             double otherwise) {
+        return evaluate(expression, properties, bodyYaw, 0, otherwise);
+    }
+
+    static boolean moves(EndlinkJavaContent.EntityTransform spec) {
+        return timed(spec.rotation()) || timed(spec.position()) || timed(spec.size());
+    }
+
+    static boolean moves(EndlinkJavaContent.Rig rig, String limb) {
+        String at = limb;
+        for (int depth = 0; at != null && depth < MAX_DEPTH; depth++) {
+            EndlinkJavaContent.RigBone bone = rig.bones().get(at);
+            if (bone == null) {
+                return false;
+            }
+            if (timed(bone.rotation()) || timed(bone.position()) || timed(bone.size())) {
+                return true;
+            }
+            at = bone.parent();
+        }
+        return false;
+    }
+
+    private static boolean timed(String[] expressions) {
+        for (String expression : expressions) {
+            if (expression != null && (expression.contains("life_time") || expression.contains("anim_time"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static double evaluate(String expression, Map<String, Number> properties, double bodyYaw,
+            double seconds, double otherwise) {
         if (expression == null || expression.isBlank() || expression.length() > MAX_LENGTH) {
             return otherwise;
         }
@@ -59,7 +91,7 @@ final class BedrockMolang {
                 PARSED.put(expression, node);
             }
         }
-        double value = node.value(new Scope(properties == null ? Map.of() : properties, bodyYaw));
+        double value = node.value(new Scope(properties == null ? Map.of() : properties, bodyYaw, seconds));
         return Double.isFinite(value) ? value : otherwise;
     }
 
@@ -76,18 +108,23 @@ final class BedrockMolang {
      */
     static float[][] transform(EndlinkJavaContent.EntityTransform spec, Map<String, Number> values,
             double bodyYaw, float factor) {
-        double rx = evaluate(spec.rotation()[0], values, bodyYaw, 0);
-        double ry = evaluate(spec.rotation()[1], values, bodyYaw, 0);
-        double rz = evaluate(spec.rotation()[2], values, bodyYaw, 0);
+        return transform(spec, values, bodyYaw, factor, 0);
+    }
+
+    static float[][] transform(EndlinkJavaContent.EntityTransform spec, Map<String, Number> values,
+            double bodyYaw, float factor, double seconds) {
+        double rx = evaluate(spec.rotation()[0], values, bodyYaw, seconds, 0);
+        double ry = evaluate(spec.rotation()[1], values, bodyYaw, seconds, 0);
+        double rz = evaluate(spec.rotation()[2], values, bodyYaw, seconds, 0);
         double[] size = new double[3];
         for (int axis = 0; axis < 3; axis++) {
-            size[axis] = Math.max(0, Math.min(16, evaluate(spec.size()[axis], values, bodyYaw, 1)));
+            size[axis] = Math.max(0, Math.min(16, evaluate(spec.size()[axis], values, bodyYaw, seconds, 1)));
         }
         // A point of the rig lands in the display's own frame at (x, y, -z): the model is written
         // mirrored in x and the renderer turns it half way round, which together flip z alone.
         double[] move = new double[3];
         for (int axis = 0; axis < 3; axis++) {
-            move[axis] = Math.max(-256, Math.min(256, evaluate(spec.position()[axis], values, bodyYaw, 0)))
+            move[axis] = Math.max(-256, Math.min(256, evaluate(spec.position()[axis], values, bodyYaw, seconds, 0)))
                     / 16.0;
         }
         move[2] = -move[2];
@@ -121,6 +158,11 @@ final class BedrockMolang {
      */
     static float[][] rigTransform(EndlinkJavaContent.Rig rig, String limb, Map<String, Number> values,
             double bodyYaw, float factor) {
+        return rigTransform(rig, limb, values, bodyYaw, factor, 0);
+    }
+
+    static float[][] rigTransform(EndlinkJavaContent.Rig rig, String limb, Map<String, Number> values,
+            double bodyYaw, float factor, double seconds) {
         List<EndlinkJavaContent.RigBone> chain = new ArrayList<>();
         String at = limb;
         while (at != null && chain.size() < MAX_DEPTH) {
@@ -136,7 +178,7 @@ final class BedrockMolang {
         }
         double[] matrix = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
         for (int index = chain.size() - 1; index >= 0; index--) {
-            matrix = compose(matrix, local(chain.get(index), values, bodyYaw));
+            matrix = compose(matrix, local(chain.get(index), values, bodyYaw, seconds));
         }
         double[] scale = new double[3];
         double[][] columns = new double[3][];
@@ -156,18 +198,18 @@ final class BedrockMolang {
 
     /** One limb's own turn, move and size about its pivot, in the display's frame. */
     private static double[] local(EndlinkJavaContent.RigBone bone, Map<String, Number> values,
-            double bodyYaw) {
-        double rx = bone.rest()[0] + evaluate(bone.rotation()[0], values, bodyYaw, 0);
-        double ry = bone.rest()[1] + evaluate(bone.rotation()[1], values, bodyYaw, 0);
-        double rz = bone.rest()[2] + evaluate(bone.rotation()[2], values, bodyYaw, 0);
+            double bodyYaw, double seconds) {
+        double rx = bone.rest()[0] + evaluate(bone.rotation()[0], values, bodyYaw, seconds, 0);
+        double ry = bone.rest()[1] + evaluate(bone.rotation()[1], values, bodyYaw, seconds, 0);
+        double rz = bone.rest()[2] + evaluate(bone.rotation()[2], values, bodyYaw, seconds, 0);
         double[] turn = rotation(multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, ry)),
                 axis(1, 0, 0, rx)));
         double[] size = new double[3];
         double[] move = new double[3];
         for (int index = 0; index < 3; index++) {
-            size[index] = Math.max(0, Math.min(16, evaluate(bone.size()[index], values, bodyYaw, 1)));
+            size[index] = Math.max(0, Math.min(16, evaluate(bone.size()[index], values, bodyYaw, seconds, 1)));
             move[index] = Math.max(-256, Math.min(256,
-                    evaluate(bone.position()[index], values, bodyYaw, 0))) / 16.0;
+                    evaluate(bone.position()[index], values, bodyYaw, seconds, 0))) / 16.0;
         }
         move[2] = -move[2];
         double[] pivot = {bone.pivot()[0] / 16.0, bone.pivot()[1] / 16.0, -bone.pivot()[2] / 16.0};
@@ -461,6 +503,9 @@ final class BedrockMolang {
             if (bare.equals("body_y_rotation")) {
                 return Scope::bodyYaw;
             }
+            if (bare.equals("life_time") || bare.equals("anim_time")) {
+                return Scope::seconds;
+            }
             Node a = arguments.isEmpty() ? scope -> 0 : arguments.get(0);
             Node b = arguments.size() < 2 ? scope -> 0 : arguments.get(1);
             Node c = arguments.size() < 3 ? scope -> 0 : arguments.get(2);
@@ -485,7 +530,7 @@ final class BedrockMolang {
                 case "math.pi" -> scope -> Math.PI;
                 case "true" -> scope -> 1;
                 case "false" -> scope -> 0;
-                // life_time, anim_time and every other query or variable: at rest.
+                // Every other query or variable: at rest.
                 default -> scope -> 0;
             };
         }
