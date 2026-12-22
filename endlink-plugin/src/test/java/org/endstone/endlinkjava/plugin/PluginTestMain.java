@@ -3098,6 +3098,24 @@ public final class PluginTestMain {
         check(!badge.contains("§"), "a glyph with colour codes is styled text, not a key");
         check(!badge.contains("translate"), "a glyph with colour codes is not translated");
 
+        String colouredRank = new String(BedrockChatText.convert(
+                "{\"rawtext\":[{\"text\":\"§7\"},{\"text\":\"[§l§c\"},{\"translate\":\"NOBADGE\"},"
+                        + "{\"text\":\"§r hi\"}]}", "").toNbt(), java.nio.charset.StandardCharsets.ISO_8859_1);
+        check(colouredRank.contains("gray") && colouredRank.contains("red") && colouredRank.contains("bold"),
+                "a colour set in one piece of a line carries on into the next");
+        java.util.Map<String, String> badgeNames = new java.util.HashMap<>();
+        BedrockLang.read(List.of("ROYALTY§r=§r§f\uE808", "[§r=§r", "]§r=§r"), badgeNames);
+        BedrockLang.use(badgeNames);
+        try {
+            equal("\uE808 Mio", nbtTextOf(BedrockChatText.convert(
+                    "{\"rawtext\":[{\"text\":\"§7\"},{\"translate\":\"[§r\"},{\"text\":\"§7§l§c\"},"
+                            + "{\"translate\":\"ROYALTY§r\"},{\"text\":\"§r§7\"},{\"translate\":\"]§r\"},"
+                            + "{\"text\":\" §sMio\"}]}", "")),
+                    "a badge is looked up by its whole name, codes and all");
+        } finally {
+            BedrockLang.use(java.util.Map.of());
+        }
+
         // Anything unparseable is still shown rather than swallowed.
         equal("{\"rawtext\":", nbtTextOf(BedrockChatText.convert("{\"rawtext\":", "")),
                 "a truncated document falls back to its own text");
@@ -4440,6 +4458,12 @@ public final class PluginTestMain {
             JavaPacketReader spawnHead = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x53, spawnHead.readVarInt(), "a spawned body is told which way its head points");
             equal(entityId, spawnHead.readVarInt(), "the same entity");
+            JavaPacketReader spawnSkin = new JavaPacketReader(client.read(FRAME_BYTES));
+            equal(0x63, spawnSkin.readVarInt(), "a spawned player shows their outer skin layers");
+            equal(entityId, spawnSkin.readVarInt(), "the same player");
+            equal(16, spawnSkin.readByte() & 0xFF, "at the index Avatar keeps them in");
+            equal(0, spawnSkin.readVarInt(), "as a byte");
+            equal(0x7f, spawnSkin.readByte() & 0xFF, "every layer");
 
             // A delta that names only Z: everything else must come back from what was remembered.
             MoveEntityDeltaPacket move = new MoveEntityDeltaPacket();
@@ -9953,6 +9977,15 @@ public final class PluginTestMain {
         position.readFloat();
         equal(0, position.readInt(), "spawn teleport is absolute");
         position.requireFullyRead();
+
+        JavaPacketReader skin = new JavaPacketReader(client.read(FRAME_BYTES));
+        equal(0x63, skin.readVarInt(), "the player's own skin layers follow");
+        equal(sequence.entityId, skin.readVarInt(), "for the player themselves");
+        equal(16, skin.readByte() & 0xFF, "at the index Avatar keeps them in");
+        equal(0, skin.readVarInt(), "as a byte");
+        equal(0x7f, skin.readByte() & 0xFF, "the layers the client said it shows");
+        equal(0xFF, skin.readByte() & 0xFF, "and nothing else");
+        skin.requireFullyRead();
         return sequence;
     }
 

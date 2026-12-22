@@ -481,7 +481,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         setStageDeadline(config.configurationTimeout());
         awaitFinishConfiguration();
         state.receivedFinishConfiguration();
-        handlePlay(facts, authenticated, connection, settings.viewDistance());
+        handlePlay(facts, authenticated, connection, settings);
     }
 
     /**
@@ -517,7 +517,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             Java776Facts facts,
             AuthenticatedProfile authenticated,
             FrontendConnection connection,
-            int viewDistance
+            ClientSettings settings
     ) throws IOException {
         JavaPlaySession play = new JavaPlaySession(
                 new SessionChannel(),
@@ -527,7 +527,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 connection,
                 config.maximumPlayers(),
                 config.namePrefix(),
-                new JavaChunkView(config.viewDistance(), viewDistance),
+                new JavaChunkView(config.viewDistance(), settings.viewDistance()),
+                settings.displayedSkinParts(),
                 logger
         );
         synchronized (lifecycleLock) {

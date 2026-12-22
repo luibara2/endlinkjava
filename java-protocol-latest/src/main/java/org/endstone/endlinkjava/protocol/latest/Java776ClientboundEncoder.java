@@ -2415,6 +2415,18 @@ public final class Java776ClientboundEncoder {
                 .writeByte(END_OF_ENTITY_DATA));
     }
 
+    public byte[] playerSkinParts(int entityId, int parts) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(PLAYER_SKIN_PARTS_INDEX)
+                .writeVarInt(BYTE_SERIALIZER)
+                .writeByte(parts & ALL_SKIN_PARTS)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    public static final int ALL_SKIN_PARTS = 0x7f;
+    private static final int PLAYER_SKIN_PARTS_INDEX = 16;
     private static final int ITEM_FRAME_STACK_INDEX = 9;
     private static final int ITEM_FRAME_ROTATION_INDEX = 10;
     private static final int ARMOR_STAND_FLAGS_INDEX = 15;

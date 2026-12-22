@@ -1096,6 +1096,8 @@ final class JavaPlaySession {
     private long keepAliveSentAt;
     private boolean keepAliveOutstanding;
 
+    private volatile int skinParts;
+
     JavaPlaySession(
             Channel channel,
             Java776Facts facts,
@@ -1105,8 +1107,10 @@ final class JavaPlaySession {
             int maximumPlayers,
             String namePrefix,
             JavaChunkView view,
+            int skinParts,
             Consumer<String> logger
     ) throws JavaProtocolException {
+        this.skinParts = skinParts;
         this.channel = new BlockBatchChannel(
                 Objects.requireNonNull(channel, "channel"), Objects.requireNonNull(encoder, "encoder"));
         this.facts = Objects.requireNonNull(facts, "facts");
@@ -1255,6 +1259,7 @@ final class JavaPlaySession {
             channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
             spawnTeleportSent = true;
         }
+        channel.write(encoder.playerSkinParts(JAVA_ENTITY_ID, skinParts));
         List<TabListEntry> roster;
         List<BedrockEntityTracker.Tracked> tracked;
         List<WorldClock> worldClocks;
@@ -2205,6 +2210,19 @@ final class JavaPlaySession {
         sendChunkCacheRadius();
     }
 
+    private void sendOwnSkinParts() {
+        synchronized (bedrockLock) {
+            if (!joined) {
+                return;
+            }
+        }
+        try {
+            channel.write(encoder.playerSkinParts(JAVA_ENTITY_ID, skinParts));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not show the player's own skin layers: " + exception);
+        }
+    }
+
     private void requestChunkRadius() {
         RequestChunkRadiusPacket request = new RequestChunkRadiusPacket();
         request.setRadius(view.wanted());
@@ -3040,6 +3058,10 @@ final class JavaPlaySession {
             onJavaPlayerCommand(action);
         } else if (packet instanceof ClientSettings settings) {
             onJavaViewDistance(settings.viewDistance());
+            if (settings.displayedSkinParts() != skinParts) {
+                skinParts = settings.displayedSkinParts();
+                sendOwnSkinParts();
+            }
         } else if (packet instanceof PlayerLoaded
                 || packet instanceof ChunkBatchReceived
                 || packet instanceof ChatAcknowledgment
@@ -5854,6 +5876,10 @@ final class JavaPlaySession {
             sendEquipment(tracked, allEquipmentSlots());
             sendMovementAttributes(tracked);
             riding.spawned(tracked);
+            if (tracked.entityType() == playerEntityType) {
+                channel.write(encoder.playerSkinParts(
+                        tracked.entityId(), Java776ClientboundEncoder.ALL_SKIN_PARTS));
+            }
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not draw an entity: " + exception);
         }

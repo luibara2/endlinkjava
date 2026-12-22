@@ -161,6 +161,7 @@ final class BedrockChatText {
         if (arrayEnd < 0) {
             return parts;
         }
+        Style style = new Style();
         int cursor = arrayStart + 1;
         while (cursor < arrayEnd) {
             int objectStart = json.indexOf('{', cursor);
@@ -175,16 +176,22 @@ final class BedrockChatText {
             String text = field(entry, "text");
             String translate = field(entry, "translate");
             if (text != null) {
-                parts.add(asArguments ? argument(text) : styled(text, null));
+                parts.add(asArguments ? argument(text) : styled(text, null, style));
             } else if (translate != null) {
                 // The key is not always the whole field: a backend writes its colour in front of it,
                 // as "\u00a7e%multiplayer.player.joined", and Bedrock's own client styles the line and
                 // translates what follows the percent sign. Read whole, that becomes a key nothing
                 // can resolve, and the player is shown the key.
                 List<Java776Text> arguments = arguments(entry);
+                String pattern = BedrockLang.pattern(translate);
+                if (pattern != null && arguments.isEmpty() && pattern.indexOf(SECTION) >= 0) {
+                    parts.add(styled(pattern.replace("%%", "%"), null, style));
+                    cursor = objectEnd + 1;
+                    continue;
+                }
                 parts.add(translate.indexOf(KEY_MARK) >= 0 || translate.indexOf(SECTION) >= 0
-                        ? styled(translate, arguments)
-                        : translated(translate, arguments));
+                        ? styled(translate, arguments, style)
+                        : style.apply(translated(translate, arguments)));
             }
             cursor = objectEnd + 1;
         }
@@ -230,17 +237,39 @@ final class BedrockChatText {
 
     /** Splits plain text on its section codes, one component per styled run. */
     private static Java776Text styled(String text, List<Java776Text> arguments) {
-        if (text.indexOf(SECTION) < 0 && arguments == null) {
+        return styled(text, arguments, new Style());
+    }
+
+    private static final class Style {
+        private String color;
+        private boolean bold;
+        private boolean italic;
+        private boolean underlined;
+        private boolean strikethrough;
+        private boolean obfuscated;
+
+        private boolean plain() {
+            return color == null && !bold && !italic && !underlined && !strikethrough && !obfuscated;
+        }
+
+        private Java776Text apply(Java776Text text) {
+            return plain() ? text
+                    : text.withColor(color).withFormats(bold, italic, underlined, strikethrough, obfuscated);
+        }
+    }
+
+    private static Java776Text styled(String text, List<Java776Text> arguments, Style style) {
+        if (text.indexOf(SECTION) < 0 && arguments == null && style.plain()) {
             return Java776Text.literal(text);
         }
         List<Java776Text> runs = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        String color = null;
-        boolean bold = false;
-        boolean italic = false;
-        boolean underlined = false;
-        boolean strikethrough = false;
-        boolean obfuscated = false;
+        String color = style.color;
+        boolean bold = style.bold;
+        boolean italic = style.italic;
+        boolean underlined = style.underlined;
+        boolean strikethrough = style.strikethrough;
+        boolean obfuscated = style.obfuscated;
         for (int index = 0; index < text.length(); index++) {
             char character = text.charAt(index);
             if (character != SECTION || index + 1 >= text.length()) {
@@ -282,6 +311,12 @@ final class BedrockChatText {
             addRun(runs, current.toString(), arguments,
                     color, bold, italic, underlined, strikethrough, obfuscated);
         }
+        style.color = color;
+        style.bold = bold;
+        style.italic = italic;
+        style.underlined = underlined;
+        style.strikethrough = strikethrough;
+        style.obfuscated = obfuscated;
         if (runs.isEmpty()) {
             return Java776Text.literal("");
         }
