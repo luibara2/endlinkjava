@@ -77,6 +77,10 @@ public final class Java776TextRows {
     /** The first of the characters that move it back. */
     private static final int BACKWARD_BASE = 0xE080;
 
+    static final String PANEL_FONT = NAMESPACE + ":panel";
+    private static final int PANEL_BITS = 8;
+    private static final int PANEL_EDGE = 0xE00F;
+
     /** Powers of two from one to this many pixels, which covers any screen the game runs on. */
     private static final int PAD_BITS = 11;
 
@@ -104,14 +108,14 @@ public final class Java776TextRows {
      * @return the composed component, or the single row itself when there is only one
      */
     public static Java776Text rows(List<Java776Text> rows, Java776Font font) {
-        return rows(rows, font, 0);
+        return rows(rows, font, Layout.PLAIN);
     }
 
-    public static Java776Text rows(List<Java776Text> rows, Java776Font font, int raisedFonts) {
-        return rows(rows, font, raisedFonts, false);
+    public record Layout(int raisedFonts, boolean low, boolean left, int panel) {
+        public static final Layout PLAIN = new Layout(0, false, false, 0);
     }
 
-    public static Java776Text rows(List<Java776Text> rows, Java776Font font, int raisedFonts, boolean low) {
+    public static Java776Text rows(List<Java776Text> rows, Java776Font font, Layout layout) {
         if (rows == null || rows.isEmpty()) {
             return Java776Text.literal("");
         }
@@ -126,15 +130,18 @@ public final class Java776TextRows {
             widest = Math.max(widest, widths[index]);
         }
 
-        int raised = Math.max(0, Math.min(raisedFonts, drawn.size() - 1));
+        int raised = Math.max(0, Math.min(layout.raisedFonts(), drawn.size() - 1));
         List<Java776Text> parts = new ArrayList<>(drawn.size() * 3 + 1);
+        if (layout.panel() > 0 && raised == drawn.size() - 1 && widest > 0) {
+            panel(parts, drawn.size(), widest, layout);
+        }
         for (int index = 0; index < drawn.size(); index++) {
-            int left = (widest - widths[index]) / 2;
+            int left = layout.left() ? 0 : (widest - widths[index]) / 2;
             // Each row moves the cursor to where it should start, draws, and puts the cursor back,
             // so a row takes no width of its own and the rows stack rather than run on.
             append(parts, pad(left));
             parts.add(raised > 0 && index <= raised
-                    ? drawn.get(index).withFont(low ? lowFontName(raised - index) : raisedFontName(raised - index))
+                    ? drawn.get(index).withFont(layout.low() ? lowFontName(raised - index) : raisedFontName(raised - index))
                     : shifted(drawn.get(index), index - raised));
             append(parts, pad(-(left + widths[index])));
         }
@@ -160,6 +167,31 @@ public final class Java776TextRows {
     /** One row in the font that draws it {@code down} lines below the first. */
     private static Java776Text shifted(Java776Text row, int down) {
         return down == 0 ? row : row.withFont(fontName(down));
+    }
+
+    private static void panel(List<Java776Text> parts, int rows, int widest, Layout layout) {
+        int width = widest + 2 * layout.panel();
+        String font = panelFontName(rows, layout.low());
+        append(parts, pad(-layout.panel()));
+        piece(parts, PANEL_EDGE, font);
+        int remaining = width - 2;
+        for (int bit = PANEL_BITS - 1; bit >= 0; bit--) {
+            while (remaining >= 1 << bit) {
+                piece(parts, FORWARD_BASE + bit, font);
+                remaining -= 1 << bit;
+            }
+        }
+        piece(parts, PANEL_EDGE, font);
+        append(parts, pad(layout.panel() - width));
+    }
+
+    private static void piece(List<Java776Text> parts, int codepoint, String font) {
+        parts.add(Java776Text.literal(new String(Character.toChars(codepoint))).withFont(font));
+        append(parts, pad(-1));
+    }
+
+    public static String panelFontName(int rows, boolean low) {
+        return PANEL_FONT + (low ? "_low" : "_up") + rows;
     }
 
     public static String lowFontName(int up) {

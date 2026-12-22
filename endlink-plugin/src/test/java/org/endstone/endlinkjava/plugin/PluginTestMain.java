@@ -300,6 +300,7 @@ public final class PluginTestMain {
         test("a menu button draws two lines and an icon", MenuTests::buttons);
         test("a badge a pack adds is measured as wide as it is", MenuTests::badgeWidths);
         test("a tag lowers the action bar and is hidden", MenuTests::actionBarTag);
+        test("a panel behind the action bar takes no width", MenuTests::actionBarPanel);
         test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);

@@ -91,6 +91,14 @@ bar that had it is drawn in endlinkjava:low0, endlinkjava:low1 and so on instead
 
     text.actionbar.low-tag = <creative>
 
+The rows of an action bar are centred, or lined up at their left. A panel behind them reaches this
+many pixels past the text on both sides. It is drawn from endlinkjava:panel_up2 and panel_low2 for two
+rows, panel_up3 and panel_low3 for three and so on, up to one more than the raised fonts: \ue000 to
+\ue007 are 1, 2, 4 to 128 pixels of it and \ue00f is the pixel at its edges:
+
+    text.actionbar.align = left
+    text.actionbar.panel = 6
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

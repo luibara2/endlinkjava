@@ -518,8 +518,7 @@ final class EndlinkJavaContent {
                     extras.put(name, value);
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
-                        || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH) || name.equals(ACTION_BAR_RAISED)
-                        || name.equals(ACTION_BAR_LOW_TAG)
+                        || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH) || name.startsWith("text.actionbar.")
                         || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
@@ -1050,10 +1049,15 @@ final class EndlinkJavaContent {
         return ActionBar.of(message, extras.getOrDefault(ACTION_BAR_LOW_TAG, "").trim());
     }
 
-    int raisedActionBarRows() {
+    Java776TextRows.Layout actionBarLayout(boolean low) {
+        return new Java776TextRows.Layout(bounded(ACTION_BAR_RAISED, Java776TextRows.MAX_ROWS - 1), low,
+                "left".equals(extras.getOrDefault("text.actionbar.align", "").trim()),
+                bounded("text.actionbar.panel", 32));
+    }
+
+    private int bounded(String name, int most) {
         try {
-            return Math.max(0, Math.min(Java776TextRows.MAX_ROWS - 1,
-                    Integer.parseInt(extras.getOrDefault(ACTION_BAR_RAISED, "0").trim())));
+            return Math.max(0, Math.min(most, Integer.parseInt(extras.getOrDefault(name, "0").trim())));
         } catch (NumberFormatException malformed) {
             return 0;
         }

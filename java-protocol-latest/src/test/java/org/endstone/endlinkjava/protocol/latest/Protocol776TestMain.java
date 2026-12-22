@@ -2710,7 +2710,8 @@ public final class Protocol776TestMain {
         check(encoded.contains(Java776TextRows.SPACE_FONT),
                 "and the winding-back names the pack's space font");
 
-        String raised = new String(Java776TextRows.rows(List.of(wide, narrow, wide, narrow), font, 2).toNbt(),
+        String raised = new String(Java776TextRows.rows(List.of(wide, narrow, wide, narrow), font,
+                        new Java776TextRows.Layout(2, false, false, 6)).toNbt(),
                 java.nio.charset.StandardCharsets.ISO_8859_1);
         check(raised.indexOf(Java776TextRows.raisedFontName(2)) >= 0
                         && raised.indexOf(Java776TextRows.raisedFontName(2))
@@ -2718,13 +2719,20 @@ public final class Protocol776TestMain {
                 "with raised fonts the first row is the highest");
         check(raised.contains(Java776TextRows.raisedFontName(0)),
                 "and the row at the bottom is placed by the pack too");
-        String low = new String(Java776TextRows.rows(List.of(wide, narrow), font, 9, true).toNbt(),
+        String low = new String(Java776TextRows.rows(List.of(wide, narrow), font,
+                        new Java776TextRows.Layout(9, true, true, 6)).toNbt(),
                 java.nio.charset.StandardCharsets.ISO_8859_1);
         check(low.contains(Java776TextRows.lowFontName(0)) && low.contains(Java776TextRows.lowFontName(1))
                 && !low.contains(Java776TextRows.raisedFontName(0)), "a low bar uses the low fonts for every row");
+        check(low.contains(Java776TextRows.panelFontName(2, true)) && low.contains("shadow_color"),
+                "its panel is made for two rows and casts no shadow");
+        check(low.indexOf(Java776TextRows.panelFontName(2, true)) < low.indexOf(Java776TextRows.lowFontName(1)),
+                "and is drawn before the text");
+        check(!raised.contains(Java776TextRows.PANEL_FONT), "a bar taller than the raised fonts has no panel");
         check(raised.contains(Java776TextRows.fontName(1)) && !raised.contains(Java776TextRows.fontName(2)),
                 "and rows past the raised fonts still go down");
-        check(!new String(Java776TextRows.rows(List.of(wide, narrow), font, 9).toNbt(),
+        check(!new String(Java776TextRows.rows(List.of(wide, narrow), font,
+                        new Java776TextRows.Layout(9, false, false, 0)).toNbt(),
                         java.nio.charset.StandardCharsets.ISO_8859_1).contains(Java776TextRows.raisedFontName(2)),
                 "and two rows are raised by one line only");
 

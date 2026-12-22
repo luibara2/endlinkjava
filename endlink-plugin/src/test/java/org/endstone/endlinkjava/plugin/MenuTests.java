@@ -186,6 +186,35 @@ final class MenuTests {
         check(EndlinkJavaContent.ActionBar.of("<creative>", "").text().equals("<creative>"), "no tag named, none taken");
     }
 
+    static void actionBarPanel() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Font font =
+                org.endstone.endlinkjava.protocol.latest.Java776Font.load();
+        java.util.List<org.endstone.endlinkjava.protocol.latest.Java776Text> rows = java.util.List.of(
+                org.endstone.endlinkjava.protocol.latest.Java776Text.literal("a wider row of text"),
+                org.endstone.endlinkjava.protocol.latest.Java776Text.literal("short"));
+        for (boolean left : new boolean[] {true, false}) {
+            String all = new String(org.endstone.endlinkjava.protocol.latest.Java776TextRows.rows(rows, font,
+                    new org.endstone.endlinkjava.protocol.latest.Java776TextRows.Layout(9, false, left, 6)).toNbt(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            int travelled = font.width(rows.get(0)) + font.width(rows.get(1));
+            for (String part : all.split("\\u0004text", -1)) {
+                boolean panel = part.contains("endlinkjava:panel");
+                for (char character : part.toCharArray()) {
+                    if (panel && character == 0xe00f) {
+                        travelled += 2;
+                    } else if (panel && character >= 0xe000 && character < 0xe008) {
+                        travelled += (1 << character - 0xe000) + 1;
+                    } else if (character >= 0xe000 && character < 0xe00b) {
+                        travelled += 1 << character - 0xe000;
+                    } else if (character >= 0xe080 && character < 0xe08b) {
+                        travelled -= 1 << character - 0xe080;
+                    }
+                }
+            }
+            check(travelled == font.width(rows.get(0)), "a panel adds no width: " + travelled);
+        }
+    }
+
     private static int travel(org.endstone.endlinkjava.protocol.latest.Java776Text text, boolean icon, boolean sign)
             throws Exception {
         org.endstone.endlinkjava.protocol.latest.Java776Font font =

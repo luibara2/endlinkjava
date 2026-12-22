@@ -378,6 +378,11 @@ public final class Java776Text {
         }
         if (font != null) {
             writeString(output, "font", font);
+            if (font.startsWith(Java776TextRows.PANEL_FONT)) {
+                output.writeByte(3);
+                output.writeUTF("shadow_color");
+                output.writeInt(0);
+            }
         }
         writeFlag(output, "bold", bold);
         writeFlag(output, "italic", italic);
