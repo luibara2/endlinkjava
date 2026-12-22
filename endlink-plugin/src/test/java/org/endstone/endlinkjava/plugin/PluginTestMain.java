@@ -363,6 +363,7 @@ public final class PluginTestMain {
         test("which Bedrock banner is which colour is the backend's own answer",
                 this::bannerColoursAreDerivedFromTheBackendsOwnRecipes);
         test("the content directories are created and read", this::endlinkJavaContentDirectories);
+        test("nobody can hold the resource pack server", this::packServerCannotBeHeld);
         test("the resource pack server answers its own paths and refuses everything else",
                 this::endlinkJavaPackServer);
         test("packs an operator drops in packs/ are read and served",
@@ -2473,6 +2474,43 @@ public final class PluginTestMain {
      * most would not take. That makes it worth being sure about what it will and will not answer, so
      * this drives it over a real socket rather than testing the parsing underneath.
      */
+    private void packServerCannotBeHeld() throws Exception {
+        String route = EndlinkJavaPackServer.routeFor("0123456789abcdef0123456789abcdef01234567");
+        List<Socket> held = new ArrayList<>();
+        try (EndlinkJavaPackServer server = EndlinkJavaPackServer.start("127.0.0.1", 0,
+                java.util.Map.of(route, new byte[32 << 20]), detail -> { },
+                new EndlinkJavaPackServer.Deadlines(600, 1_500))) {
+            InetSocketAddress address = new InetSocketAddress("127.0.0.1", server.port());
+            for (int number = 0; number < EndlinkJavaPackServer.MAX_PER_NETWORK; number++) {
+                Socket stalled = rawClient(address, 20);
+                held.add(stalled);
+                stalled.getOutputStream().write(
+                        ("GET " + route + " HTTP/1.1\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                equal((int) 'H', stalled.getInputStream().read(), "a download starts");
+            }
+            Socket fifth = rawClient(address, 20);
+            held.add(fifth);
+            assertSocketClosed(fifth, "one address gets no more than its share");
+            Socket other = rawClient(address, 21);
+            held.add(other);
+            other.getOutputStream().write("HEAD ".getBytes(StandardCharsets.US_ASCII));
+            assertSocketClosed(other, "an unfinished request is dropped");
+            waitUntil(() -> {
+                try (Socket again = rawClient(address, 20)) {
+                    again.getOutputStream().write(
+                            ("HEAD " + route + " HTTP/1.1\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    return again.getInputStream().read() == 'H';
+                } catch (IOException refused) {
+                    return false;
+                }
+            }, Duration.ofSeconds(5), "downloads that never read are dropped and the address is free again");
+        } finally {
+            for (Socket socket : held) {
+                socket.close();
+            }
+        }
+    }
+
     private void endlinkJavaPackServer() throws Exception {
         byte[] pack = "not really a zip, but bytes are bytes".getBytes(StandardCharsets.UTF_8);
         String sha1 = "0123456789abcdef0123456789abcdef01234567";

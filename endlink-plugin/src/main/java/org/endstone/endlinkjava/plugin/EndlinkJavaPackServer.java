@@ -53,6 +53,15 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     /** How long a client has to send its request line and headers before it is dropped. */
     private static final int REQUEST_TIMEOUT_MILLIS = 5_000;
 
+    record Deadlines(long request, long download) {
+    }
+
+    private static final Deadlines DEADLINES = new Deadlines(10_000, 300_000);
+
+    static final int MAX_PER_NETWORK = 4;
+
+    private static final long ACCEPT_RETRY_MILLIS = 100;
+
     /** The most a request may be, over which it is refused rather than buffered. */
     private static final int MAX_REQUEST_BYTES = 8 * 1024;
 
@@ -60,7 +69,7 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     private static final int MAX_REQUEST_LINES = 64;
 
     /** How many downloads may be in flight at once. */
-    private static final int MAX_CONNECTIONS = 16;
+    private static final int MAX_CONNECTIONS = 64;
 
     /** How many sockets may wait to be accepted. */
     private static final int BACKLOG = 32;
@@ -71,9 +80,19 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     private final AtomicInteger inFlight = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread acceptor;
+    private final Deadlines deadlines;
+    private final Map<java.nio.ByteBuffer, Integer> perNetwork = new java.util.HashMap<>();
+    private final java.util.concurrent.ScheduledThreadPoolExecutor clock;
 
     private EndlinkJavaPackServer(
-            ServerSocket socket, Map<String, byte[]> packs, Consumer<String> logger) {
+            ServerSocket socket, Map<String, byte[]> packs, Consumer<String> logger, Deadlines deadlines) {
+        this.deadlines = deadlines;
+        this.clock = new java.util.concurrent.ScheduledThreadPoolExecutor(1, task -> {
+            Thread thread = new Thread(task, "endlinkjava-pack-deadline");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.clock.setRemoveOnCancelPolicy(true);
         this.socket = socket;
         this.packs = packs;
         this.logger = logger;
@@ -91,6 +110,12 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     static EndlinkJavaPackServer start(
             String bindAddress, int port, Map<String, byte[]> packs, Consumer<String> logger)
             throws IOException {
+        return start(bindAddress, port, packs, logger, DEADLINES);
+    }
+
+    static EndlinkJavaPackServer start(
+            String bindAddress, int port, Map<String, byte[]> packs, Consumer<String> logger,
+            Deadlines deadlines) throws IOException {
         if (packs == null || packs.isEmpty()) {
             throw new IOException("there is no pack to serve");
         }
@@ -109,7 +134,7 @@ final class EndlinkJavaPackServer implements AutoCloseable {
                     ? new InetSocketAddress(port)
                     : new InetSocketAddress(InetAddress.getByName(bindAddress), port), BACKLOG);
             EndlinkJavaPackServer server = new EndlinkJavaPackServer(
-                    serverSocket, Map.copyOf(held), logger);
+                    serverSocket, Map.copyOf(held), logger, deadlines);
             server.acceptor.start();
             started = true;
             return server;
@@ -140,20 +165,47 @@ final class EndlinkJavaPackServer implements AutoCloseable {
         return packs.keySet();
     }
 
+    private synchronized boolean enter(java.nio.ByteBuffer network) {
+        if (perNetwork.getOrDefault(network, 0) >= MAX_PER_NETWORK) {
+            return false;
+        }
+        perNetwork.merge(network, 1, Integer::sum);
+        return true;
+    }
+
+    private synchronized void leave(java.nio.ByteBuffer network) {
+        perNetwork.computeIfPresent(network, (key, held) -> held <= 1 ? null : held - 1);
+    }
+
     private void accept() {
+        boolean told = false;
         while (!closed.get()) {
             Socket connection;
             try {
                 connection = socket.accept();
             } catch (IOException exception) {
-                if (!closed.get()) {
-                    safeLog("The resource pack server stopped accepting: " + exception);
+                if (closed.get() || socket.isClosed()) {
+                    return;
                 }
-                return;
+                if (!told) {
+                    told = true;
+                    safeLog("The resource pack server could not accept a connection, trying again: " + exception);
+                }
+                try {
+                    Thread.sleep(ACCEPT_RETRY_MILLIS);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+                continue;
             }
+            java.nio.ByteBuffer network = java.nio.ByteBuffer.wrap(
+                    org.endstone.endlinkjava.auth.AuthenticationAdmission.network(connection.getInetAddress()));
             if (inFlight.get() >= MAX_CONNECTIONS) {
-                // Closed without being read. A download is a few tens of kilobytes and a moment; a
-                // queue of them is something trying to hold sockets open.
+                // Closed without being read: that many at once is something trying to hold sockets open.
+                closeQuietly(connection);
+                continue;
+            }
+            if (!enter(network)) {
                 closeQuietly(connection);
                 continue;
             }
@@ -163,6 +215,7 @@ final class EndlinkJavaPackServer implements AutoCloseable {
                     answer(connection);
                 } finally {
                     inFlight.decrementAndGet();
+                    leave(network);
                 }
             }, "endlinkjava-pack-request");
             worker.setDaemon(true);
@@ -171,13 +224,19 @@ final class EndlinkJavaPackServer implements AutoCloseable {
     }
 
     private void answer(Socket connection) {
+        java.util.concurrent.ScheduledFuture<?> deadline = null;
         try (Socket open = connection) {
+            deadline = clock.schedule(() -> closeQuietly(open), deadlines.request(),
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
             open.setSoTimeout(REQUEST_TIMEOUT_MILLIS);
             open.setTcpNoDelay(true);
             String requestLine = readRequestLine(open.getInputStream());
             boolean head = requestLine != null && requestLine.startsWith("HEAD ");
             boolean get = requestLine != null && requestLine.startsWith("GET ");
             byte[] pack = head || get ? packs.get(pathOf(requestLine)) : null;
+            deadline.cancel(false);
+            deadline = clock.schedule(() -> closeQuietly(open), deadlines.download(),
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
             OutputStream out = open.getOutputStream();
             if (pack == null) {
                 // Nothing of the request is repeated back. A 404 says only that this is not it.
@@ -193,6 +252,10 @@ final class EndlinkJavaPackServer implements AutoCloseable {
         } catch (IOException | RuntimeException exception) {
             // A client that hangs up mid-download is ordinary and is not worth a line each time.
             closeQuietly(connection);
+        } finally {
+            if (deadline != null) {
+                deadline.cancel(false);
+            }
         }
     }
 
@@ -278,5 +341,6 @@ final class EndlinkJavaPackServer implements AutoCloseable {
             // The accept loop reads the closed flag and stops either way.
         }
         acceptor.interrupt();
+        clock.shutdownNow();
     }
 }
