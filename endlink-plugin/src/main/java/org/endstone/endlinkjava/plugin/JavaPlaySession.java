@@ -3444,6 +3444,9 @@ final class JavaPlaySession {
                 correctionsUnmatched,
                 correctionWorstApart,
                 launchesForwarded);
+        if (!DIAGNOSTICS && correctionsObeyed == 0 && tickGapWorstNanos < SLOW_REPORT_NANOS) {
+            line = null;
+        }
         movementWindowStartedNanos = now;
         inputTicksSent = 0;
         tickGapTotalNanos = 0;
@@ -3568,6 +3571,10 @@ final class JavaPlaySession {
     /** How many packets are handled between one accounting of where the time went and the next. */
     private static final int PACKETS_PER_COST_REPORT = 500;
 
+    private static final boolean DIAGNOSTICS = Boolean.getBoolean("endlinkjava.diagnostics");
+
+    private static final long SLOW_REPORT_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
+
     /**
      * What the three stages of assembling one column have cost, in nanoseconds.
      *
@@ -3620,7 +3627,9 @@ final class JavaPlaySession {
                     .append("ms, seams ")
                     .append(TimeUnit.NANOSECONDS.toMillis(seamNanos)).append("ms.");
         }
-        safeLog(line.toString());
+        if (DIAGNOSTICS || bedrockPacketNanos >= SLOW_REPORT_NANOS) {
+            safeLog(line.toString());
+        }
         bedrockPacketCost.clear();
         bedrockPacketsCosted = 0;
         bedrockPacketNanos = 0;
