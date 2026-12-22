@@ -5541,6 +5541,23 @@ public final class PluginTestMain {
                 "dropping the whole stack leaves the slot empty");
         equal(3, dropAll.getActions().get(1).getToItem().getCount(), "and all three in the world");
 
+        ItemData unsettled = arrows.toBuilder().usingNetId(true).netId(-7).build();
+        ItemData struck = BedrockItemActions.useOnEntity(9L, true, 0, unsettled, eye, null).getItemInHand();
+        equal(0, struck.getNetId(), "a hit never names an item by a negative id");
+        check(!struck.isUsingNetId(), "nor claims to have one");
+        equal(3, struck.getCount(), "and still says what is in the hand");
+        equal(0, BedrockItemActions.release(0, unsettled, eye).getItemInHand().getNetId(),
+                "nor does letting go");
+        InventoryTransactionPacket unsettledDrop = BedrockItemActions.drop(8, unsettled, 1);
+        equal(0, unsettledDrop.getActions().get(0).getFromItem().getNetId(), "nor a drop out of the slot");
+        equal(0, unsettledDrop.getActions().get(0).getToItem().getNetId(), "nor what it leaves there");
+        equal(0, unsettledDrop.getActions().get(1).getToItem().getNetId(), "nor what lands in the world");
+        equal(0, BedrockItemActions.named(unsettled).getNetId(), "nor choosing it in the hotbar");
+        ItemData settled = arrows.toBuilder().usingNetId(true).netId(7).build();
+        equal(7, BedrockItemActions.useOnEntity(9L, true, 0, settled, eye, null).getItemInHand().getNetId(),
+                "an id the backend gave out crosses unchanged");
+        check(BedrockItemActions.named(null).isNull(), "an empty hand is air");
+
         equal(AnimatePacket.Action.SWING_ARM, BedrockItemActions.swing(7L).getAction(),
                 "a swing is a swing");
     }

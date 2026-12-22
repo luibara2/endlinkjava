@@ -275,6 +275,13 @@ final class BedrockItemActions {
         return withoutAir(item).toBuilder().usingNetId(false).netId(0).build();
     }
 
+    static ItemData named(ItemData item) {
+        if (item == null) {
+            return ItemData.AIR;
+        }
+        return item.getNetId() >= 0 ? item : item.toBuilder().usingNetId(false).netId(0).build();
+    }
+
     static final int HASHED_AIR = -604749536;
 
     private static ItemData withoutAir(ItemData item) {
@@ -308,7 +315,7 @@ final class BedrockItemActions {
         transaction.setActionType(attacking ? ENTITY_ATTACK : ENTITY_INTERACT);
         transaction.setRuntimeEntityId(targetRuntimeEntityId);
         transaction.setHotbarSlot(hotbarSlot);
-        transaction.setItemInHand(item == null ? ItemData.AIR : item);
+        transaction.setItemInHand(named(item));
         transaction.setPlayerPosition(eyePosition);
         transaction.setClickPosition(clickPosition == null ? Vector3f.ZERO : clickPosition);
         return transaction;
@@ -331,7 +338,7 @@ final class BedrockItemActions {
         transaction.setTransactionType(InventoryTransactionType.ITEM_RELEASE);
         transaction.setActionType(RELEASE_LET_GO);
         transaction.setHotbarSlot(hotbarSlot);
-        transaction.setItemInHand(item == null ? ItemData.AIR : item);
+        transaction.setItemInHand(named(item));
         transaction.setHeadPosition(eyePosition);
         return transaction;
     }
@@ -352,10 +359,11 @@ final class BedrockItemActions {
      * </pre>
      *
      * @param bedrockSlot the slot within the Bedrock carried inventory, hotbar first
-     * @param held        what the backend says is in that slot
+     * @param stack       what the backend says is in that slot
      * @param count       how many to drop, which is the whole stack for {@code DROP_ALL_ITEMS}
      */
-    static InventoryTransactionPacket drop(int bedrockSlot, ItemData held, int count) {
+    static InventoryTransactionPacket drop(int bedrockSlot, ItemData stack, int count) {
+        ItemData held = named(stack);
         int dropped = Math.max(1, Math.min(count, held.getCount()));
         int remaining = held.getCount() - dropped;
         InventoryTransactionPacket transaction = new InventoryTransactionPacket();

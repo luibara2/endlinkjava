@@ -8504,7 +8504,7 @@ final class JavaPlaySession {
         equipment.setRuntimeEntityId(bedrockRuntimeEntityId);
         // The backend's own item, not a translation of it: a hub opens its menu from what the
         // player is holding, and it has to recognise what it sent.
-        equipment.setItem(held == null ? ItemData.AIR : held);
+        equipment.setItem(BedrockItemActions.named(held));
         equipment.setInventorySlot(slot);
         equipment.setHotbarSlot(slot);
         equipment.setContainerId(ContainerId.INVENTORY);
