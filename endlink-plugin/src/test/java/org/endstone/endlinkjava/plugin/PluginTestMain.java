@@ -3116,6 +3116,9 @@ public final class PluginTestMain {
             BedrockLang.use(java.util.Map.of());
         }
 
+        equal("it's \\u", nbtTextOf(BedrockChatText.convert(
+                "{\"rawtext\":[{\"text\":\"it\\u0027s \\\\u\"}]}", "")), "an escaped character is read as itself");
+
         // Anything unparseable is still shown rather than swallowed.
         equal("{\"rawtext\":", nbtTextOf(BedrockChatText.convert("{\"rawtext\":", "")),
                 "a truncated document falls back to its own text");

@@ -452,6 +452,16 @@ final class BedrockChatText {
             char character = entry.charAt(index);
             if (character == '\\' && index + 1 < entry.length()) {
                 char escaped = entry.charAt(++index);
+                if (escaped == 'u' && index + 4 < entry.length()) {
+                    try {
+                        value.append((char) Integer.parseUnsignedInt(entry, index + 1, index + 5, 16));
+                        index += 4;
+                        continue;
+                    } catch (NumberFormatException malformed) {
+                        value.append(escaped);
+                        continue;
+                    }
+                }
                 value.append(switch (escaped) {
                     case 'n' -> '\n';
                     case 't' -> '\t';
