@@ -337,6 +337,7 @@ public final class PluginTestMain {
                 this::configurationNeverFinishes);
         test("movement and chat relay between the Java client and the backend", this::playRelay);
         test("a kick shows the server's own words", this::kickReason);
+        test("a deep backlog is worked off before more columns are built", this::deepBacklog);
         test("the proxy's own goodbye and refusal are shown", this::proxyReason);
         test("untranslated play packets are tolerated, not fatal", this::playTolerance);
         test("the Bedrock client handshake runs and every packet it sends encodes",
@@ -3501,6 +3502,15 @@ public final class PluginTestMain {
                 .writeString("minecraft:brand", 256)
                 .writeString("vanilla", 128);
         return packet.toByteArray();
+    }
+
+    private void deepBacklog() throws Exception {
+        long rest = 20_000_000L;
+        equal(rest, JavaPlaySession.columnRest(rest, 0), "an empty queue keeps the usual rest");
+        equal(rest, JavaPlaySession.columnRest(rest, JavaPlaySession.DEEP_BACKLOG - 1), "a short queue too");
+        equal(JavaPlaySession.BACKLOG_COLUMN_REST_NANOS,
+                JavaPlaySession.columnRest(rest, JavaPlaySession.DEEP_BACKLOG), "a deep one builds rarely");
+        equal(900_000_000L, JavaPlaySession.columnRest(900_000_000L, 9_000), "a longer rest is kept");
     }
 
     private void kickReason() throws Exception {

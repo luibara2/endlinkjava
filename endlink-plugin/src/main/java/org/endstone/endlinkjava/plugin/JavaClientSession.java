@@ -661,7 +661,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                     }
                     if (packet != null) {
                         translateNow(play, packet);
-                        if (play.columnOverdue()) {
+                        if (play.columnOverdue(inbound.size())) {
                             buildColumn(play);
                         }
                     }

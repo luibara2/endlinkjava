@@ -582,8 +582,8 @@ final class JavaPlaySession {
     private static final long COLUMN_LONGEST_REST_NANOS = 250_000_000L;
     private long columnRestNanos = COLUMN_OVERDUE_NANOS;
 
-    private record QueuedColumn(int chunkX, int chunkZ, BedrockDimension dimension, int[][] decoded,
-            int[][] bedrockDecoded, List<NbtMap> blockEntities) {
+    private record QueuedColumn(int chunkX, int chunkZ, BedrockDimension dimension, PackedColumn decoded,
+            PackedColumn bedrockDecoded, List<NbtMap> blockEntities) {
     }
 
     private final Map<Long, QueuedColumn> queuedColumns = new LinkedHashMap<>();
@@ -1857,16 +1857,24 @@ final class JavaPlaySession {
         }
     }
 
-    boolean columnOverdue() {
-        return System.nanoTime() - columnBuiltAt >= columnRestNanos;
+    static final int DEEP_BACKLOG = 8_192;
+    static final long BACKLOG_COLUMN_REST_NANOS = 500_000_000L;
+
+    static long columnRest(long restNanos, int waiting) {
+        return waiting < DEEP_BACKLOG ? restNanos : Math.max(restNanos, BACKLOG_COLUMN_REST_NANOS);
+    }
+
+    boolean columnOverdue(int waiting) {
+        return System.nanoTime() - columnBuiltAt >= columnRest(columnRestNanos, waiting);
     }
 
     private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
             int[][] bedrockDecoded, List<NbtMap> bedrockBlockEntities) {
+        QueuedColumn waiting = new QueuedColumn(chunkX, chunkZ, bedrockDimension,
+                PackedColumn.of(decoded), PackedColumn.of(bedrockDecoded), bedrockBlockEntities);
         synchronized (queuedColumns) {
             long key = columnKey(chunkX, chunkZ);
-            queuedColumns.put(key, new QueuedColumn(chunkX, chunkZ,
-                    bedrockDimension, decoded, bedrockDecoded, bedrockBlockEntities));
+            queuedColumns.put(key, waiting);
             heldForColumn.remove(key);
         }
     }
@@ -1944,8 +1952,8 @@ final class JavaPlaySession {
         if (columnBuildDelayMillis > 0) {
             java.util.concurrent.locks.LockSupport.parkNanos(columnBuildDelayMillis * 1_000_000L);
         }
-        encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded(),
-                column.bedrockDecoded(), column.blockEntities());
+        encodeColumn(column.chunkX(), column.chunkZ(), column.dimension(), column.decoded().unpack(),
+                column.bedrockDecoded().unpack(), column.blockEntities());
         columnBuiltAt = System.nanoTime();
         applyHeldForColumn(columnKey(column.chunkX(), column.chunkZ()));
     }
