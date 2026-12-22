@@ -5,8 +5,6 @@
 package org.endstone.endlinkjava.protocol.latest;
 
 import java.util.Arrays;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 
 final class ColumnLight {
     private static final int REACH = 14;
@@ -21,12 +19,12 @@ final class ColumnLight {
     private static final int[] DIRECTIONS = {4, 5, 2, 3, 0, 1};
     private static final int[][] RUNS = {{-REACH, REACH}, {0, 16}, {16, REACH}};
     private static final byte[] FLOOR = floor();
-    private static final BlockingQueue<ColumnLight> SPARE =
-            new ArrayBlockingQueue<>(Math.max(1, Runtime.getRuntime().availableProcessors()));
 
     private int[] states = new int[0];
     private byte[] loss = new byte[0];
     private byte[] levels = new byte[0];
+    private byte[] sky = new byte[0];
+    private byte[] block = new byte[0];
     private final int[] blocker = new int[PLANE];
     private final int[][] waiting = new int[MAX + 1][1_024];
     private final int[] count = new int[MAX + 1];
@@ -51,29 +49,20 @@ final class ColumnLight {
     record Levels(byte[] sky, byte[] block) {
     }
 
-    static Levels of(Java776Light light, int[] own, int height, Java776Neighbourhood around) {
-        ColumnLight work = SPARE.poll();
-        if (work == null) {
-            work = new ColumnLight();
-        }
-        try {
-            return work.solve(light, own, height, around);
-        } finally {
-            SPARE.offer(work);
-        }
-    }
-
-    private Levels solve(Java776Light light, int[] own, int height, Java776Neighbourhood around) {
-        int rows = Math.min(height, Math.max(occupiedRows(own), around.top(height)) + REACH + 2);
-        fill(own, rows, around);
+    Levels solve(Java776Light light, int[] own, int height, Java776Neighbourhood around) {
+        int rows = Math.min(height, Math.max(occupiedRows(own, height), around.top(height)) + REACH + 2);
+        fill(own, rows, height, around);
         int ceiling = classify(light, rows, height);
-        byte[] sky = new byte[height * COLUMN];
-        byte[] block = new byte[height * COLUMN];
+        int size = height * COLUMN;
+        if (sky.length < size) {
+            sky = new byte[size];
+            block = new byte[size];
+        }
         border(ceiling);
         sky(light, ceiling);
         spread(light);
         centre(sky, ceiling);
-        Arrays.fill(sky, ceiling * COLUMN, sky.length, (byte) MAX);
+        Arrays.fill(sky, ceiling * COLUMN, size, (byte) MAX);
         border(ceiling);
         boolean lit = false;
         for (int y = 1; y <= ceiling; y++) {
@@ -93,15 +82,17 @@ final class ColumnLight {
             spread(light);
             centre(block, ceiling);
         }
+        Arrays.fill(block, lit ? ceiling * COLUMN : 0, size, (byte) 0);
         return new Levels(sky, block);
     }
 
-    private void fill(int[] own, int rows, Java776Neighbourhood around) {
+    private void fill(int[] own, int rows, int height, Java776Neighbourhood around) {
         int size = (rows + 2) * PLANE;
         if (states.length < size) {
-            states = new int[size];
-            loss = new byte[size];
-            levels = new byte[size];
+            int grown = Math.min((height + 2) * PLANE, size + size / 2);
+            states = new int[grown];
+            loss = new byte[grown];
+            levels = new byte[grown];
         }
         Arrays.fill(states, 0, size, UNKNOWN);
         for (int y = 0; y < rows; y++) {
@@ -242,8 +233,8 @@ final class ColumnLight {
         }
     }
 
-    private static int occupiedRows(int[] states) {
-        for (int at = states.length - 1; at >= 0; at--) {
+    private static int occupiedRows(int[] states, int height) {
+        for (int at = height * COLUMN - 1; at >= 0; at--) {
             if (states[at] != 0) {
                 return at / COLUMN + 1;
             }

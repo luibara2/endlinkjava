@@ -296,6 +296,16 @@ public final class Java776ClientboundEncoder {
         return packet(JavaConnectionPhase.CONFIGURATION, 0x03, ignored -> { });
     }
 
+    public byte[] configurationDisconnect(Java776Text reason) throws JavaProtocolException {
+        byte[] text = reason.toNbt();
+        return packet(JavaConnectionPhase.CONFIGURATION, 0x02, output -> output.writeBytes(text));
+    }
+
+    public byte[] playDisconnect(Java776Text reason) throws JavaProtocolException {
+        byte[] text = reason.toNbt();
+        return packet(JavaConnectionPhase.PLAY, 0x20, output -> output.writeBytes(text));
+    }
+
     public byte[] playDisconnect(String reason) throws JavaProtocolException {
         return packet(JavaConnectionPhase.PLAY, 0x20, output -> output.writeBytes(plainTextNbt(reason)));
     }

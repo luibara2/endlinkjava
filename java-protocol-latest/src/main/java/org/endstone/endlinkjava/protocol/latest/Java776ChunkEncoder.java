@@ -104,24 +104,27 @@ public final class Java776ChunkEncoder {
             throws JavaProtocolException {
         Objects.requireNonNull(column, "column");
         Objects.requireNonNull(around, "around");
-        JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        ChunkScratch scratch = ChunkScratch.borrow(maxPacketBytes);
+        JavaPacketWriter output = scratch.output;
         int height = column.sections().size() * 16;
-        int[] states = flatten(column, height);
+        int[] states = flatten(scratch, column, height);
 
         output.writeVarInt(wire.clientbound(JavaConnectionPhase.PLAY, PACKET_ID))
                 .writeInt(column.chunkX())
                 .writeInt(column.chunkZ());
         writeHeightmaps(output, states, height);
 
-        JavaPacketWriter sections = new JavaPacketWriter(maxPacketBytes);
+        JavaPacketWriter sections = scratch.sections;
         for (Section section : column.sections()) {
-            writeSection(sections, section);
+            writeSection(sections, section, scratch.values);
         }
-        output.writeByteArray(sections.toByteArray(), maxPacketBytes);
+        output.writePrefixed(sections);
 
         writeBlockEntities(output, column);
-        writeLight(output, states, height, around);
-        return output.toByteArray();
+        writeLight(output, scratch.light, states, height, around);
+        byte[] packet = output.toByteArray();
+        scratch.release();
+        return packet;
     }
 
     /**
@@ -137,13 +140,16 @@ public final class Java776ChunkEncoder {
         Objects.requireNonNull(column, "column");
         Objects.requireNonNull(around, "around");
         int height = column.sections().size() * 16;
-        int[] states = flatten(column, height);
-        JavaPacketWriter output = new JavaPacketWriter(maxPacketBytes);
+        ChunkScratch scratch = ChunkScratch.borrow(maxPacketBytes);
+        int[] states = flatten(scratch, column, height);
+        JavaPacketWriter output = scratch.output;
         output.writeVarInt(wire.clientbound(JavaConnectionPhase.PLAY, 0x30))
                 .writeVarInt(column.chunkX())
                 .writeVarInt(column.chunkZ());
-        writeLight(output, states, height, around);
-        return output.toByteArray();
+        writeLight(output, scratch.light, states, height, around);
+        byte[] packet = output.toByteArray();
+        scratch.release();
+        return packet;
     }
 
     /**
@@ -169,7 +175,8 @@ public final class Java776ChunkEncoder {
         }
     }
 
-    private void writeSection(JavaPacketWriter output, Section section) throws JavaProtocolException {
+    private void writeSection(JavaPacketWriter output, Section section, int[] values)
+            throws JavaProtocolException {
         int nonAir;
         if (section instanceof Uniform uniform) {
             nonAir = uniform.blockStateId() == airStateId ? 0 : Java776Chunk.SECTION_BLOCKS;
@@ -194,7 +201,7 @@ public final class Java776ChunkEncoder {
         if (section instanceof Uniform uniform) {
             writeSingleValuePalette(output, wire.blockState(uniform.blockStateId()));
         } else {
-            writeBlockPalette(output, (Dense) section);
+            writeBlockPalette(output, (Dense) section, values);
         }
         writeSingleValuePalette(output, wire.map("minecraft:worldgen/biome", section.biomeId()));
     }
@@ -205,7 +212,8 @@ public final class Java776ChunkEncoder {
         output.writeByte(0).writeVarInt(value);
     }
 
-    private void writeBlockPalette(JavaPacketWriter output, Dense section) throws JavaProtocolException {
+    private void writeBlockPalette(JavaPacketWriter output, Dense section, int[] values)
+            throws JavaProtocolException {
         Map<Integer, Integer> palette = new LinkedHashMap<>();
         for (int index = 0; index < Java776Chunk.SECTION_BLOCKS; index++) {
             palette.putIfAbsent(section.blockStateIdAt(index), palette.size());
@@ -218,7 +226,6 @@ public final class Java776ChunkEncoder {
             return;
         }
 
-        int[] values = new int[Java776Chunk.SECTION_BLOCKS];
         if (palette.size() <= 1 << MAXIMUM_INDIRECT_BLOCK_BITS) {
             int bits = Math.max(MINIMUM_INDIRECT_BLOCK_BITS, bitsFor(palette.size()));
             output.writeByte(bits).writeVarInt(palette.size());
@@ -277,8 +284,8 @@ public final class Java776ChunkEncoder {
      * through the section list costs a division and a cast on every one of the hundred thousand
      * positions, several times per column, for a value that does not change while it is being read.
      */
-    private static int[] flatten(Column column, int height) {
-        int[] states = new int[height * HEIGHTMAP_COLUMNS];
+    private static int[] flatten(ChunkScratch scratch, Column column, int height) {
+        int[] states = scratch.states(height * HEIGHTMAP_COLUMNS);
         int minimumY = column.minimumY();
         for (int index = 0; index < column.sections().size(); index++) {
             Section section = column.sections().get(index);
@@ -319,13 +326,14 @@ public final class Java776ChunkEncoder {
      * <p>A side of a partial block that is full stops light crossing it.
      */
     private void writeLight(
-            JavaPacketWriter output, int[] states, int height, Java776Neighbourhood around)
+            JavaPacketWriter output, ColumnLight column, int[] states, int height,
+            Java776Neighbourhood around)
             throws JavaProtocolException {
         // Masks cover one section below and one above the column, so real section i is bit i + 1
         // (CHUNK-016).
         int sectionCount = height / 16;
         int lightSections = sectionCount + 2;
-        ColumnLight.Levels levels = ColumnLight.of(light, states, height, around);
+        ColumnLight.Levels levels = column.solve(light, states, height, around);
         byte[] sky = levels.sky();
         byte[] block = levels.block();
 

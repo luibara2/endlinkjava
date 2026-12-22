@@ -6,6 +6,7 @@ package org.endstone.endlinkjava.plugin;
 
 import io.netty.util.ReferenceCountUtil;
 import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
+import org.cloudburstmc.protocol.bedrock.packet.DisconnectPacket;
 import org.endstone.proxy.frontend.AuthenticatedFrontendIdentity;
 import org.endstone.proxy.frontend.FrontendAcceptor;
 import org.endstone.proxy.frontend.FrontendConnection;
@@ -21,6 +22,7 @@ import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
 import org.endstone.endlinkjava.auth.SessionVerificationRequest;
 import org.endstone.endlinkjava.auth.SessionVerifier;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776Text;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog.RegistryData;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
@@ -60,6 +62,7 @@ import java.net.SocketTimeoutException;
 import java.security.KeyPair;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -214,6 +217,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             tryDisconnect(closeReason);
         } catch (ClientLeftException left) {
             closeReason = left.getMessage();
+        } catch (FrontendRefusedException refused) {
+            closeReason = safeReason(refused.getMessage());
+            tryDisconnect(closeReason, shownReason(refused.getMessage()));
         } catch (JavaProtocolException | EOFException exception) {
             closeReason = protocolFaultMessage(exception);
             tryDisconnect(closeReason);
@@ -783,7 +789,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             Handshake handshake,
             AuthenticatedProfile profile,
             ClientSettings settings
-    ) throws JavaProtocolException {
+    ) throws IOException {
         // The player's own skin, twice over: signed, for the other Java players on this proxy to be
         // shown, and as pixels, for the Bedrock ones - who were shown a generated plain skin.
         List<ProfileProperty> properties = loginProfile(profile).properties();
@@ -802,7 +808,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         );
         FrontendOpenResult result = frontendAcceptor.open(request, new RelayFrontendTransport());
         if (result instanceof FrontendOpenResult.Rejected rejected) {
-            throw new JavaProtocolException("Endlink rejected the authenticated frontend: " + rejected.code());
+            throw new FrontendRefusedException(rejected.message());
         }
         FrontendConnection connection = ((FrontendOpenResult.Accepted) result).connection();
         boolean attached;
@@ -835,6 +841,14 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
     }
 
+    private static final class FrontendRefusedException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private FrontendRefusedException(String message) {
+            super(message);
+        }
+    }
+
     private static final class ClientLeftException extends EOFException {
         private static final long serialVersionUID = 1L;
 
@@ -851,7 +865,44 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         return decoder.decode(state.inbound(), frame);
     }
 
+    private static final long GOODBYE_MILLIS = 1_000;
+    private static final int MAX_SHOWN_REASON = 4_000;
+    private final AtomicBoolean leaving = new AtomicBoolean();
+
+    private static Java776Text shownReason(CharSequence reason) {
+        String text = reason == null || reason.toString().isBlank() ? "Disconnected" : reason.toString();
+        return BedrockChatText.convert(
+                text.length() > MAX_SHOWN_REASON ? text.substring(0, MAX_SHOWN_REASON) : text, null, List.of());
+    }
+
+    private void sayGoodbye(CharSequence reason) {
+        if (closed.get() || !leaving.compareAndSet(false, true)) {
+            return;
+        }
+        String logged = safeReason(reason);
+        try {
+            deadlineScheduler.schedule(() -> close(logged), GOODBYE_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException stopping) {
+            close(logged);
+            return;
+        }
+        Thread goodbye = new Thread(() -> {
+            try {
+                tryDisconnect(logged, shownReason(reason));
+                socket.shutdownOutput();
+            } catch (IOException | RuntimeException exception) {
+                close(logged);
+            }
+        }, "endlinkjava-goodbye");
+        goodbye.setDaemon(true);
+        goodbye.start();
+    }
+
     private void tryDisconnect(String reason) {
+        tryDisconnect(reason, null);
+    }
+
+    private void tryDisconnect(String reason, Java776Text shown) {
         JavaPacketStream stream = packets;
         if (stream == null || closed.get()) {
             return;
@@ -871,9 +922,11 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                         stream.writePacket(encoder.loginDisconnect(reason), PRE_AUTH_FRAME_BYTES);
                     }
                 } else if (phase == JavaConnectionPhase.CONFIGURATION) {
-                    stream.writePacket(encoder.configurationDisconnect(reason), FRAME_BYTES);
+                    stream.writePacket(shown == null ? encoder.configurationDisconnect(reason)
+                            : encoder.configurationDisconnect(shown), FRAME_BYTES);
                 } else if (phase == JavaConnectionPhase.PLAY) {
-                    stream.writePacket(encoder.playDisconnect(reason), FRAME_BYTES);
+                    stream.writePacket(shown == null ? encoder.playDisconnect(reason)
+                            : encoder.playDisconnect(shown), FRAME_BYTES);
                 }
             } catch (IOException | RuntimeException exception) {
                 // Closing the socket is the fail-closed fallback when a disconnect cannot be encoded.
@@ -1207,6 +1260,11 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final class RelayFrontendTransport implements FrontendTransport {
         @Override
         public void sendToFrontend(BedrockPacket packet) {
+            if (packet instanceof DisconnectPacket kick) {
+                sayGoodbye(kick.isMessageSkipped() ? null : kick.getKickMessage());
+                ReferenceCountUtil.release(packet);
+                return;
+            }
             JavaPlaySession play = playSession;
             if (play == null) {
                 // The backend can finish its own login before the Java client finishes
@@ -1229,7 +1287,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
         @Override
         public void disconnectFrontend(CharSequence reason) {
-            close(safeReason(reason));
+            sayGoodbye(reason);
         }
     }
 }

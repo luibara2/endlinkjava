@@ -336,6 +336,8 @@ public final class PluginTestMain {
         test("a client that never finishes configuration fails closed",
                 this::configurationNeverFinishes);
         test("movement and chat relay between the Java client and the backend", this::playRelay);
+        test("a kick shows the server's own words", this::kickReason);
+        test("the proxy's own goodbye and refusal are shown", this::proxyReason);
         test("untranslated play packets are tolerated, not fatal", this::playTolerance);
         test("the Bedrock client handshake runs and every packet it sends encodes",
                 this::bedrockClientHandshake);
@@ -3499,6 +3501,50 @@ public final class PluginTestMain {
                 .writeString("minecraft:brand", 256)
                 .writeString("vanilla", 128);
         return packet.toByteArray();
+    }
+
+    private void kickReason() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            org.cloudburstmc.protocol.bedrock.packet.DisconnectPacket kick =
+                    new org.cloudburstmc.protocol.bedrock.packet.DisconnectPacket();
+            kick.setKickMessage("\u00a7cYou have been banned!\n\u00a7fReason: \u00a7etesting");
+            acceptor.transport.get().sendToFrontend(kick);
+            acceptor.transport.get().disconnectFrontend("disconnect.closed");
+            String shown = goodbye(client);
+            check(shown.contains("You have been banned!") && shown.contains("testing"), "the ban text: " + shown);
+            check(shown.contains("red") && !shown.contains("\u00a7"), "the ban text keeps its colours: " + shown);
+            waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(3), "session retired");
+        }
+        equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the kick");
+    }
+
+    private static String goodbye(Client client) throws Exception {
+        for (int read = 0; read < 400; read++) {
+            JavaPacketReader packet = new JavaPacketReader(client.read(FRAME_BYTES));
+            if (packet.readVarInt() == 0x20) {
+                return new String(packet.readRemaining(), StandardCharsets.UTF_8);
+            }
+        }
+        throw new AssertionError("no disconnect packet");
+    }
+
+    private void proxyReason() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            acceptor.transport.get().disconnectFrontend("Removed by the proxy");
+            check(goodbye(client).contains("Removed by the proxy"), "the proxy's reason");
+        }
     }
 
     private void playRelay() throws Exception {

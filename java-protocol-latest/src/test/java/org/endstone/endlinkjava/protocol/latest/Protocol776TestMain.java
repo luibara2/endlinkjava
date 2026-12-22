@@ -115,6 +115,8 @@ public final class Protocol776TestMain {
         test("26.4's layouts", this::layouts778);
         test("dialog inputs and their answers", this::dialogInputs);
         test("light agrees with a plain flood fill", this::columnLight);
+        test("a column encodes the same whatever was encoded before it", this::reusedScratch);
+        test("encoding a column makes little more garbage than the packet itself", this::chunkGarbage);
         test("26.4's cancelled item use and shifted player actions", this::serverbound778);
         test("a 26.3 join writes its game modes the 26.3 way", this::joinGame777);
         test("a 26.3 entity position is a linear path with no delta", this::entityPositionSync777);
@@ -1881,12 +1883,121 @@ public final class Protocol776TestMain {
             for (int at = 0; at < own.length; at++) {
                 own[at] = around.at(at & 15, at >> 8, at >> 4 & 15);
             }
-            ColumnLight.Levels levels = ColumnLight.of(light, own, height, around);
+            ColumnLight.Levels levels = new ColumnLight().solve(light, own, height, around);
             byte[] sky = flood(light, around, height, true);
             byte[] block = flood(light, around, height, false);
             check(Arrays.equals(sky, levels.sky()), "sky light of world " + world);
             check(Arrays.equals(block, levels.block()), "block light of world " + world);
         }
+    }
+
+    private static Java776Chunk.Column scratchColumn(long seed, int sections, int filled, boolean lit)
+            throws Exception {
+        Java776Light light = Java776Light.load();
+        int lamp = 1;
+        while (light.emission(lamp) < 14) {
+            lamp++;
+        }
+        java.util.Random random = new java.util.Random(seed);
+        List<Java776Chunk.Section> list = new java.util.ArrayList<>();
+        for (int section = 0; section < sections; section++) {
+            if (section >= filled) {
+                list.add(new Java776Chunk.Uniform(0, 4));
+                continue;
+            }
+            int[] blocks = new int[Java776Chunk.SECTION_BLOCKS];
+            for (int at = 0; at < blocks.length; at++) {
+                blocks[at] = random.nextInt(3) == 0 ? 1 + random.nextInt(section % 2 == 0 ? 12 : 9_000) : 0;
+                if (lit && random.nextInt(200) == 0) {
+                    blocks[at] = lamp;
+                }
+            }
+            list.add(new Java776Chunk.Dense(blocks, 4));
+        }
+        return new Java776Chunk.Column((int) seed, 3, 0, list);
+    }
+
+    private void reusedScratch() throws Exception {
+        Java776Light light = Java776Light.load();
+        List<Java776Chunk.Column> columns = List.of(scratchColumn(1, 24, 20, true), scratchColumn(2, 4, 1, false),
+                scratchColumn(3, 16, 0, false), scratchColumn(4, 24, 3, false), scratchColumn(5, 8, 8, true));
+        for (JavaWireVersion version : List.of(JavaWireVersion.V776, JavaWireVersion.forProtocol(777).orElseThrow())) {
+            Java776ChunkEncoder encoder = new Java776ChunkEncoder(1 << 21, 0, 66, light);
+            encoder.useWire(version);
+            List<byte[]> chunks = new java.util.ArrayList<>();
+            List<byte[]> lights = new java.util.ArrayList<>();
+            for (Java776Chunk.Column column : columns) {
+                int height = column.sections().size() * 16;
+                int[] own = new int[height * 256];
+                for (int at = 0; at < own.length; at++) {
+                    Java776Chunk.Section section = column.sections().get(at >> 12);
+                    own[at] = section instanceof Java776Chunk.Dense dense ? dense.blockStateIdAt(at & 4_095) : 0;
+                }
+                ColumnLight.Levels fresh = new ColumnLight().solve(light, own, height, Java776Neighbourhood.NONE);
+                ColumnLight used = new ColumnLight();
+                used.solve(light, java.util.stream.IntStream.range(0, 384 * 256).map(at -> at % 7 == 0 ? 1 : 0)
+                        .toArray(), 384, Java776Neighbourhood.NONE);
+                ColumnLight.Levels again = used.solve(light, own, height, Java776Neighbourhood.NONE);
+                check(Arrays.equals(fresh.sky(), Arrays.copyOf(again.sky(), own.length)), "sky light after another column");
+                check(Arrays.equals(fresh.block(), Arrays.copyOf(again.block(), own.length)), "block light after another column");
+                chunks.add(encoder.levelChunkWithLight(column));
+                lights.add(encoder.lightUpdate(column, Java776Neighbourhood.NONE));
+            }
+            java.util.Random random = new java.util.Random(9);
+            for (int turn = 0; turn < 60; turn++) {
+                int at = random.nextInt(columns.size());
+                check(Arrays.equals(chunks.get(at), encoder.levelChunkWithLight(columns.get(at))), "column " + at);
+                check(Arrays.equals(lights.get(at), encoder.lightUpdate(columns.get(at), Java776Neighbourhood.NONE)),
+                        "light of column " + at);
+            }
+            List<java.util.concurrent.CompletableFuture<Boolean>> workers = new java.util.ArrayList<>();
+            for (int worker = 0; worker < 6; worker++) {
+                int first = worker;
+                workers.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        for (int turn = 0; turn < 20; turn++) {
+                            int at = (first + turn) % columns.size();
+                            if (!Arrays.equals(chunks.get(at), encoder.levelChunkWithLight(columns.get(at)))) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    } catch (JavaProtocolException exception) {
+                        throw new IllegalStateException(exception);
+                    }
+                }));
+            }
+            for (java.util.concurrent.CompletableFuture<Boolean> worker : workers) {
+                check(worker.get(), "columns encoded at the same time");
+            }
+            Java776ChunkEncoder small = new Java776ChunkEncoder(20_000, 0, 66, light);
+            small.useWire(version);
+            boolean refused = false;
+            try {
+                small.levelChunkWithLight(columns.get(0));
+            } catch (JavaProtocolException expected) {
+                refused = true;
+            }
+            check(refused, "a column over the budget is refused");
+            check(Arrays.equals(chunks.get(0), encoder.levelChunkWithLight(columns.get(0))), "a column after a refused one");
+        }
+    }
+
+    private void chunkGarbage() throws Exception {
+        Java776Chunk.Column column = scratchColumn(1, 24, 6, true);
+        Java776ChunkEncoder encoder = new Java776ChunkEncoder(1 << 21, 0, 66, Java776Light.load());
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long bytes = 0;
+        for (int turn = 0; turn < 20; turn++) {
+            encoder.lightUpdate(column, Java776Neighbourhood.NONE);
+        }
+        long before = threads.getCurrentThreadAllocatedBytes();
+        for (int turn = 0; turn < 50; turn++) {
+            bytes += encoder.lightUpdate(column, Java776Neighbourhood.NONE).length;
+        }
+        long made = threads.getCurrentThreadAllocatedBytes() - before;
+        check(made < bytes * 3 / 2, "light updates of " + bytes + " bytes made " + made + " bytes of garbage");
     }
 
     private static byte[] flood(Java776Light light, Java776Neighbourhood around, int height, boolean sky) {

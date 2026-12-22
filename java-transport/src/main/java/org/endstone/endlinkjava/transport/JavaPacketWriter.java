@@ -13,7 +13,9 @@ import java.util.UUID;
 public final class JavaPacketWriter {
     private static final int DEFAULT_INITIAL_CAPACITY = 64;
 
-    private final int maxBytes;
+    private static final int LARGEST_KEPT_BUFFER = 1 << 20;
+
+    private int maxBytes;
     private byte[] data;
     private int size;
 
@@ -27,6 +29,18 @@ public final class JavaPacketWriter {
 
     public int size() {
         return size;
+    }
+
+    public JavaPacketWriter reset(int maxBytes) {
+        if (maxBytes < 1) {
+            throw new IllegalArgumentException("maxBytes must be positive");
+        }
+        this.maxBytes = maxBytes;
+        if (data.length > Math.min(maxBytes, LARGEST_KEPT_BUFFER)) {
+            data = new byte[Math.min(DEFAULT_INITIAL_CAPACITY, maxBytes)];
+        }
+        size = 0;
+        return this;
     }
 
     public JavaPacketWriter writeByte(int value) throws JavaProtocolException {
@@ -136,6 +150,18 @@ public final class JavaPacketWriter {
         ensureCapacity(value.length);
         System.arraycopy(value, 0, data, size, value.length);
         size += value.length;
+        return this;
+    }
+
+    public JavaPacketWriter writePrefixed(JavaPacketWriter value) throws JavaProtocolException {
+        Objects.requireNonNull(value, "value");
+        if (value == this) {
+            throw new IllegalArgumentException("A writer cannot be written into itself");
+        }
+        writeVarInt(value.size);
+        ensureCapacity(value.size);
+        System.arraycopy(value.data, 0, data, size, value.size);
+        size += value.size;
         return this;
     }
 
