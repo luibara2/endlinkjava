@@ -11232,7 +11232,7 @@ final class JavaPlaySession {
                         javaStateAt(at.getX(), at.getY(), at.getZ()), System.nanoTime())
                 .ifPresent(motion -> sendBlockEvent(at, motion.action(), motion.direction()));
         int runtimeId = bedrockIdAt(at.getX(), at.getY(), at.getZ());
-        if (runtimeId != 0) {
+        if (runtimeId != 0 && javaStateAt(at.getX(), at.getY(), at.getZ()) != airStateId) {
             writeBlockUpdate(at.getX(), at.getY(), at.getZ(), runtimeId);
         }
         sendBlockEntityData(at.getX(), at.getY(), at.getZ());

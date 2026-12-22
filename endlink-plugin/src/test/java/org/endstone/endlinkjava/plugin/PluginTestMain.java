@@ -298,6 +298,7 @@ public final class PluginTestMain {
         test("a cartography table makes its result", MenuTests::cartography);
         test("a loom weaves the chosen pattern", MenuTests::loom);
         test("a banner in a slot keeps its patterns", MenuTests::bannerItems);
+        test("a placed banner keeps its colour", this::placedBanner);
         test("redstone and copper text is coloured, not crossed out", MenuTests::materialColours);
         test("a beacon is levelled and paid", MenuTests::beacon);
         test("a mount shows its own inventory", MenuTests::horse);
@@ -8267,6 +8268,50 @@ public final class PluginTestMain {
                 seen.readLong();
                 equal(flooded[step], seen.readVarInt(), "a block put into water, step " + step);
             }
+        });
+    }
+
+    private void placedBanner() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        Java776Facts facts = Java776Facts.load();
+        int air = facts.requireBlockStateId("minecraft:air");
+        int stone = facts.requireBlockStateId("minecraft:stone");
+        int airId = -1;
+        int stoneId = -1;
+        int bannerId = -1;
+        for (int id = 1; id < 16_000; id++) {
+            int state = mapping.javaState(id, false);
+            airId = state == air ? id : airId;
+            stoneId = state == stone ? id : stoneId;
+            bannerId = state == 12_927 ? id : bannerId;
+        }
+        int[] before = {stoneId, airId};
+        int banner = bannerId;
+        whileJoined((acceptor, client) -> {
+            offerColumn(acceptor, 0, 0);
+            answerColumn(acceptor, awaitColumnRequest(acceptor, 0, 0), SubChunkRequestResult.SUCCESS_ALL_AIR);
+            readUntil(client, 0x2d);
+            for (int id : before) {
+                UpdateBlockPacket update = new UpdateBlockPacket();
+                update.setBlockPosition(Vector3i.from(5, 70, 5));
+                update.setDefinition(bedrockBlock(id));
+                acceptor.transport.get().sendToFrontend(update);
+                readUntil(client, 0x08);
+            }
+            client.send(stopDestroyBlock(5, 70, 5, 3), FRAME_BYTES);
+            Thread.sleep(100);
+            org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket data =
+                    new org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket();
+            data.setBlockPosition(Vector3i.from(5, 70, 5));
+            data.setData(NbtMap.builder().putString("id", "Banner").putInt("Base", 1).build());
+            acceptor.transport.get().sendToFrontend(data);
+            UpdateBlockPacket placed = new UpdateBlockPacket();
+            placed.setBlockPosition(Vector3i.from(5, 70, 5));
+            placed.setDefinition(bedrockBlock(banner));
+            acceptor.transport.get().sendToFrontend(placed);
+            JavaPacketReader seen = new JavaPacketReader(readUntil(client, 0x08));
+            seen.readLong();
+            equal(13_151, seen.readVarInt(), "the colour that came before the banner itself is kept");
         });
     }
 
