@@ -80,7 +80,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     // limiter, both checked before any allocation or inflate; this stays as a third, looser layer.
     private static final int EXPANSION_RATIO = 1_024;
     private static final int FRAME_RATE = 200;
-    private static final int FRAME_BURST = 400;
+    private static final int FRAME_BURST = 1_200;
     private static final long BYTE_RATE = 2L * 1_024 * 1_024;
     private static final long BYTE_BURST = 4L * 1_024 * 1_024;
     private static final int MAX_CONFIGURATION_PACKETS = 16;
