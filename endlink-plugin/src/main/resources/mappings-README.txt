@@ -41,6 +41,18 @@ An entity-scale line exists because Java will not take an element more than two 
 model larger than that is written divided down and grown back here; if you built the model yourself
 and it already fits, leave the line out.
 
+A screen line redraws one container for a resource pack that gives it a layout of its own. The title is
+the exact name the backend gives the container, section signs included. Slots names the backend slot
+drawn in each square of a nine-wide chest, row by row, with - for a square that is no slot. The name,
+its colour, and a background of glyphs in a font from one of your packs are optional:
+
+    screen.press.title = §p§r§e§s§s
+    screen.press.slots = 0 - - - - - - - 1
+    screen.press.name = Press
+    screen.press.colour = #404040
+    screen.press.font = decor:screens
+    screen.press.glyphs = \ue000\ue001
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

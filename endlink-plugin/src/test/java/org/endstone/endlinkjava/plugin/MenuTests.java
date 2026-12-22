@@ -52,6 +52,41 @@ final class MenuTests {
         check(BedrockMenuCraft.beaconBases(BedrockBlockMapping.load()).size() == 5, "five base blocks");
     }
 
+    static void screen() throws Exception {
+        java.util.Map<String, String> values = new java.util.HashMap<>(java.util.Map.of(
+                "screen.press.title", "\u00a7p\u00a7r",
+                "screen.press.slots", "1 2 3 4 5 6 7 - - 8 9 10 11 12 13 14 - 0 15 16 17 18 19 20 21 - -",
+                "screen.press.name", "Press", "screen.press.font", "decor:screens",
+                "screen.press.glyphs", "\\ue000\\ue001"));
+        check(BedrockScreen.find(values, "Press", 22) == null, "only the exact title is redrawn");
+        check(BedrockScreen.find(values, "\u00a7p\u00a7r", 27) == null, "and only at the size it describes");
+        BedrockScreen press = BedrockScreen.find(values, "\u00a7p\u00a7r", 22);
+        check(press != null && press.glyphs().equals("\ue000\ue001"), "the glyphs are read as characters");
+        check(new String(press.title(true).toNbt(), java.nio.charset.StandardCharsets.ISO_8859_1).contains("decor:screens"),
+                "the pack's font draws the background");
+        check(!new String(press.title(false).toNbt(), java.nio.charset.StandardCharsets.ISO_8859_1)
+                .contains("decor:screens"), "and is never named to a client without the pack");
+        Java776Facts facts = Java776Facts.load();
+        BedrockContainerWindow window = BedrockContainerWindow.openScreen(3, 3, ContainerType.CONTAINER,
+                press, true, facts, new BedrockInventory(facts)).orElseThrow();
+        check(window.slotCount() == 27 + 36, "three rows");
+        check(window.slotAddress(17).orElseThrow().slot() == 0, "backend slot 0 sits apart at the right");
+        check(window.windowSlotOfContentIndex(1).orElseThrow() == 0, "slot 1 comes first");
+        check(window.windowSlotOfContentIndex(21).orElseThrow() == 24, "slot 21 ends the third row");
+        for (int blank : new int[] {7, 8, 16, 25, 26}) {
+            check(window.slotAddress(blank).isEmpty(), "nothing can be put in square " + blank);
+        }
+        check(window.firstFreeSlot(java.util.Set.of()).orElseThrow() == 17, "a quick move fills backend slot 0 first");
+        window.set(17, item("minecraft:stone", 1));
+        for (int content = 1; content <= 7; content++) {
+            window.set(window.windowSlotOfContentIndex(content).orElseThrow(), item("minecraft:stone", 1));
+        }
+        check(window.firstFreeSlot(java.util.Set.of()).orElseThrow() == 9, "and steps over the blank squares");
+        check(window.firstFreeSlot(java.util.Set.of(9)).orElseThrow() == 10, "and over what the click already filled");
+        values.put("screen.press.slots", "0 1 1 - - - - - -");
+        check(BedrockScreen.find(values, "\u00a7p\u00a7r", 2) == null, "a slot drawn twice is refused");
+    }
+
     static void horse() throws Exception {
         org.cloudburstmc.nbt.NbtMap saddle = org.cloudburstmc.nbt.NbtMap.builder()
                 .putInt("slotNumber", 0)

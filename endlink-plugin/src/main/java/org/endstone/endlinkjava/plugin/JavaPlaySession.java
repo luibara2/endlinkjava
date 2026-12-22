@@ -757,6 +757,10 @@ final class JavaPlaySession {
     private final Set<String> pushedServedPackUrls = ConcurrentHashMap.newKeySet();
     /** Which pack the fonts are in, so another pack's answer is not read as an answer about it. */
     private volatile UUID shippedPackId;
+
+    private final Set<UUID> servedPacksMissing = ConcurrentHashMap.newKeySet();
+
+    private volatile boolean servedPackMissing;
     /**
      * Whether this client has said the operator's pack is loaded and its fonts are live.
      *
@@ -846,6 +850,8 @@ final class JavaPlaySession {
     private boolean backendInventoryOpen;
     /** Whether that packet is still owed to the host, which is never sent under the lock. */
     private boolean openInventoryOwed;
+
+    private int backendInventoryWindowId = ContainerId.INVENTORY;
     /**
      * When the Java client last changed its own inventory on its own authority, or zero.
      *
@@ -962,7 +968,7 @@ final class JavaPlaySession {
 
     /** A backend container waiting for the contents that say how big it is. */
     private record PendingContainer(int bedrockContainerId, ContainerType type,
-            BedrockContainerWindow.Chestlike block, long openedAt) {
+            BedrockContainerWindow.Chestlike block, String title, long openedAt) {
     }
     /**
      * The chunk the Java client has been told to keep its world around, packed x and z.
@@ -1330,6 +1336,12 @@ final class JavaPlaySession {
         if (ours == null || !ours.equals(status.packId())) {
             // An answer about a pack of the operator's own. It may carry anything at all and it
             // says nothing about whether the fonts are there.
+            if (status.action() == Java776Packets.ResourcePackStatus.SUCCESSFULLY_LOADED) {
+                servedPacksMissing.remove(status.packId());
+            } else if (status.action() == 1 || status.action() == 2 || status.action() > 4) {
+                servedPacksMissing.add(status.packId());
+            }
+            servedPackMissing = !servedPacksMissing.isEmpty();
             return;
         }
         boolean loaded =
@@ -6864,6 +6876,7 @@ final class JavaPlaySession {
         Vector3f position = feet == null ? null
                 : Vector3f.from(feet.getX(), feet.getY() + BEDROCK_EYE_HEIGHT + 0.001F, feet.getZ());
         arrivingInBackendWorld = change.getDimension() == handshake.dimension();
+        closeBackendInventoryIfOpen();
         try {
             enterWorld(target, position);
         } catch (IOException | RuntimeException exception) {
@@ -7450,6 +7463,17 @@ final class JavaPlaySession {
         // player clicks and nothing happens.
         logOnce("container kind " + packet.getType(),
                 "was shown a backend container of kind " + packet.getType());
+        if (packet.getType() == ContainerType.INVENTORY) {
+            boolean closedMeanwhile;
+            synchronized (bedrockLock) {
+                closedMeanwhile = !backendInventoryOpen;
+                backendInventoryWindowId = closedMeanwhile ? ContainerId.INVENTORY : containerId;
+            }
+            if (closedMeanwhile) {
+                closeBackendInventory(containerId);
+            }
+            return;
+        }
         synchronized (bedrockLock) {
             if (openWindow != null && openWindow.bedrockContainerId() == containerId
                     && openWindow.combiner() != null
@@ -7480,7 +7504,8 @@ final class JavaPlaySession {
                 beaconAt = packet.getBlockPosition();
             }
             pendingContainer = new PendingContainer(containerId, packet.getType(),
-                    chestlikeAt(packet.getBlockPosition()), System.nanoTime());
+                    chestlikeAt(packet.getBlockPosition()),
+                    containerEntityNameLocked(packet.getUniqueEntityId()), System.nanoTime());
         }
         int fixedSize = stationSize(packet.getType());
         if (fixedSize > 0) {
@@ -7491,6 +7516,11 @@ final class JavaPlaySession {
     }
 
     private static final long STATION_OPEN_GRACE_MILLIS = 200;
+
+    private String containerEntityNameLocked(long uniqueEntityId) {
+        BedrockEntityTracker.Tracked holder = entities.byUniqueId(uniqueEntityId);
+        return holder == null ? null : holder.appearance().name();
+    }
 
     private void openStationWithoutContents(int containerId, int size) {
         synchronized (bedrockLock) {
@@ -7731,9 +7761,14 @@ final class JavaPlaySession {
             } else if (pending != null && pending.bedrockContainerId() == containerId) {
                 pendingContainer = null;
                 pendingType = pending.type();
-                Optional<BedrockContainerWindow> opened = BedrockContainerWindow.open(
-                        containerId, javaWindowIdFor(containerId), pending.type(), contents.size(),
-                        pending.block(), facts, inventory);
+                BedrockScreen screen = pending.type() == ContainerType.CONTAINER
+                        ? content.screen(pending.title(), contents.size()) : null;
+                Optional<BedrockContainerWindow> opened = screen != null
+                        ? BedrockContainerWindow.openScreen(containerId, javaWindowIdFor(containerId),
+                                pending.type(), screen, !servedPackMissing, facts, inventory)
+                        : BedrockContainerWindow.open(
+                                containerId, javaWindowIdFor(containerId), pending.type(),
+                                contents.size(), pending.block(), facts, inventory);
                 if (opened.isEmpty()) {
                     unmodelled = true;
                     window = null;
@@ -8006,6 +8041,11 @@ final class JavaPlaySession {
     private void onBackendContainerClose(ContainerClosePacket packet) {
         int containerId = packet.getId();
         synchronized (bedrockLock) {
+            if (containerId != ContainerId.INVENTORY && containerId == backendInventoryWindowId) {
+                backendInventoryWindowId = ContainerId.INVENTORY;
+                backendInventoryOpen = false;
+                return;
+            }
             PendingContainer pending = pendingContainer;
             if (pending != null && pending.bedrockContainerId() == containerId) {
                 // Closed before its contents ever arrived, so nothing was ever drawn.
@@ -9187,6 +9227,13 @@ final class JavaPlaySession {
                             : new ItemStack(claimed.itemId(), claimed.count()));
                 }
                 continue;
+            }
+            if (click.kind() == Java776Packets.ContainerClickKind.QUICK_MOVE
+                    && window instanceof BedrockContainerWindow container && container.rearranged()
+                    && slot < container.size() && !isHeld(container.rawItem(slot))
+                    && !stackOf(changed.stack()).isEmpty()) {
+                itemRequestsMovedSomething = true;
+                slot = container.firstFreeSlot(after.keySet()).orElse(slot);
             }
             before.put(slot, stackOfLocked(window, slot));
             after.put(slot, stackOf(changed.stack()));
@@ -12340,17 +12387,32 @@ final class JavaPlaySession {
         if (backendInventoryOpen && returnBeforeClosing(inventory)) {
             sendWholeInventory();
         }
-        boolean wasOpen;
         synchronized (bedrockLock) {
-            wasOpen = backendInventoryOpen;
-            backendInventoryOpen = false;
             inventory.holdOnCursor(null);
         }
-        if (!wasOpen || !frontend.isOpen()) {
+        closeBackendInventoryIfOpen();
+    }
+
+    private void closeBackendInventoryIfOpen() {
+        boolean wasOpen;
+        int windowId;
+        synchronized (bedrockLock) {
+            wasOpen = backendInventoryOpen;
+            windowId = backendInventoryWindowId;
+            backendInventoryOpen = false;
+            backendInventoryWindowId = ContainerId.INVENTORY;
+        }
+        if (wasOpen) {
+            closeBackendInventory(windowId);
+        }
+    }
+
+    private void closeBackendInventory(int windowId) {
+        if (!frontend.isOpen()) {
             return;
         }
         ContainerClosePacket closed = new ContainerClosePacket();
-        closed.setId((byte) ContainerId.INVENTORY);
+        closed.setId((byte) windowId);
         closed.setServerInitiated(false);
         closed.setType(ContainerType.INVENTORY);
         frontend.sendToProxy(closed);

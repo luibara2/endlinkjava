@@ -662,6 +662,47 @@ final class BedrockContainerWindow implements JavaWindow {
                 WORKBENCH_GRID));
     }
 
+    static Optional<BedrockContainerWindow> openScreen(int bedrockContainerId, int javaWindowId,
+            ContainerType type, BedrockScreen screen, boolean packsLoaded, Java776Facts facts,
+            BedrockInventory player) {
+        int[] slots = screen.contentSlots();
+        OptionalInt menuId = facts.menuId("minecraft:generic_9x" + slots.length / 9);
+        if (menuId.isEmpty()) {
+            return Optional.empty();
+        }
+        Address[] layout = new Address[slots.length];
+        for (int slot = 0; slot < slots.length; slot++) {
+            layout[slot] = slots[slot] == BedrockScreen.BLANK
+                    ? Address.drawnOnly(Address.NOT_SENT)
+                    : new Address(ContainerSlotType.LEVEL_ENTITY, slots[slot], slots[slot]);
+        }
+        BedrockContainerWindow window = new BedrockContainerWindow(bedrockContainerId, type, javaWindowId,
+                layout, menuId.getAsInt(), WindowData.NONE, null, screen.title(packsLoaded), player, null);
+        window.rearranged = true;
+        return Optional.of(window);
+    }
+
+    private boolean rearranged;
+
+    boolean rearranged() {
+        return rearranged;
+    }
+
+    OptionalInt firstFreeSlot(java.util.Set<Integer> taken) {
+        int best = -1;
+        for (int slot = 0; slot < layout.length; slot++) {
+            ItemData held = raw[slot];
+            if (!layout[slot].sent() || taken.contains(slot)
+                    || held != null && !held.isNull() && held.getCount() > 0) {
+                continue;
+            }
+            if (best < 0 || layout[slot].contentIndex() < layout[best].contentIndex()) {
+                best = slot;
+            }
+        }
+        return best < 0 ? OptionalInt.empty() : OptionalInt.of(best);
+    }
+
     static Optional<BedrockContainerWindow> openStonecutter(
             int bedrockContainerId, int javaWindowId, Java776Facts facts, BedrockInventory player) {
         OptionalInt menuId = facts.menuId("minecraft:stonecutter");

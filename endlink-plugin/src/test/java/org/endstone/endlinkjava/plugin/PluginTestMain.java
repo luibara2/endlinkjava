@@ -296,6 +296,7 @@ public final class PluginTestMain {
         test("a loom weaves the chosen pattern", MenuTests::loom);
         test("a beacon is levelled and paid", MenuTests::beacon);
         test("a mount shows its own inventory", MenuTests::horse);
+        test("a container is laid out the way its pack draws it", MenuTests::screen);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
         test("tripwire, chorus, kelp and snowy grass take their neighbours' shape", BlockShapesTests::otherShapes);
@@ -6270,6 +6271,27 @@ public final class PluginTestMain {
             }
             equal(0, window.readVarInt(), "with nothing on the cursor");
             window.requireFullyRead();
+
+            ContainerOpenPacket own = new ContainerOpenPacket();
+            own.setId((byte) 7);
+            own.setType(ContainerType.INVENTORY);
+            own.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.ZERO);
+            acceptor.transport.get().sendToFrontend(own);
+            Thread.sleep(100);
+            client.send(new JavaPacketWriter(4).writeVarInt(0x13).writeVarInt(0).toByteArray(), FRAME_BYTES);
+            equal(7, (int) awaitPacket(acceptor,
+                    org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
+                    "closing the inventory reaches the backend").getId(),
+                    "under the id the backend opened it with, or it never opens another container");
+            ContainerOpenPacket late = new ContainerOpenPacket();
+            late.setId((byte) 8);
+            late.setType(ContainerType.INVENTORY);
+            late.setBlockPosition(org.cloudburstmc.math.vector.Vector3i.ZERO);
+            acceptor.transport.get().sendToFrontend(late);
+            equal(8, (int) awaitPacket(acceptor,
+                    org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
+                    "an inventory opened after the player closed theirs is closed again").getId(),
+                    "under its own id");
         }
     }
 
