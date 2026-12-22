@@ -211,6 +211,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         } catch (AuthenticationException exception) {
             closeReason = authenticationMessage(exception.reason());
             tryDisconnect(closeReason);
+        } catch (ClientLeftException left) {
+            closeReason = left.getMessage();
         } catch (JavaProtocolException | EOFException exception) {
             closeReason = protocolFaultMessage(exception);
             tryDisconnect(closeReason);
@@ -829,10 +831,18 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         }
     }
 
+    private static final class ClientLeftException extends EOFException {
+        private static final long serialVersionUID = 1L;
+
+        private ClientLeftException() {
+            super("Java client left");
+        }
+    }
+
     private DecodedServerbound readDecoded(int maximumFrameBytes) throws IOException {
         byte[] frame = packets.readPacket(maximumFrameBytes, admission);
         if (frame == null) {
-            throw new EOFException("Java connection ended before the next required packet");
+            throw new ClientLeftException();
         }
         return decoder.decode(state.inbound(), frame);
     }

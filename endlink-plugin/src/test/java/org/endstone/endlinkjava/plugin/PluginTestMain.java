@@ -1430,7 +1430,7 @@ public final class PluginTestMain {
             try {
                 byte[] last = client.readOrNull(FRAME_BYTES);
                 if (last != null) {
-                    equal(0x02, new JavaPacketReader(last).readVarInt(), "only a disconnect may precede the close");
+                    equal(0x20, new JavaPacketReader(last).readVarInt(), "only a play disconnect may precede the close");
                     equal(null, client.readOrNull(FRAME_BYTES), "and nothing follows it");
                 }
             } catch (SocketTimeoutException exception) {

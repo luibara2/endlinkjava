@@ -311,7 +311,9 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
         if (keyPair != null) {
             try {
                 keyPair.getPrivate().destroy();
-            } catch (DestroyFailedException | RuntimeException exception) {
+            } catch (DestroyFailedException unsupported) {
+                keyPair = null;
+            } catch (RuntimeException exception) {
                 logCleanupFailure("login private key", exception);
             }
         }
