@@ -10664,8 +10664,10 @@ final class JavaPlaySession {
             }
             synchronized (sentColumns) {
                 SentColumn sent = sentColumns.get(columnKey(chunkOf(x), chunkOf(z)));
-                if (sent == null || !facts.blockStates().isWaterlogged(sent.get(local >> 4,
-                        ColumnNeighbourhood.index(x & 15, local, z & 15), airStateId))) {
+                int held = sent == null ? airStateId : sent.get(local >> 4,
+                        ColumnNeighbourhood.index(x & 15, local, z & 15), airStateId);
+                boolean flooded = held == waterStateId && state != airStateId;
+                if (!flooded && !facts.blockStates().isWaterlogged(held)) {
                     return facts.blockStates().dry(state);
                 }
             }

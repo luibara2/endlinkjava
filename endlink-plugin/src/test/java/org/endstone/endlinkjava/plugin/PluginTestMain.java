@@ -7675,10 +7675,11 @@ public final class PluginTestMain {
         }
         int first = holders.get(0);
         int second = holders.get(1);
-        int[][] steps = {{0, first}, {1, waterId}, {0, second}, {1, airId}};
+        int[][] steps = {{0, first}, {1, waterId}, {0, second}, {1, airId}, {0, waterId}, {0, airId}};
+        int[][] flood = {{0, waterId}, {0, first}, {0, waterId}, {0, airId}};
         int[] wanted = {mapping.javaState(first, false),
                 facts.blockStates().waterlogged(mapping.javaState(first, false)),
-                facts.blockStates().waterlogged(mapping.javaState(second, false)), mapping.javaState(second, false)};
+                facts.blockStates().waterlogged(mapping.javaState(second, false)), mapping.javaState(second, false), water, air};
         whileJoined((acceptor, client) -> {
             offerColumn(acceptor, 0, 0);
             answerColumn(acceptor, awaitColumnRequest(acceptor, 0, 0), SubChunkRequestResult.SUCCESS_ALL_AIR);
@@ -7692,6 +7693,17 @@ public final class PluginTestMain {
                 JavaPacketReader seen = new JavaPacketReader(readUntil(client, 0x08));
                 seen.readLong();
                 equal(wanted[step], seen.readVarInt(), "the block after step " + step);
+            }
+            int[] flooded = {water, facts.blockStates().waterlogged(mapping.javaState(flood[1][1], false)), water, air};
+            for (int step = 0; step < flood.length; step++) {
+                UpdateBlockPacket update = new UpdateBlockPacket();
+                update.setBlockPosition(Vector3i.from(7, 70, 7));
+                update.setDataLayer(flood[step][0]);
+                update.setDefinition(bedrockBlock(flood[step][1]));
+                acceptor.transport.get().sendToFrontend(update);
+                JavaPacketReader seen = new JavaPacketReader(readUntil(client, 0x08));
+                seen.readLong();
+                equal(flooded[step], seen.readVarInt(), "a block put into water, step " + step);
             }
         });
     }
