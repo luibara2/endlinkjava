@@ -259,6 +259,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     loginKeyPair,
                     sessionVerifier,
                     allowlist,
+                    JavaServerIcon.load(context.dataFolder(), context::info),
                     context::info
             );
             newListener.start();

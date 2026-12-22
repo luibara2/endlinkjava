@@ -818,6 +818,35 @@ public final class PluginTestMain {
                 "a turn past a whole one is the same turn");
     }
 
+    private void serverIcon(Path directory, EndlinkJavaConfig config) throws Exception {
+        List<String> said = new java.util.ArrayList<>();
+        check(JavaServerIcon.load(directory, said::add) == null && said.isEmpty(), "no icon file is no complaint");
+        Path file = directory.resolve(JavaServerIcon.FILE_NAME);
+        try {
+            Files.writeString(file, "not a picture");
+            check(JavaServerIcon.load(directory, said::add) == null && said.size() == 1, "only a PNG is an icon");
+            java.io.ByteArrayOutputStream wrong = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(32, 64, 1), "png", wrong);
+            Files.write(file, wrong.toByteArray());
+            check(JavaServerIcon.load(directory, said::add) == null && said.get(1).contains("32x64"), "only 64x64");
+            java.io.ByteArrayOutputStream right = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(64, 64, 1), "png", right);
+            byte[] largest = java.util.Arrays.copyOf(right.toByteArray(), JavaServerIcon.MAXIMUM_BYTES);
+            Files.write(file, largest);
+            String icon = JavaServerIcon.load(directory, said::add);
+            JavaPacketReader status = new JavaPacketReader(new Java776ClientboundEncoder(UNCOMPRESSED_BYTES)
+                    .statusResponse(new Java776ClientboundEncoder.StatusSnapshot(
+                            config.statusDescription(), config.maximumPlayers(), 0, icon)));
+            status.readVarInt();
+            check(status.readString(32_767).contains("\"favicon\":\"data:image/png;base64,iVBOR"),
+                    "the largest icon beside the largest description still fits what a client reads");
+            Files.write(file, new byte[JavaServerIcon.MAXIMUM_BYTES + 1]);
+            check(JavaServerIcon.load(directory, said::add) == null, "a larger file is refused");
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     private void defaultConfig() throws Exception {
         Path directory = Files.createTempDirectory("endlinkjava-config-test-");
         try {
@@ -843,6 +872,7 @@ public final class PluginTestMain {
             );
             check(encodedStatus.length < PRE_AUTH_FRAME_BYTES,
                     "largest configured escaped status fits the pre-auth frame cap");
+            serverIcon(directory, escapedStatus);
             expectThrows(
                     IllegalArgumentException.class,
                     () -> testConfig(

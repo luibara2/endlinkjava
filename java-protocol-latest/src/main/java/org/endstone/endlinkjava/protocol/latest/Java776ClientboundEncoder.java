@@ -3978,7 +3978,8 @@ public final class Java776ClientboundEncoder {
                 + "},\"players\":{\"max\":" + status.maximumPlayers()
                 + ",\"online\":" + status.onlinePlayers()
                 + "},\"description\":{\"text\":\"" + jsonEscape(status.description())
-                + "\"},\"enforcesSecureChat\":false}";
+                + "\"}" + (status.icon() == null ? "" : ",\"favicon\":\"" + jsonEscape(status.icon()) + "\"")
+                + ",\"enforcesSecureChat\":false}";
     }
 
     private static String plainTextJson(String reason) {
@@ -4060,7 +4061,11 @@ public final class Java776ClientboundEncoder {
         }
     }
 
-    public record StatusSnapshot(String description, int maximumPlayers, int onlinePlayers) {
+    public record StatusSnapshot(String description, int maximumPlayers, int onlinePlayers, String icon) {
+        public StatusSnapshot(String description, int maximumPlayers, int onlinePlayers) {
+            this(description, maximumPlayers, onlinePlayers, null);
+        }
+
         public StatusSnapshot {
             Objects.requireNonNull(description, "description");
             if (description.length() > 4096 || description.chars().anyMatch(character -> character == 0)) {

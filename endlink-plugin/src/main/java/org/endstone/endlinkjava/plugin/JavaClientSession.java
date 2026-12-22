@@ -75,6 +75,7 @@ import javax.crypto.SecretKey;
 /** One stateful Java TCP login, tied to exactly one authenticated Endlink frontend session. */
 final class JavaClientSession implements Runnable, AutoCloseable {
     private static final int PRE_AUTH_FRAME_BYTES = 8_192;
+    private static final int STATUS_FRAME_BYTES = 128 * 1024;
     private static final int FRAME_BYTES = 1_048_576;
     static final int UNCOMPRESSED_BYTES = 1_048_576;
     // Legitimate chunk data compresses far better than 64:1 - a column of uniform sections and
@@ -98,6 +99,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final KeyPair loginKeyPair;
     private final SessionVerifier sessionVerifier;
     private final JavaAllowlist allowlist;
+    private final String serverIcon;
     private final AuthenticationAdmission authenticationAdmission;
     private final IntSupplier activeConnections;
     private final ScheduledExecutorService deadlineScheduler;
@@ -150,6 +152,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             KeyPair loginKeyPair,
             SessionVerifier sessionVerifier,
             JavaAllowlist allowlist,
+            String serverIcon,
             AuthenticationAdmission authenticationAdmission,
             IntSupplier activeConnections,
             ScheduledExecutorService deadlineScheduler,
@@ -162,6 +165,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         this.loginKeyPair = java.util.Objects.requireNonNull(loginKeyPair, "loginKeyPair");
         this.sessionVerifier = java.util.Objects.requireNonNull(sessionVerifier, "sessionVerifier");
         this.allowlist = allowlist;
+        this.serverIcon = serverIcon;
         this.authenticationAdmission = java.util.Objects.requireNonNull(
                 authenticationAdmission,
                 "authenticationAdmission"
@@ -253,9 +257,10 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 encoder.statusResponse(new Java776ClientboundEncoder.StatusSnapshot(
                         config.statusDescription(),
                         config.maximumPlayers(),
-                        Math.min(activeConnections.getAsInt(), config.maximumPlayers())
+                        Math.min(activeConnections.getAsInt(), config.maximumPlayers()),
+                        serverIcon
                 )),
-                PRE_AUTH_FRAME_BYTES
+                STATUS_FRAME_BYTES
         );
 
         byte[] pingFrame = packets.readPacket(PRE_AUTH_FRAME_BYTES, admission);
