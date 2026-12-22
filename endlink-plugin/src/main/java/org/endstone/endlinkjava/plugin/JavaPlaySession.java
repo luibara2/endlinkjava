@@ -2903,6 +2903,7 @@ final class JavaPlaySession {
             settlePredictedInventory();
             settleDeath();
             settleHeldAck();
+            putBack(brokenGround.due(System.nanoTime()));
             settlePistons();
             settleEmptyFrameBreak();
             settleTimedBreak();
@@ -3116,6 +3117,7 @@ final class JavaPlaySession {
             onGround = ground;
             horizontalCollision = collided;
         }
+        brokenGround.moved(newX, newY, newZ);
         // Before the movement goes on: the backend answers a position with the columns around it,
         // and a client whose centre is still where it was throws those columns away.
         keepChunkCentre();
@@ -6000,6 +6002,9 @@ final class JavaPlaySession {
             if (packet != null) {
                 channel.write(packet);
             }
+            if (tracked.entityType() == playerEntityType && appearance.mentionsPose()) {
+                channel.write(encoder.entityPose(tracked.entityId(), appearance.javaPose()));
+            }
             int boxId = tracked.interactionEntityId();
             if (boxId >= 0 && name != null && onTheTag
                     && !Boolean.TRUE.equals(appearance.wantsNameShown())) {
@@ -6613,7 +6618,7 @@ final class JavaPlaySession {
 
     private static final float MAX_STACKED_NAME_BODY_HEIGHT = 0.25F;
 
-    private static final double NAME_TAG_BLOCKS_PER_PIXEL = 0.016;
+    private static final double NAME_TAG_BLOCKS_PER_PIXEL = 0.0125;
 
     private static double textDisplayLift() {
         String configured = System.getProperty("endlinkjava.textDisplayLift");
@@ -7307,6 +7312,7 @@ final class JavaPlaySession {
                     atTick == null ? "now" : atTick, tolerance, scalingSpeed(dx, dy, dz),
                     Math.sqrt(dx * dx + dy * dy + dz * dz) > 0 ? "the backend's" : "the client's",
                     replayX, replayY, replayZ);
+            brokenGround.clear();
             x = newX + replayX;
             y = newY + replayY;
             z = newZ + replayZ;
@@ -8772,6 +8778,7 @@ final class JavaPlaySession {
     private void onJavaPlayerAction(Java776Packets.PlayerAction action) {
         if (action.action() == Java776Packets.PlayerActionType.START_DESTROY_BLOCK
                 || action.action() == Java776Packets.PlayerActionType.STOP_DESTROY_BLOCK) {
+            rememberBrokenGround(action.blockX(), action.blockY(), action.blockZ());
             acknowledgeAfterTheBlockChanges(
                     action.sequence(),
                     action.blockX(), action.blockY(), action.blockZ(),
@@ -10889,6 +10896,12 @@ final class JavaPlaySession {
             return;
         }
         writeBlockUpdate(at.getX(), at.getY(), at.getZ(), definition.getRuntimeId());
+        noteBrokenGround(at, definition);
+    }
+
+    private void noteBrokenGround(Vector3i at, BlockDefinition definition) {
+        putBack(brokenGround.backendSays(at.getX(), at.getY(), at.getZ(), definition.getRuntimeId(),
+                System.nanoTime()));
     }
 
     /** A run of blocks in one section, which is how a backend sends an explosion or a piston. */
@@ -10913,6 +10926,7 @@ final class JavaPlaySession {
                 continue;
             }
             writeBlockUpdate(at.getX(), at.getY(), at.getZ(), entry.getDefinition().getRuntimeId());
+            noteBrokenGround(at, entry.getDefinition());
         }
         for (BlockChangeEntry entry : packet.getExtraBlocks()) {
             Vector3i at = entry.getPosition();
@@ -11293,6 +11307,29 @@ final class JavaPlaySession {
             safeLog("Could not put a block back while it is still being broken: " + exception);
         }
         releaseHeldAck(at.getX(), at.getY(), at.getZ());
+        putBack(brokenGround.backendSays(at.getX(), at.getY(), at.getZ(), runtimeId, System.nanoTime()));
+    }
+
+    private final BrokenGround brokenGround = new BrokenGround();
+
+    private void rememberBrokenGround(int blockX, int blockY, int blockZ) {
+        int backendId = bedrockIdAt(blockX, blockY, blockZ);
+        BrokenGround.Spot feet;
+        synchronized (positionLock) {
+            if (!teleportAcknowledged || pendingTeleportId != NO_TELEPORT) {
+                return;
+            }
+            feet = new BrokenGround.Spot(x, y, z);
+        }
+        brokenGround.predicted(blockX, blockY, blockZ, backendId, feet, System.nanoTime());
+    }
+
+    private void putBack(BrokenGround.Spot spot) {
+        if (spot == null || riding.mounted()) {
+            return;
+        }
+        applyBackendPosition(spot.x(), spot.y(), spot.z(), null, null, Vector3f.ZERO, true, null,
+                "the block they broke is still there");
     }
 
     private void settleTimedBreak() {

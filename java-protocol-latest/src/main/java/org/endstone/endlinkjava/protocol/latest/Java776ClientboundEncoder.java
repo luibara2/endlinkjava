@@ -2524,6 +2524,22 @@ public final class Java776ClientboundEncoder {
     /** {@code Entity.DATA_NO_GRAVITY}. */
     private static final int ENTITY_NO_GRAVITY_INDEX = 5;
 
+    private static final int ENTITY_POSE_INDEX = 6;
+    private static final int POSE_SERIALIZER = 20;
+    public static final int POSE_STANDING = 0;
+    public static final int POSE_SWIMMING = 3;
+    public static final int POSE_CROUCHING = 5;
+
+    public byte[] entityPose(int entityId, int pose) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(ENTITY_POSE_INDEX)
+                .writeVarInt(POSE_SERIALIZER)
+                .writeVarInt(pose)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
     /** {@code Display.DATA_SCALE_ID}, the fifth field {@code Display} adds after {@code Entity}'s eight. */
     private static final int DISPLAY_SCALE_INDEX = 12;
     /** {@code Display.DATA_BILLBOARD_RENDER_CONSTRAINTS_ID}. */

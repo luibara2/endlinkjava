@@ -7,6 +7,7 @@ package org.endstone.endlinkjava.plugin;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 
 /**
  * What a Bedrock entity looks like, out of the packet that says so.
@@ -187,6 +188,18 @@ record BedrockEntityAppearance(
      */
     Boolean javaNoGravity() {
         return hasGravity == null ? null : !hasGravity;
+    }
+
+    boolean mentionsPose() {
+        return sneaking != null || swimming != null;
+    }
+
+    int javaPose() {
+        if (Boolean.TRUE.equals(swimming)) {
+            return Java776ClientboundEncoder.POSE_SWIMMING;
+        }
+        return Boolean.TRUE.equals(sneaking) ? Java776ClientboundEncoder.POSE_CROUCHING
+                : Java776ClientboundEncoder.POSE_STANDING;
     }
 
     /** Java's shared entity flags byte, out of Bedrock's own. */
