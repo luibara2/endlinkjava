@@ -228,6 +228,10 @@ final class BedrockLiveBlockEntities {
         }
         boolean untouched = shown != null && Arrays.equals(lines.toArray(), shown[front ? 0 : 1]);
         String text = untouched ? face.getString("Text", "") : String.join("\n", lines.subList(0, written));
+        String otherSide = front ? "BackText" : "FrontText";
+        if (known == null || !known.containsKey(otherSide)) {
+            sign.putCompound(otherSide, NbtMap.builder().putString("Text", "").build());
+        }
         NbtMap edited = sign.putCompound(side, face.toBuilder().putString("Text", text).build()).build();
         remember(x, y, z, edited);
         return edited;

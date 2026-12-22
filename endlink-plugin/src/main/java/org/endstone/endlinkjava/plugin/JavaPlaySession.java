@@ -717,6 +717,7 @@ final class JavaPlaySession {
     private int emptyFrameFace;
     private long emptyFrameBreakAt;
     private volatile String[][] signShown;
+    private volatile SignToOpen signToOpen;
     private volatile boolean noteActionsSeen;
     private static final Set<String> STATE_ONLY_BLOCK_ENTITIES = Set.of("Bed", "FlowerPot",
             "ItemFrame", "GlowItemFrame");
@@ -2905,6 +2906,7 @@ final class JavaPlaySession {
             settleHeldAck();
             putBack(brokenGround.due(System.nanoTime()));
             settlePistons();
+            openWaitingSign();
             settleEmptyFrameBreak();
             settleTimedBreak();
             worldEvents.tick();
@@ -11399,9 +11401,33 @@ final class JavaPlaySession {
         if (at == null) {
             return;
         }
+        signToOpen = new SignToOpen(at, packet.isFrontSide(), System.nanoTime());
+    }
+
+    record SignToOpen(Vector3i at, boolean front, long asked) {
+        private static final long SETTLE_NANOS = 100_000_000L;
+        private static final long LIMIT_NANOS = 1_000_000_000L;
+
+        boolean due(boolean blockIsThere, long now) {
+            long waited = now - asked;
+            return waited >= LIMIT_NANOS || blockIsThere && waited >= SETTLE_NANOS;
+        }
+    }
+
+    private void openWaitingSign() {
+        SignToOpen sign = signToOpen;
+        if (sign == null) {
+            return;
+        }
+        Vector3i at = sign.at();
+        int state = javaStateAt(at.getX(), at.getY(), at.getZ());
+        if (!sign.due(state != airStateId && state != BedrockBlockMapping.UNMAPPED, System.nanoTime())) {
+            return;
+        }
+        signToOpen = null;
         try {
             signShown = liveBlockEntities.shownSignLines(at.getX(), at.getY(), at.getZ());
-            channel.write(encoder.openSignEditor(at.getX(), at.getY(), at.getZ(), packet.isFrontSide()));
+            channel.write(encoder.openSignEditor(at.getX(), at.getY(), at.getZ(), sign.front()));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not open the sign editor: " + exception);
         }

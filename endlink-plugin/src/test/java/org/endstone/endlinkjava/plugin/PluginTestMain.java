@@ -282,6 +282,9 @@ public final class PluginTestMain {
                 live.shownSignLines(1, 2, 3));
         equal("new\ntext", edited.getCompound("FrontText").getString("Text"), "the edited face");
         equal("back", edited.getCompound("BackText").getString("Text"), "the other face");
+        NbtMap fresh = live.editedSign(4, 5, 6, true, List.of("first", "", "", ""), null);
+        equal("first", fresh.getCompound("FrontText").getString("Text"), "a sign nothing was known about");
+        check(fresh.containsKey("BackText"), "still names both faces, or the backend refuses the text");
     }
 
     public static void main(String[] arguments) throws Exception {
@@ -5490,6 +5493,13 @@ public final class PluginTestMain {
                         && signUse.getActions().get(0).getToItem().getBlockDefinition() == null,
                 "without the air in the slot change either");
         check(onBlock.getItemInHand().getBlockDefinition() != null, "a real block keeps its definition");
+
+        JavaPlaySession.SignToOpen waiting =
+                new JavaPlaySession.SignToOpen(Vector3i.from(0, 97, 0), true, 1_000L);
+        check(!waiting.due(true, 1_000L), "the sign text opens after the block had time to arrive");
+        check(waiting.due(true, 100_001_000L), "and once it is there");
+        check(!waiting.due(false, 500_001_000L), "not while there is still air");
+        check(waiting.due(false, 1_000_001_000L), "but it does not wait forever");
 
         // Descending in twos from -2: below -1 and even, which is the pair of conditions the codec
         // writes the slot list under, and never repeating within a session.
