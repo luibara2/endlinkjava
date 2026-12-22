@@ -262,12 +262,13 @@ final class BedrockChunkReader {
         if (!runtime) {
             throw new JavaProtocolException("Bedrock chunk carries a persistent palette, not runtime ids");
         }
-        if (bitsPerBlock == 0 || bitsPerBlock > 32) {
+        if (bitsPerBlock > 32) {
             throw new JavaProtocolException("Bedrock storage uses " + bitsPerBlock + " bits per block");
         }
 
-        int blocksPerWord = 32 / bitsPerBlock;
-        int wordCount = (SECTION_BLOCKS + blocksPerWord - 1) / blocksPerWord;
+        boolean single = bitsPerBlock == 0;
+        int blocksPerWord = single ? SECTION_BLOCKS : 32 / bitsPerBlock;
+        int wordCount = single ? 0 : (SECTION_BLOCKS + blocksPerWord - 1) / blocksPerWord;
         if (data.readableBytes() < wordCount * 4) {
             throw new JavaProtocolException("Bedrock storage is truncated");
         }
@@ -276,7 +277,7 @@ final class BedrockChunkReader {
             words[index] = data.readIntLE();
         }
 
-        int paletteSize = readVarInt(data);
+        int paletteSize = single ? 1 : readVarInt(data);
         if (paletteSize < 1 || paletteSize > MAX_PALETTE_ENTRIES) {
             throw new JavaProtocolException("Bedrock storage palette holds " + paletteSize + " entries");
         }
@@ -310,7 +311,7 @@ final class BedrockChunkReader {
         Arrays.fill(javaStates, airStateId);
         int mask = bitsPerBlock == 32 ? -1 : (1 << bitsPerBlock) - 1;
         for (int bedrockIndex = 0; bedrockIndex < SECTION_BLOCKS; bedrockIndex++) {
-            int word = words[bedrockIndex / blocksPerWord];
+            int word = single ? 0 : words[bedrockIndex / blocksPerWord];
             int shift = (bedrockIndex % blocksPerWord) * bitsPerBlock;
             int paletteIndex = (word >>> shift) & mask;
             if (paletteIndex >= paletteSize) {

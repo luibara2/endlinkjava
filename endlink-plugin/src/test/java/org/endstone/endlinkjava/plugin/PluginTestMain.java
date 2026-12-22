@@ -440,6 +440,7 @@ public final class PluginTestMain {
         test("terrain sent ahead of a teleport survives the old place's movement",
                 this::terrainAheadOfATeleportIsKept);
         test("water comes and goes inside a block", this::waterInsideBlocks);
+        test("a section stored as one block is read", this::singleBlockSection);
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
@@ -7652,6 +7653,39 @@ public final class PluginTestMain {
         move.setRotation(Vector3f.ZERO);
         move.setMode(MovePlayerPacket.Mode.TELEPORT);
         return move;
+    }
+
+    private void singleBlockSection() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        Java776Facts facts = Java776Facts.load();
+        int air = facts.requireBlockStateId("minecraft:air");
+        int airId = 1;
+        while (mapping.javaState(airId, false) != air) {
+            airId++;
+        }
+        int solidId = 1;
+        while (mapping.javaState(solidId, false) != facts.requireBlockStateId("minecraft:stone")) {
+            solidId++;
+        }
+        ByteBuf data = Unpooled.buffer();
+        try {
+            data.writeByte(9);
+            data.writeByte(2);
+            data.writeByte(-4);
+            data.writeByte(1);
+            writeBedrockVarInt(data, solidId);
+            data.writeByte(1);
+            writeBedrockVarInt(data, airId);
+            int[] states = new BedrockChunkReader(mapping, false, facts.blockStates())
+                    .read(data, 1, air, false).sections()[0];
+            equal(4_096L, java.util.Arrays.stream(states)
+                    .filter(state -> state != air).count(),
+                    "every block of the section is there");
+            equal(facts.requireBlockStateId("minecraft:stone"), states[4_095], "and is the one that was sent");
+            equal(0, data.readableBytes(), "with nothing left over");
+        } finally {
+            data.release();
+        }
     }
 
     private void waterInsideBlocks() throws Exception {
