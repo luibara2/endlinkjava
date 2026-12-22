@@ -542,6 +542,8 @@ public final class PluginTestMain {
                 this::glyphLinesReadBackIntoWords);
         test("entity properties are read by name whichever index space the backend numbers them in",
                 this::entityPropertiesAreReadByName);
+        test("a model's body follows its head, and a statue stays as it was turned",
+                this::aModelsBodyFollowsItsHead);
         test("a rig's own animation is evaluated against the properties it carries",
                 this::aRigsAnimationIsEvaluated);
         test("a limb is posed about its own pivot and carried by what it hangs from",
@@ -721,8 +723,8 @@ public final class PluginTestMain {
                 new float[] {0, 0, 0}, new String[] {"0", "q.property('example:turn')", "0"},
                 new String[] {"0", "0", "0"}, new String[] {"2", "2", "2"});
         float[][] placed = BedrockMolang.transform(transform, Map.of("example:turn", 90), 0, 1.5F);
-        check(Math.abs(placed[1][1] - Math.sqrt(0.5)) < 1e-5 && Math.abs(placed[1][3] - Math.sqrt(0.5)) < 1e-5,
-                "a Bedrock quarter turn about y is a right-handed one in the display's mirrored frame");
+        check(Math.abs(placed[1][1] + Math.sqrt(0.5)) < 1e-5 && Math.abs(placed[1][3] - Math.sqrt(0.5)) < 1e-5,
+                "a Bedrock quarter turn about y goes the way a yaw does, as the logo beside a real client shows");
         equal(3.0F, placed[2][0], "the animation's size multiplies the size the model is fitted at");
         equal(0F, placed[0][1], "a turn about a pivot at the origin moves nothing");
     }
@@ -760,6 +762,20 @@ public final class PluginTestMain {
         equal(1F, BedrockMolang.rigTransform(alive, "arm", Map.of(), 0, 1F, 1)[0][1], "and is carried along");
         check(BedrockMolang.rigTransform(rig, "tail", Map.of(), 0, 1F) == null,
                 "a limb the rig does not have is not placed");
+    }
+
+    private void aModelsBodyFollowsItsHead() {
+        equal(153F, BedrockEntityTracker.spawnFacing(-180F, 153F, 153F), "a body already turned to the player");
+        equal(45F, BedrockEntityTracker.spawnFacing(45F, 45F, 45F), "a statue as it was placed");
+        equal(90F, BedrockEntityTracker.spawnFacing(90F, 0F, 0F), "a backend that says only the yaw");
+        BedrockEntityTracker tracker = new BedrockEntityTracker(1);
+        BedrockEntityTracker.Tracked model = tracker.spawn(7L, 7L, new UUID(0, 7), 0, 0, 0, -180F, 0F, -180F,
+                1, "minecraft:item_display");
+        equal(null, BedrockEntityTracker.bodyTurn(model, null, 153F), "a mob's body is the client's own to turn");
+        model.setItemDisplay("example:npc", 1F);
+        equal(153F, BedrockEntityTracker.bodyTurn(model, null, 153F), "a model's follows its head");
+        equal(-90F, BedrockEntityTracker.bodyTurn(model, -90F, 153F), "unless the backend turned it itself");
+        equal(null, BedrockEntityTracker.bodyTurn(model, null, null), "and a plain move turns nothing");
     }
 
     private void blockDisplaysFaceTheWayTheBackendTurnedThem() {

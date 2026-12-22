@@ -553,4 +553,12 @@ final class BedrockEntityTracker {
     int size() {
         return byRuntimeId.size();
     }
+
+    static float spawnFacing(float yaw, float headYaw, float bodyYaw) {
+        return headYaw == bodyYaw && headYaw != 0F ? bodyYaw : yaw;
+    }
+
+    static Float bodyTurn(Tracked tracked, Float yaw, Float headYaw) {
+        return yaw == null && tracked.itemDisplayModel() != null ? headYaw : yaw;
+    }
 }

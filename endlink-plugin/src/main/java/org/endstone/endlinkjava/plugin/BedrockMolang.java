@@ -98,9 +98,8 @@ final class BedrockMolang {
     /**
      * A display's translation, rotation and scale, from a rig's root animation.
      *
-     * <p>Bedrock turns a bone about its pivot clockwise about x and y and anticlockwise about z in its
-     * own frame; the display's frame mirrors z, which makes all three plain right-handed turns there,
-     * applied about x, then y, then z - exactly as {@link #rigTransform} turns a limb. The pivot is
+     * <p>In the display's frame, which mirrors z, a bone turns right-handed about x and z and
+     * left-handed about y, the same way round as a yaw. It is applied about x, then y, then z - exactly as {@link #rigTransform} turns a limb. The pivot is
      * carried by the translation, since a display turns about its own origin, which is the rig's.
      *
      * @param factor the scale the model is drawn at before any animation, which fits Java's bounds
@@ -128,7 +127,7 @@ final class BedrockMolang {
                     / 16.0;
         }
         move[2] = -move[2];
-        double[] turn = multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, ry)), axis(1, 0, 0, rx));
+        double[] turn = multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, -ry)), axis(1, 0, 0, rx));
         double[] pivot = {spec.pivot()[0] / 16.0, spec.pivot()[1] / 16.0, -spec.pivot()[2] / 16.0};
         double[] turnedPivot = rotate(turn,
                 new double[] {pivot[0] * size[0], pivot[1] * size[1], pivot[2] * size[2]});
@@ -147,9 +146,8 @@ final class BedrockMolang {
      *
      * <p>Each limb turns, moves and sizes about its own pivot, and whatever it hangs from carries it
      * along, as Bedrock draws a bone. A point of the rig lands in the display's own frame at
-     * {@code (x, y, -z)}; Bedrock turns clockwise about x and y and anticlockwise about z in its own
-     * frame, and that mirror makes all three plain right-handed turns in the display's, applied
-     * about x, then y, then z. The rest turn the geometry gives a bone adds to its animation's.
+     * {@code (x, y, -z)}; there a bone turns right-handed about x and z and left-handed about y, the
+     * same way round as a yaw, applied about x, then y, then z. The rest turn the geometry gives a bone adds to its animation's.
      *
      * <p>Sizes that differ by axis under a turned child are not a turn and a size any more; the
      * nearest turn and the size along each axis are what a display can take, and are what is sent.
@@ -202,7 +200,7 @@ final class BedrockMolang {
         double rx = bone.rest()[0] + evaluate(bone.rotation()[0], values, bodyYaw, seconds, 0);
         double ry = bone.rest()[1] + evaluate(bone.rotation()[1], values, bodyYaw, seconds, 0);
         double rz = bone.rest()[2] + evaluate(bone.rotation()[2], values, bodyYaw, seconds, 0);
-        double[] turn = rotation(multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, ry)),
+        double[] turn = rotation(multiply(multiply(axis(0, 0, 1, rz), axis(0, 1, 0, -ry)),
                 axis(1, 0, 0, rx)));
         double[] size = new double[3];
         double[] move = new double[3];

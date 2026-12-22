@@ -2790,7 +2790,7 @@ public final class Java776ClientboundEncoder {
      * @param scale       x, y, z, applied first
      */
     public byte[] itemDisplay(int entityId, int itemId, String itemModel, float[] translation,
-            float[] rotation, float[] scale) throws JavaProtocolException {
+            float[] rotation, float[] scale, int turnTicks) throws JavaProtocolException {
         requireEntityId(entityId);
         Objects.requireNonNull(itemModel, "itemModel");
         if (translation.length != 3 || rotation.length != 4 || scale.length != 3) {
@@ -2816,6 +2816,9 @@ public final class Java776ClientboundEncoder {
             output.writeByte(ITEM_DISPLAY_CONTEXT_INDEX)
                     .writeVarInt(BYTE_SERIALIZER)
                     .writeByte(ITEM_DISPLAY_CONTEXT_FIXED);
+            if (turnTicks > 0) {
+                output.writeByte(DISPLAY_TURN_DURATION_INDEX).writeVarInt(INT_SERIALIZER).writeVarInt(turnTicks);
+            }
             if (moved) {
                 output.writeByte(ITEM_DISPLAY_TRANSLATION_INDEX)
                         .writeVarInt(VECTOR3_SERIALIZER)
@@ -2876,6 +2879,7 @@ public final class Java776ClientboundEncoder {
 
     private static final int DISPLAY_INTERPOLATION_DELAY_INDEX = 8;
     private static final int DISPLAY_INTERPOLATION_DURATION_INDEX = 9;
+    private static final int DISPLAY_TURN_DURATION_INDEX = 10;
 
     /** {@code Display.DATA_TRANSLATION_ID}, which moves the model after it is turned and scaled. */
     private static final int ITEM_DISPLAY_TRANSLATION_INDEX = 11;

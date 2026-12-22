@@ -5389,6 +5389,8 @@ final class JavaPlaySession {
         if (yawOffset != 0F) {
             yaw -= yawOffset;
             headYaw = yaw;
+        } else if (itemDisplayModel != null) {
+            yaw = BedrockEntityTracker.spawnFacing(yaw, headYaw, packet.getBodyRotation());
         }
 
         BedrockEntityTracker.Tracked tracked;
@@ -6241,7 +6243,7 @@ final class JavaPlaySession {
             return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
         }
         return encoder.itemDisplay(entityId, displayCarrierItemId(), model,
-                placed[0], placed[1], placed[2]);
+                placed[0], placed[1], placed[2], RIG_BEAT_TICKS);
     }
 
     private static final long RIG_BEAT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
@@ -6591,6 +6593,7 @@ final class JavaPlaySession {
                 yaw = yaw - yawOffset;
                 headYaw = yaw;
             }
+            yaw = BedrockEntityTracker.bodyTurn(tracked, yaw, headYaw);
             moved = entities.move(tracked, x, feetY, z, yaw, pitch, headYaw, onGround);
             turned = entities.turnHead(tracked, headYaw);
             if (!joined) {
