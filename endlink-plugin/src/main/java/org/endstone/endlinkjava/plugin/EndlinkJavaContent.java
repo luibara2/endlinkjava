@@ -519,6 +519,7 @@ final class EndlinkJavaContent {
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
                         || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH) || name.equals(ACTION_BAR_RAISED)
+                        || name.equals(ACTION_BAR_LOW_TAG)
                         || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
@@ -1028,7 +1029,26 @@ final class EndlinkJavaContent {
 
     private static final String TEXT_GLYPH = "text.glyph.";
     private static final String ACTION_BAR_RAISED = "text.actionbar.raised";
+    private static final String ACTION_BAR_LOW_TAG = "text.actionbar.low-tag";
     private volatile Java776Font textFont;
+
+    record ActionBar(String text, boolean low) {
+        static ActionBar of(String message, String tag) {
+            if (message == null || tag.isEmpty()) {
+                return new ActionBar(message, false);
+            }
+            String escaped = tag.replace("<", "\\u003c").replace(">", "\\u003e");
+            String text = message;
+            for (String form : List.of(tag + " ", " " + tag, tag, escaped + " ", " " + escaped, escaped)) {
+                text = text.replace(form, "");
+            }
+            return new ActionBar(text, !text.equals(message));
+        }
+    }
+
+    ActionBar actionBar(String message) {
+        return ActionBar.of(message, extras.getOrDefault(ACTION_BAR_LOW_TAG, "").trim());
+    }
 
     int raisedActionBarRows() {
         try {

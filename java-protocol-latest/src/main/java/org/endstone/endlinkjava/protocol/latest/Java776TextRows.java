@@ -108,6 +108,10 @@ public final class Java776TextRows {
     }
 
     public static Java776Text rows(List<Java776Text> rows, Java776Font font, int raisedFonts) {
+        return rows(rows, font, raisedFonts, false);
+    }
+
+    public static Java776Text rows(List<Java776Text> rows, Java776Font font, int raisedFonts, boolean low) {
         if (rows == null || rows.isEmpty()) {
             return Java776Text.literal("");
         }
@@ -130,7 +134,7 @@ public final class Java776TextRows {
             // so a row takes no width of its own and the rows stack rather than run on.
             append(parts, pad(left));
             parts.add(raised > 0 && index <= raised
-                    ? drawn.get(index).withFont(raisedFontName(raised - index))
+                    ? drawn.get(index).withFont(low ? lowFontName(raised - index) : raisedFontName(raised - index))
                     : shifted(drawn.get(index), index - raised));
             append(parts, pad(-(left + widths[index])));
         }
@@ -156,6 +160,10 @@ public final class Java776TextRows {
     /** One row in the font that draws it {@code down} lines below the first. */
     private static Java776Text shifted(Java776Text row, int down) {
         return down == 0 ? row : row.withFont(fontName(down));
+    }
+
+    public static String lowFontName(int up) {
+        return NAMESPACE + ":low" + up;
     }
 
     public static String raisedFontName(int up) {

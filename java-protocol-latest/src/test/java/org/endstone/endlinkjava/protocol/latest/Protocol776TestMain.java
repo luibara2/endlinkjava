@@ -2718,6 +2718,10 @@ public final class Protocol776TestMain {
                 "with raised fonts the first row is the highest");
         check(raised.contains(Java776TextRows.raisedFontName(0)),
                 "and the row at the bottom is placed by the pack too");
+        String low = new String(Java776TextRows.rows(List.of(wide, narrow), font, 9, true).toNbt(),
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        check(low.contains(Java776TextRows.lowFontName(0)) && low.contains(Java776TextRows.lowFontName(1))
+                && !low.contains(Java776TextRows.raisedFontName(0)), "a low bar uses the low fonts for every row");
         check(raised.contains(Java776TextRows.fontName(1)) && !raised.contains(Java776TextRows.fontName(2)),
                 "and rows past the raised fonts still go down");
         check(!new String(Java776TextRows.rows(List.of(wide, narrow), font, 9).toNbt(),

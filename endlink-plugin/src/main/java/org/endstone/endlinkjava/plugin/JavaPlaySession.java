@@ -4226,23 +4226,24 @@ final class JavaPlaySession {
      */
     private Java776Text oneSurface(
             String message, java.util.function.Function<String, Java776Text> convert) {
-        return oneSurface(message, convert, 0);
+        return oneSurface(message, convert, 0, false);
     }
 
     private Java776Text actionBar(
             String message, java.util.function.Function<String, Java776Text> convert) {
-        return oneSurface(message, convert, content.raisedActionBarRows());
+        EndlinkJavaContent.ActionBar bar = content.actionBar(message);
+        return oneSurface(bar.text(), convert, content.raisedActionBarRows(), bar.low());
     }
 
     private Java776Text oneSurface(
-            String message, java.util.function.Function<String, Java776Text> convert, int raised) {
+            String message, java.util.function.Function<String, Java776Text> convert, int raised, boolean low) {
         Java776Text converted = convert.apply(message == null ? "" : message);
         // The built component is split, not the message it was built from. A Bedrock message often
         // arrives as rawtext - JSON with the break written inside a string as an escape - so the
         // message itself holds no break and only the component does. Splitting the message found
         // nothing, the break reached the client, and the client drew it as the box its font has for
         // a character it cannot print, which is exactly what a player reported.
-        return laidOut(converted.lines(), converted, raised);
+        return laidOut(converted.lines(), converted, raised, low);
     }
 
     /**
@@ -4258,10 +4259,10 @@ final class JavaPlaySession {
      * @return one component, whether that is one row or all of them
      */
     private Java776Text laidOut(List<Java776Text> rows, Java776Text whole) {
-        return laidOut(rows, whole, 0);
+        return laidOut(rows, whole, 0, false);
     }
 
-    private Java776Text laidOut(List<Java776Text> rows, Java776Text whole, int raised) {
+    private Java776Text laidOut(List<Java776Text> rows, Java776Text whole, int raised, boolean low) {
         if (rows.size() <= 1) {
             return whole;
         }
@@ -4269,7 +4270,7 @@ final class JavaPlaySession {
             return whole.singleLine();
         }
         try {
-            return Java776TextRows.rows(rows, content.textFont(), raised);
+            return Java776TextRows.rows(rows, content.textFont(), raised, low);
         } catch (JavaProtocolException exception) {
             safeLog("Could not lay a message out over several lines: " + exception);
             return whole.singleLine();

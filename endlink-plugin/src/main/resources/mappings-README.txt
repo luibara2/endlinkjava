@@ -86,6 +86,11 @@ Java refuses an ascent above the height, so the sheets need empty space under ev
 
     text.actionbar.raised = 9
 
+A backend whose own HUD moves the bar by a tag in the text can name the tag. It is taken out, and a
+bar that had it is drawn in endlinkjava:low0, endlinkjava:low1 and so on instead, as many as above:
+
+    text.actionbar.low-tag = <creative>
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

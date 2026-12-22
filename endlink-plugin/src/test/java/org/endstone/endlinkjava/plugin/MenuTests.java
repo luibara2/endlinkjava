@@ -175,6 +175,17 @@ final class MenuTests {
                 "a width no glyph can have is bounded");
     }
 
+    static void actionBarTag() {
+        String tag = "<creative>";
+        EndlinkJavaContent.ActionBar plain = EndlinkJavaContent.ActionBar.of("{\"text\":\"<creative>  Sky\"}", tag);
+        check(plain.low() && plain.text().equals("{\"text\":\" Sky\"}"), "the tag is hidden: " + plain.text());
+        EndlinkJavaContent.ActionBar escaped =
+                EndlinkJavaContent.ActionBar.of("{\"text\":\"\\u003ccreative\\u003eSky\"}", tag);
+        check(escaped.low() && escaped.text().equals("{\"text\":\"Sky\"}"), "escaped too: " + escaped.text());
+        check(!EndlinkJavaContent.ActionBar.of("Sky", tag).low(), "without the tag the bar stays up");
+        check(EndlinkJavaContent.ActionBar.of("<creative>", "").text().equals("<creative>"), "no tag named, none taken");
+    }
+
     private static int travel(org.endstone.endlinkjava.protocol.latest.Java776Text text, boolean icon, boolean sign)
             throws Exception {
         org.endstone.endlinkjava.protocol.latest.Java776Font font =
