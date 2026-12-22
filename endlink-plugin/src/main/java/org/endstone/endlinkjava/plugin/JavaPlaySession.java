@@ -3203,6 +3203,10 @@ final class JavaPlaySession {
         if (!frontend.isOpen()) {
             return;
         }
+        if (glide.active() && glide.tick(mayGlide())) {
+            handshake.queueInputFlag(PlayerAuthInputData.STOP_GLIDING);
+            endGlide();
+        }
         boolean letGo;
         String report;
         double[] seat = riding.seat();
@@ -3278,8 +3282,8 @@ final class JavaPlaySession {
     /**
      * The Java client saying something about itself that its keys do not carry.
      *
-     * <p>Only sprint is acted on. The rest of this packet is a horse's jump, an elytra launch and
-     * leaving a bed, none of which crosses yet - and each is named once rather than dropped in
+     * <p>Sprint and an elytra launch are acted on. The rest of this packet is a horse's jump and
+     * leaving a bed, neither of which crosses yet - and each is named once rather than dropped in
      * silence, so a session says which of them a real player actually sends.
      */
     private void onJavaPlayerCommand(EntityAction action) {
@@ -3292,7 +3296,44 @@ final class JavaPlaySession {
                 logOnce("player sprint", "is reading the Java client's own sprint, not its key");
             }
             case OPEN_HORSE_INVENTORY -> openVehicleInventory();
+            case START_ELYTRA_FLIGHT -> startGlide();
             default -> logUnhandled("player command " + action.action());
+        }
+    }
+
+    private final JavaGlide glide = new JavaGlide();
+
+    private boolean mayGlide() {
+        boolean grounded;
+        synchronized (positionLock) {
+            grounded = onGround;
+        }
+        if (grounded || riding.seat() != null) {
+            return false;
+        }
+        synchronized (bedrockLock) {
+            return inventory.wearsElytra();
+        }
+    }
+
+    private void startGlide() {
+        if (glide.start(mayGlide(), System.nanoTime())) {
+            handshake.queueInputFlag(PlayerAuthInputData.START_GLIDING);
+        } else {
+            endGlide();
+        }
+    }
+
+    private void endGlide() {
+        boolean sprinting;
+        synchronized (positionLock) {
+            sprinting = Boolean.TRUE.equals(javaSprinting);
+        }
+        try {
+            channel.write(encoder.entityAppearance(JAVA_ENTITY_ID, sprinting ? 0x08 : 0,
+                    null, false, null, null, null));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not end the Java client's glide: " + exception);
         }
     }
 
@@ -6175,7 +6216,11 @@ final class JavaPlaySession {
         synchronized (bedrockLock) {
             if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
                 // The player's own. Their name tag is their tab list entry and their flags are their
-                // own client's business; nothing here belongs to them.
+                // own client's business; nothing here belongs to them but the end of a glide, which
+                // a Java client only learns from its server.
+                if (update.gliding() != null && glide.backendSays(update.gliding(), System.nanoTime())) {
+                    endGlide();
+                }
                 return;
             }
             tracked = entities.byRuntimeId(packet.getRuntimeEntityId());

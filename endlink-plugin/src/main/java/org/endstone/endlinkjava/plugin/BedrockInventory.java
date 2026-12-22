@@ -189,6 +189,12 @@ final class BedrockInventory implements JavaWindow {
         return true;
     }
 
+    boolean wearsElytra() {
+        ItemData chest = raw[JAVA_ARMOUR_START + 1];
+        return chest != null && !chest.isNull() && chest.getDefinition() != null
+                && "minecraft:elytra".equals(chest.getDefinition().getIdentifier());
+    }
+
     /** What the backend sent for the given hotbar slot, in its own terms, or null for nothing. */
     ItemData rawHotbarItem(int hotbarSlot) {
         if (hotbarSlot < 0 || hotbarSlot >= JAVA_HOTBAR_SLOTS) {

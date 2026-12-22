@@ -11013,6 +11013,14 @@ public final class PluginTestMain {
                     "and the moment it stopped is named");
             check(walking.getInputData().contains(PlayerAuthInputData.UP),
                     "while the walking itself is untouched");
+
+            client.send(playerCommand(6), FRAME_BYTES);
+            client.send(positionRotation(8.5, 64, 11.5, 0, 0, true), FRAME_BYTES);
+            client.send(tickEnd(), FRAME_BYTES);
+            PlayerAuthInputPacket refused = awaitPacket(
+                    acceptor, PlayerAuthInputPacket.class, "the tick after a launch without wings");
+            check(!refused.getInputData().contains(PlayerAuthInputData.START_GLIDING),
+                    "a launch without wings is not passed on");
         }
     }
 

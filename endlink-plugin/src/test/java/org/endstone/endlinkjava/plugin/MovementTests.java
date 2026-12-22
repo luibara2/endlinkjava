@@ -75,5 +75,32 @@ final class MovementTests {
         data.setFlag(org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag.SNEAKING, false);
         BedrockEntityAppearance up = BedrockEntityAppearance.read(data);
         check(up.mentionsPose() && up.javaPose() == 0, "and letting go stands up again");
+        gliding();
+    }
+
+    private static void gliding() {
+        org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap data =
+                new org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap();
+        data.setFlag(org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag.GLIDING, true);
+        BedrockEntityAppearance wings = BedrockEntityAppearance.read(data);
+        check(wings.mentionsSharedFlags() && wings.javaSharedFlags() == 0x80 && wings.javaPose() == 1,
+                "another player's glide is drawn");
+        data.setFlag(org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag.GLIDING, false);
+        BedrockEntityAppearance landed = wings.merge(BedrockEntityAppearance.read(data));
+        check(landed.javaSharedFlags() == 0 && landed.javaPose() == 0, "and so is its end");
+
+        long settled = 2 * JavaGlide.SETTLE_NANOS;
+        JavaGlide glide = new JavaGlide();
+        check(!glide.start(false, 0) && !glide.active(), "nobody glides without wings");
+        check(glide.start(true, 0) && glide.active(), "a launch is a glide");
+        check(!glide.tick(true), "which goes on in the air");
+        check(!glide.backendSays(false, 1), "an answer from before the launch does not end it");
+        check(glide.tick(false) && !glide.active(), "landing or taking the wings off does");
+        check(!glide.tick(false), "once");
+        glide.start(true, 0);
+        check(!glide.backendSays(true, 1) && glide.backendSays(false, 2), "a backend can end a glide it saw");
+        glide.start(true, 0);
+        check(glide.backendSays(false, settled) && !glide.active(), "or one it never accepted");
+        check(!glide.backendSays(false, settled), "and says so once");
     }
 }

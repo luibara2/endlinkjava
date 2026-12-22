@@ -44,12 +44,15 @@ record BedrockEntityAppearance(
         Boolean sneaking,
         Boolean sprinting,
         Boolean swimming,
-        Boolean saddled) {
+        Boolean saddled,
+        Boolean gliding) {
+
+    static final int FLAG_GLIDING = 0x80;
 
     /** Nothing was said about anything. */
     static final BedrockEntityAppearance NOTHING = new BedrockEntityAppearance(
             null, false, null, null, null, null, null, null, null, null, null, null, null, null,
-            null, null);
+            null, null, null);
 
     /** How long a name tag may be before it is cut, which is well past anything meant to be read. */
     private static final int MAX_NAME_LENGTH = 512;
@@ -96,7 +99,8 @@ record BedrockEntityAppearance(
                 flag(metadata, EntityFlag.SNEAKING),
                 flag(metadata, EntityFlag.SPRINTING),
                 flag(metadata, EntityFlag.SWIMMING),
-                flag(metadata, EntityFlag.SADDLED));
+                flag(metadata, EntityFlag.SADDLED),
+                flag(metadata, EntityFlag.GLIDING));
     }
 
     /** A flag's value, or null when this packet said nothing about it. */
@@ -114,7 +118,7 @@ record BedrockEntityAppearance(
         return !nameSet && scale == null && width == null && height == null && canShowName == null
                 && alwaysShowName == null && invisible == null && hasGravity == null
                 && onFire == null && baby == null && silent == null && sneaking == null
-                && sprinting == null && swimming == null && saddled == null;
+                && sprinting == null && swimming == null && saddled == null && gliding == null;
     }
 
     /** This, with everything the newer packet mentioned written over it. */
@@ -138,7 +142,8 @@ record BedrockEntityAppearance(
                 newer.sneaking != null ? newer.sneaking : sneaking,
                 newer.sprinting != null ? newer.sprinting : sprinting,
                 newer.swimming != null ? newer.swimming : swimming,
-                newer.saddled != null ? newer.saddled : saddled);
+                newer.saddled != null ? newer.saddled : saddled,
+                newer.gliding != null ? newer.gliding : gliding);
     }
 
     /** Whether there is a name tag worth drawing. */
@@ -191,10 +196,13 @@ record BedrockEntityAppearance(
     }
 
     boolean mentionsPose() {
-        return sneaking != null || swimming != null;
+        return sneaking != null || swimming != null || gliding != null;
     }
 
     int javaPose() {
+        if (Boolean.TRUE.equals(gliding)) {
+            return Java776ClientboundEncoder.POSE_GLIDING;
+        }
         if (Boolean.TRUE.equals(swimming)) {
             return Java776ClientboundEncoder.POSE_SWIMMING;
         }
@@ -211,6 +219,9 @@ record BedrockEntityAppearance(
         if (Boolean.TRUE.equals(sneaking)) {
             flags |= 0x02;
         }
+        if (Boolean.TRUE.equals(gliding)) {
+            flags |= FLAG_GLIDING;
+        }
         if (Boolean.TRUE.equals(sprinting)) {
             flags |= 0x08;
         }
@@ -226,6 +237,6 @@ record BedrockEntityAppearance(
     /** Whether any of the flags Java carries in its shared byte were mentioned at all. */
     boolean mentionsSharedFlags() {
         return onFire != null || sneaking != null || sprinting != null || swimming != null
-                || invisible != null;
+                || invisible != null || gliding != null;
     }
 }

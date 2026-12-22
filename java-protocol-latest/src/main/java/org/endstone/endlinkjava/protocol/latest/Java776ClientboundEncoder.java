@@ -2527,6 +2527,7 @@ public final class Java776ClientboundEncoder {
     private static final int ENTITY_POSE_INDEX = 6;
     private static final int POSE_SERIALIZER = 20;
     public static final int POSE_STANDING = 0;
+    public static final int POSE_GLIDING = 1;
     public static final int POSE_SWIMMING = 3;
     public static final int POSE_CROUCHING = 5;
 
