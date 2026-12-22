@@ -442,6 +442,7 @@ public final class PluginTestMain {
         test("water comes and goes inside a block", this::waterInsideBlocks);
         test("a section stored as one block is read", this::singleBlockSection);
         test("a client that falls behind keeps only the newest movement", this::outboundQueue);
+        test("blocks Java lacks are drawn as a relative", this::standIns);
         test("the locator bar follows other players", this::locatorBar);
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
@@ -7801,6 +7802,19 @@ public final class PluginTestMain {
         check(!queue.offer(new byte[] {0x08, 9, 9}), "until the queue is full");
     }
 
+    private void standIns() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        List<BedrockStandIns.StandIn> all = BedrockStandIns.all();
+        for (BedrockStandIns.StandIn standIn : all) {
+            check(mapping.hasNetworkId(standIn.hash()), "the palette has the block");
+            int state = mapping.javaStateForNetworkId(standIn.hash());
+            check(state != BedrockBlockMapping.UNMAPPED, "and it is drawn");
+            equal(mapping.javaStateForNetworkId(standIn.relative()), state, "as its relative");
+            equal(state, mapping.javaStateForPaletteIndex(mapping.paletteIndex(standIn.hash())),
+                    "under either numbering");
+        }
+    }
+
     private void locatorBar() {
         BedrockLocatorBar bar = new BedrockLocatorBar();
         UUID handle = UUID.randomUUID();
@@ -8166,8 +8180,8 @@ public final class PluginTestMain {
             equal(7, acked.readVarInt(), "the sequence the client attached to its break");
             acked.requireFullyRead();
 
-            // The second layer is the water a Java block state carries inside itself, and cannot be
-            // drawn without the first. It is dropped rather than sent as a block of its own.
+            // The second layer is the water a Java block state carries inside itself, so it is never
+            // sent as a block of its own.
             UpdateBlockPacket liquid = new UpdateBlockPacket();
             liquid.setBlockPosition(Vector3i.from(12, 71, -3));
             liquid.setDataLayer(1);

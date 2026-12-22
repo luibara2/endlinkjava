@@ -10630,9 +10630,8 @@ final class JavaPlaySession {
      * broke it.
      *
      * <p>Bedrock keeps liquids in a second layer, and a change to that layer alone cannot be drawn
-     * without the first: Java has one state per position and its water lives inside it. Layer one is
-     * therefore named once and dropped, which costs the water that is left behind when a
-     * waterlogged block is broken and nothing else.
+     * without the first: Java has one state per position and its water lives inside it. A change to
+     * layer one therefore redraws the block in layer zero with or without its water.
      */
     private void onBackendBlockUpdate(UpdateBlockPacket packet) {
         Vector3i at = packet.getBlockPosition();

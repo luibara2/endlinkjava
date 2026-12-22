@@ -2,7 +2,7 @@
 
 Independent Minecraft: Java Edition frontend for Endlink.
 
-> **Status:** Java **26.3** (protocol 777) and **26.2** (protocol 776) clients play through Endlink on
+> **Status:** Java **26.4.1** (protocol 779), **26.4** (778), **26.3** (777) and **26.2** (776) clients play through Endlink on
 > Bedrock backends: the backend's own world, blocks, entities, inventory, chat, commands, scoreboard
 > and backend switches. Verified live on 2026-09-26 with real clients on a 1.26.44 Endstone hub and a
 > vanilla 1.26.51 BDS, and by decoding every packet of those sessions with the official client's own
@@ -16,8 +16,8 @@ The legacy GPL implementation remains untouched in the separate `viaendlink/` re
 
 The intended installation model is:
 
-- `EndlinkJava.jar` speaks Minecraft Java 26.3 (protocol 777) and 26.2 (protocol 776). The code is
-  written in 776's terms and renumbered for 777 where each number is written.
+- `EndlinkJava.jar` speaks Minecraft Java 26.4.1, 26.4, 26.3 and 26.2 (protocols 779, 778, 777 and 776).
+  The code is written in 776's terms and renumbered for the newer ones where each number is written.
 - Optional compatibility jars in EndlinkJava's module directory add older Java protocols.
 - EndlinkJava connects to Endlink through a direct frontend API, not a nested proxy jar or a loopback
   Bedrock/RakNet listener.

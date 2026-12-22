@@ -24,6 +24,8 @@ official client's own codecs (see "How the Java wire is verified" below). No row
 
 | Java Edition | Network protocol | Packaging | Status | Notes |
 | --- | ---: | --- | --- | --- |
+| 26.4.1 | 779 | Bundled in the default `EndlinkJava.jar` | Target | Same data and layouts as 778 |
+| 26.4 | 778 | Bundled in the default `EndlinkJava.jar` | Target | Renumbered from 776 at the wire; see below |
 | 26.3 | 777 | Bundled in the default `EndlinkJava.jar` | Target | Renumbered from 776 at the wire; see below |
 | 26.2 | 776 | Bundled in the default `EndlinkJava.jar` | Target | The release the code is written in |
 | Any other 26.x protocol | varies | None | Unsupported | Requires an explicit reviewed protocol declaration |
@@ -46,6 +48,24 @@ own reports; the configuration state sends 26.3 its own catalog (`java-777-catal
 | accept_teleportation (serverbound) | teleport id | teleport id, then three doubles and two floats |
 | player_action (serverbound) | action ordinal | `CHANGE_DESTROY_DIRECTION` inserted second, later ordinals one higher |
 | swing (serverbound) | swing with a hand | removed; `punch`, empty, sent by main-hand attack and mining swings |
+
+### What 26.4 changed
+
+`java-778-wire.txt` and `java-778-catalog.txt` are generated the same way. 26.4.1 (779) reads the same
+files: the generators give identical output for it except for the header line. The layouts below are 26.4's
+own; what 26.3 changed stays changed.
+
+| Packet | 26.3 | 26.4 |
+| --- | --- | --- |
+| login | compression set by its own packet; key response as two byte arrays | the client answers options with `options_applied`; login success ends in an options byte; the signature in the key response has a fixed length |
+| login, respawn | hashed seed and debug flag in the spawn block | both gone |
+| entity_position_sync | position path, yaw, pitch, ground | head yaw added before ground |
+| command tree | string parser with a mode; suggestion type by name | one parser per string mode, suggestion type by registry id, position parser with one more boolean |
+| equippable component | sound | boolean before the sound |
+| particles | `item_snowball`, plain bubble columns | `item` with a snowball; bubble columns carry a float |
+
+`tools/ProtocolSweep.java` writes every packet the encoder can build and decodes it with the official
+codecs. It found five of these.
 
 ### How the Java wire is verified
 

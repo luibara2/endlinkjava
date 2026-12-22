@@ -58,6 +58,25 @@ final class BedrockBlockMapping {
             javaStateByHash[position] = javaStateByIndex[source];
         }
         turnHangingSigns();
+        drawRelatives();
+    }
+
+    private void drawRelatives() {
+        Map<Integer, Integer> relatives = new java.util.HashMap<>();
+        for (BedrockStandIns.StandIn standIn : BedrockStandIns.all()) {
+            int at = Arrays.binarySearch(sortedNetworkIds, standIn.hash());
+            int state = javaStateForNetworkId(standIn.relative());
+            if (at >= 0 && javaStateByHash[at] == UNMAPPED && state != UNMAPPED) {
+                javaStateByHash[at] = state;
+                relatives.put(standIn.hash(), state);
+            }
+        }
+        for (int index = 0; index < networkIdByIndex.length; index++) {
+            Integer state = relatives.get(networkIdByIndex[index]);
+            if (state != null) {
+                javaStateByIndex[index] = state;
+            }
+        }
     }
 
     private static final Map<String, Integer> WALL_STATE_BY_WOOD = Map.ofEntries(
