@@ -252,7 +252,7 @@ final class JavaTcpListener implements AutoCloseable {
             );
             sessions.add(session);
             if (closed.get() || !running.get()) {
-                session.close("EndlinkJava is stopping");
+                session.close(JavaClientSession.RELOAD_REASON);
                 return;
             }
             connectionWorkers.execute(session);
@@ -305,13 +305,13 @@ final class JavaTcpListener implements AutoCloseable {
         // boundary. The post-add closed check in accept(Socket) remains the fail-closed fallback if
         // an unusual socket-option call keeps that thread alive beyond the bounded join.
         Set<JavaClientSession> shutdownSessions = Set.copyOf(sessions);
-        armShutdownHardClose(shutdownSessions, "EndlinkJava is stopping");
+        armShutdownHardClose(shutdownSessions, JavaClientSession.RELOAD_REASON);
         for (JavaClientSession session : shutdownSessions) {
             try {
-                session.disconnectAndClose("EndlinkJava is stopping");
+                session.disconnectAndClose(JavaClientSession.RELOAD_REASON);
             } catch (RuntimeException exception) {
                 safeLog("Forced one Java connection closed during shutdown: " + concise(exception));
-                session.close("EndlinkJava is stopping");
+                session.close(JavaClientSession.RELOAD_REASON);
             }
         }
         connectionWorkers.shutdownNow();

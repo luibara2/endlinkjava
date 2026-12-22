@@ -3723,6 +3723,18 @@ public final class PluginTestMain {
             acceptor.transport.get().disconnectFrontend("Removed by the proxy");
             check(goodbye(client).contains("Removed by the proxy"), "the proxy's reason");
         }
+        RecordingAcceptor reloading = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(reloading, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            sendBackendStartGame(reloading, 42L);
+            readJoinSequence(client);
+            reloading.transport.get().disconnectFrontend("Direct frontend stopped");
+            String shown = goodbye(client);
+            check(shown.contains("You can join again in a few seconds"), "a reload says so: " + shown);
+            check(!shown.contains("frontend"), "without the proxy's own words: " + shown);
+        }
     }
 
     private void playRelay() throws Exception {

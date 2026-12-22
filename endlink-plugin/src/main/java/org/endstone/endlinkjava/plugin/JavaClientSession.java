@@ -90,6 +90,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final int MAX_CONFIGURATION_PACKETS = 16;
     private static final String NOT_LISTED_REASON = "Java account is not on the allowlist";
     private static final String FULL_REASON = "The server is full for Java players";
+    static final String RELOAD_REASON =
+            "Java support is restarting for an update.\nYou can join again in a few seconds.";
+    private static final String FRONTEND_STOPPED = "Direct frontend stopped";
     private static final String LEAVE_REASON = "Java connection closed";
     private static final int MAX_PENDING_BACKEND_PACKETS = 512;
 
@@ -888,6 +891,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
     private static Java776Text shownReason(CharSequence reason) {
         String text = reason == null || reason.toString().isBlank() ? "Disconnected" : reason.toString();
+        if (text.equals(FRONTEND_STOPPED)) {
+            text = RELOAD_REASON;
+        }
         return BedrockChatText.convert(
                 text.length() > MAX_SHOWN_REASON ? text.substring(0, MAX_SHOWN_REASON) : text, null, List.of());
     }
