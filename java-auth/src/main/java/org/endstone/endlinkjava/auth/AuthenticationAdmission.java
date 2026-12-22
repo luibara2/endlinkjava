@@ -113,7 +113,7 @@ public final class AuthenticationAdmission {
             return false;
         }
 
-        AddressKey key = new AddressKey(remoteAddress.getAddress());
+        AddressKey key = new AddressKey(network(remoteAddress));
         Bucket addressBucket = addressBuckets.get(key);
         if (addressBucket == null) {
             evictIfFull();
@@ -129,6 +129,11 @@ public final class AuthenticationAdmission {
         globalBucket.consume();
         addressBucket.consume();
         return true;
+    }
+
+    public static byte[] network(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        return bytes.length == 16 ? java.util.Arrays.copyOf(bytes, 8) : bytes;
     }
 
     /** Activates or renews the configured global backoff after an upstream HTTP 429 response. */

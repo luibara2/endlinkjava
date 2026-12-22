@@ -84,6 +84,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final long BYTE_RATE = 2L * 1_024 * 1_024;
     private static final long BYTE_BURST = 4L * 1_024 * 1_024;
     private static final int MAX_CONFIGURATION_PACKETS = 16;
+    private static final String FULL_REASON = "The server is full for Java players";
     private static final String LEAVE_REASON = "Java connection closed";
     private static final int MAX_PENDING_BACKEND_PACKETS = 512;
 
@@ -407,6 +408,9 @@ final class JavaClientSession implements Runnable, AutoCloseable {
 
     private void handleConfiguration(Handshake handshake, AuthenticatedProfile authenticated)
             throws IOException {
+        if (!admitPlayer()) {
+            return;
+        }
         setStageDeadline(config.configurationTimeout());
         writePacket(encoder.brandMessage(Java776ClientboundEncoder.BRAND), FRAME_BYTES);
         writePacket(encoder.selectKnownPacks(), FRAME_BYTES);
@@ -953,6 +957,28 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         } finally {
             close(reason);
         }
+    }
+
+    private final long openedAt = System.nanoTime();
+    private volatile boolean admitted;
+
+    boolean admitted() {
+        return admitted && !closed.get();
+    }
+
+    private boolean admitPlayer() {
+        admitted = true;
+        if (activeConnections.getAsInt() <= config.maximumPlayers()) {
+            return true;
+        }
+        admitted = false;
+        tryDisconnect(FULL_REASON);
+        close(FULL_REASON);
+        return false;
+    }
+
+    long openedAt() {
+        return openedAt;
     }
 
     boolean frontendAttached() {

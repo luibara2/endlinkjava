@@ -156,6 +156,7 @@ import org.endstone.proxy.plugin.PluginRuntime;
 import org.endstone.proxy.plugin.TrustedListenerSpec;
 import org.endstone.proxy.protocol.CanonicalProtocol;
 import org.endstone.proxy.protocol.PacketTranslator;
+import org.endstone.endlinkjava.auth.AuthenticationAdmission;
 import org.endstone.endlinkjava.auth.AuthenticatedProfile;
 import org.endstone.endlinkjava.auth.AuthenticationException;
 import org.endstone.endlinkjava.auth.JavaOnlineCrypto;
@@ -312,6 +313,10 @@ public final class PluginTestMain {
         test("status and ping round trip over a real socket", this::statusRoundTrip);
         test("absolute handshake deadline defeats slow trickle", this::slowHandshakeDeadline);
         test("per-address connection admission rejects socket floods", this::perAddressConnectionBound);
+        test("silent connections cannot keep players out", this::silentConnectionsGiveWay);
+        test("a failed accept does not end the listener", this::acceptFailureIsTransient);
+        test("Java players beyond the limit are told the server is full", this::fullForJavaPlayers);
+        test("an IPv6 network counts as one address", this::ipv6Network);
         test("listener close cannot miss a concurrently accepted socket", this::listenerCloseAcceptRace);
         test("shutdown never writes after its terminal login packet", this::shutdownFinalPacketOrdering);
         test("listener shutdown hard closes after its encryption request", this::shutdownAfterEncryptionRequest);
@@ -910,6 +915,85 @@ public final class PluginTestMain {
             }
             equal(1, listener.activeConnections(), "rejected socket does not consume a worker slot");
         }
+    }
+
+    private void silentConnectionsGiveWay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        List<Socket> silent = new ArrayList<>();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier(), Duration.ofSeconds(20), 8, false)) {
+            for (int number = 0; number < JavaTcpListener.MAXIMUM_WAITING + 24; number++) {
+                silent.add(rawClient(listener.localAddress(), 10 + number / 8));
+            }
+            assertSocketClosed(silent.get(0), "the oldest silent connection gives way");
+            check(listener.activeConnections() <= JavaTcpListener.MAXIMUM_WAITING, "the waiting room is bounded");
+            equal(0, listener.authenticatedConnections(), "nobody silent counts as a player");
+            try (Client client = Client.connect(listener.localAddress())) {
+                completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+                equal(1, listener.authenticatedConnections(), "and a player still gets in");
+            }
+        } finally {
+            for (Socket socket : silent) {
+                socket.close();
+            }
+        }
+    }
+
+    private void acceptFailureIsTransient() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier())) {
+            java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger();
+            listener.accepting = socket -> {
+                if (failures.incrementAndGet() <= 3) {
+                    throw new IOException("Too many open files");
+                }
+                return socket.accept();
+            };
+            rawClient(listener.localAddress()).close();
+            try (Client client = Client.connect(listener.localAddress())) {
+                completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            }
+            check(failures.get() > 3, "the failures happened");
+        }
+    }
+
+    private void fullForJavaPlayers() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        List<Client> players = new ArrayList<>();
+        try (JavaTcpListener listener = listener(acceptor, request -> new AuthenticatedProfile(
+                UUID.randomUUID(), request.username(), List.of()), Duration.ofSeconds(20), 8, false)) {
+            int port = listener.localAddress().getPort();
+            for (int number = 0; number < 9; number++) {
+                Client client = new Client(rawClient(listener.localAddress(), 10 + number / 3));
+                players.add(client);
+                client.send(handshake(776, port, 2), PRE_AUTH_FRAME_BYTES);
+                client.send(loginStart("canonical_1", UUID.randomUUID()), PRE_AUTH_FRAME_BYTES);
+                client.completeEncryptionHandshake();
+                JavaPacketReader compression = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+                compression.readVarInt();
+                client.enableCompression(compression.readVarInt());
+                client.read(FRAME_BYTES);
+                client.send(new byte[] {3}, FRAME_BYTES);
+                byte[] first = client.read(FRAME_BYTES);
+                if (number < 8) {
+                    assertBrandMessage(first);
+                } else {
+                    equal(2, new JavaPacketReader(first).readVarInt(), "the ninth player is disconnected");
+                }
+            }
+        } finally {
+            for (Client client : players) {
+                client.close();
+            }
+        }
+    }
+
+    private void ipv6Network() throws Exception {
+        byte[] one = AuthenticationAdmission.network(InetAddress.getByName("2001:db8:1:2:3:4:5:6"));
+        byte[] two = AuthenticationAdmission.network(InetAddress.getByName("2001:db8:1:2:ffff::1"));
+        byte[] other = AuthenticationAdmission.network(InetAddress.getByName("2001:db8:1:3::1"));
+        check(java.util.Arrays.equals(one, two), "neighbours share a limit");
+        check(!java.util.Arrays.equals(one, other), "other networks do not");
+        equal(4, AuthenticationAdmission.network(InetAddress.getByName("192.0.2.1")).length, "IPv4 is whole");
     }
 
     private void listenerCloseAcceptRace() throws Exception {
@@ -9341,7 +9425,12 @@ public final class PluginTestMain {
     }
 
     private static Socket rawClient(InetSocketAddress address) throws IOException {
+        return rawClient(address, 1);
+    }
+
+    private static Socket rawClient(InetSocketAddress address, int host) throws IOException {
         Socket socket = new Socket();
+        socket.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, (byte) host}), 0));
         socket.connect(address, 5_000);
         socket.setSoTimeout(3_000);
         socket.setTcpNoDelay(true);

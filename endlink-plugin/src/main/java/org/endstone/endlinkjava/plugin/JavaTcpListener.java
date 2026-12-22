@@ -32,6 +32,15 @@ import java.util.function.Consumer;
 final class JavaTcpListener implements AutoCloseable {
     private static final int MAXIMUM_TRACKED_AUTH_ADDRESSES = 4_096;
     private static final long GRACEFUL_CLOSE_MILLIS = 250;
+    private static final int WAITING_WORKERS = 64;
+    static final int MAXIMUM_WAITING = 48;
+    private static final long ACCEPT_RETRY_MILLIS = 100;
+
+    interface Accepting {
+        Socket accept(ServerSocket socket) throws IOException;
+    }
+
+    volatile Accepting accepting = ServerSocket::accept;
 
     private final EndlinkJavaConfig config;
     private final FrontendAcceptor frontendAcceptor;
@@ -78,7 +87,7 @@ final class JavaTcpListener implements AutoCloseable {
         };
         connectionWorkers = new ThreadPoolExecutor(
                 0,
-                config.maximumPlayers(),
+                config.maximumPlayers() + WAITING_WORKERS,
                 30,
                 TimeUnit.SECONDS,
                 new SynchronousQueue<>(),
@@ -136,24 +145,49 @@ final class JavaTcpListener implements AutoCloseable {
     }
 
     int authenticatedConnections() {
-        return Math.toIntExact(sessions.stream().filter(JavaClientSession::frontendAttached).count());
+        return Math.toIntExact(sessions.stream().filter(JavaClientSession::admitted).count());
     }
 
     private void acceptLoop() {
         ServerSocket listeningSocket = serverSocket;
+        int failures = 0;
         try {
             while (running.get()) {
-                Socket accepted = listeningSocket.accept();
+                Socket accepted;
+                try {
+                    accepted = accepting.accept(listeningSocket);
+                } catch (IOException exception) {
+                    if (!running.get()) {
+                        return;
+                    }
+                    if (listeningSocket.isClosed()) {
+                        safeLog("Java listener stopped after an accept failure: " + concise(exception));
+                        return;
+                    }
+                    if (failures++ % 100 == 0) {
+                        safeLog("Could not accept a Java connection, trying again: " + concise(exception));
+                    }
+                    Thread.sleep(ACCEPT_RETRY_MILLIS);
+                    continue;
+                }
                 accept(accepted);
             }
-        } catch (IOException exception) {
-            if (running.get()) {
-                safeLog("Java listener stopped after an accept failure: " + concise(exception));
-            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         } finally {
             if (running.get()) {
                 close();
             }
+        }
+    }
+
+    private void makeRoomForWaiting() {
+        java.util.List<JavaClientSession> waiting = sessions.stream()
+                .filter(session -> !session.admitted())
+                .sorted(java.util.Comparator.comparingLong(JavaClientSession::openedAt))
+                .toList();
+        for (int index = 0; index <= waiting.size() - MAXIMUM_WAITING; index++) {
+            waiting.get(index).close("Too many Java connections are waiting to log in");
         }
     }
 
@@ -164,6 +198,7 @@ final class JavaTcpListener implements AutoCloseable {
             return;
         }
 
+        makeRoomForWaiting();
         JavaClientSession session = null;
         try {
             configure(accepted);
@@ -311,7 +346,7 @@ final class JavaTcpListener implements AutoCloseable {
     /** Exact per-address accounting for sockets that have passed accept. */
     private static final class ConnectionAdmission {
         private final int maximumPerAddress;
-        private final Map<InetAddress, Integer> active = new HashMap<>();
+        private final Map<java.nio.ByteBuffer, Integer> active = new HashMap<>();
 
         private ConnectionAdmission(int maximumPerAddress) {
             this.maximumPerAddress = maximumPerAddress;
@@ -321,23 +356,25 @@ final class JavaTcpListener implements AutoCloseable {
             if (address == null) {
                 return false;
             }
-            int current = active.getOrDefault(address, 0);
+            java.nio.ByteBuffer network = java.nio.ByteBuffer.wrap(AuthenticationAdmission.network(address));
+            int current = active.getOrDefault(network, 0);
             if (current >= maximumPerAddress) {
                 return false;
             }
-            active.put(address, current + 1);
+            active.put(network, current + 1);
             return true;
         }
 
         private synchronized void release(InetAddress address) {
-            Integer current = active.get(address);
+            java.nio.ByteBuffer network = java.nio.ByteBuffer.wrap(AuthenticationAdmission.network(address));
+            Integer current = active.get(network);
             if (current == null) {
                 return;
             }
             if (current == 1) {
-                active.remove(address);
+                active.remove(network);
             } else {
-                active.put(address, current - 1);
+                active.put(network, current - 1);
             }
         }
 
