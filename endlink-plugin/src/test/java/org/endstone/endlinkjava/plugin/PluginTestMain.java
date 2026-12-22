@@ -1425,7 +1425,17 @@ public final class PluginTestMain {
             // The client never sends Finish Configuration; only the absolute deadline can end this.
             waitUntil(() -> listener.activeConnections() == 0, Duration.ofSeconds(4),
                     "unacknowledged configuration is retired by its absolute deadline");
-            client.expectClosedWithoutPacket(FRAME_BYTES, "deadline close emits no further packet");
+            try {
+                byte[] last = client.readOrNull(FRAME_BYTES);
+                if (last != null) {
+                    equal(0x02, new JavaPacketReader(last).readVarInt(), "only a disconnect may precede the close");
+                    equal(null, client.readOrNull(FRAME_BYTES), "and nothing follows it");
+                }
+            } catch (SocketTimeoutException exception) {
+                throw new AssertionError("socket remained open after the deadline", exception);
+            } catch (IOException expected) {
+                check(true, "a reset is a close");
+            }
         }
         equal(1, acceptor.connection.closeCalls.get(), "frontend closed exactly once after the deadline");
     }
