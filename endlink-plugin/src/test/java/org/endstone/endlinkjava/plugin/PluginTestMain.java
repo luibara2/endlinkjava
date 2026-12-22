@@ -3771,6 +3771,8 @@ public final class PluginTestMain {
         equal("Cool Guy 42", BedrockTabList.plainName("[VIP+] [OWNER] Cool Guy 42 Money: $5"),
                 "however many rank tags come first");
         equal("Steve", BedrockTabList.plainName("Steve"), "and a plain name stays as it is");
+        check(new BedrockTabList().ensureListed(UUID.randomUUID(), "Steve").displayName() != null,
+                "a name Java could write itself is still sent, or the rank and money of its team are drawn around it");
 
         UUID arriving = UUID.randomUUID();
         BedrockTabList.Update mixed = roster.apply(mixedPlayerList(arriving, "Late", gamertag));
