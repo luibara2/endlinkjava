@@ -439,6 +439,7 @@ public final class PluginTestMain {
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
         test("terrain sent ahead of a teleport survives the old place's movement",
                 this::terrainAheadOfATeleportIsKept);
+        test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
         test("movement from before a teleport does not undo it",
                 this::staleMovementDoesNotUndoATeleport);
         test("a fill reaches the client as whole sections, in order",
@@ -7514,6 +7515,10 @@ public final class PluginTestMain {
     }
 
     private void whileJoined(JoinedTest body) throws Exception {
+        whileJoined(true, body);
+    }
+
+    private void whileJoined(boolean confirmed, JoinedTest body) throws Exception {
         RecordingAcceptor acceptor = new RecordingAcceptor();
         try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
                 Client client = Client.connect(listener.localAddress())) {
@@ -7526,7 +7531,9 @@ public final class PluginTestMain {
             spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
             acceptor.transport.get().sendToFrontend(spawn);
             awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
-            client.send(teleportConfirm(1), FRAME_BYTES);
+            if (confirmed) {
+                client.send(teleportConfirm(1), FRAME_BYTES);
+            }
             body.run(acceptor, client);
         }
     }
@@ -7642,6 +7649,19 @@ public final class PluginTestMain {
         move.setRotation(Vector3f.ZERO);
         move.setMode(MovePlayerPacket.Mode.TELEPORT);
         return move;
+    }
+
+    private void teleportReplacesAnUnconfirmedOne() throws Exception {
+        whileJoined(false, (acceptor, client) -> {
+            acceptor.transport.get().sendToFrontend(teleportTo(1600.5F, 1600.5F));
+            JavaPacketReader centre = new JavaPacketReader(readUntil(client, 0x5e));
+            equal(100, centre.readVarInt(), "the second teleport is sent although the first is open");
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(teleportConfirm(2), FRAME_BYTES);
+            client.send(positionRotation(1618.5, 100.0, 1600.5, 0F, 0F, true), FRAME_BYTES);
+            equal(List.of("centre 101 100"), centresAndUnloads(readFor(client, 400)),
+                    "and the player goes on from there");
+        });
     }
 
     private void staleMovementDoesNotUndoATeleport() throws Exception {

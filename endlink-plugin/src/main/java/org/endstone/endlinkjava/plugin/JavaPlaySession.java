@@ -578,6 +578,8 @@ final class JavaPlaySession {
 
     private final BedrockClientHandshake handshake;
     private static final long COLUMN_OVERDUE_NANOS = 40_000_000L;
+    private static final long COLUMN_LONGEST_REST_NANOS = 250_000_000L;
+    private long columnRestNanos = COLUMN_OVERDUE_NANOS;
 
     private record QueuedColumn(int chunkX, int chunkZ, BedrockDimension dimension, int[][] decoded,
             int[][] bedrockDecoded, List<NbtMap> blockEntities) {
@@ -807,6 +809,7 @@ final class JavaPlaySession {
     private final Object positionLock = new Object();
 
     private boolean teleportAcknowledged;
+    private boolean spawnTeleportSent;
     private double x;
     private double y;
     private double z;
@@ -1235,7 +1238,10 @@ final class JavaPlaySession {
         writeChunkCentre(chunkOf(x), chunkOf(z));
 
         // An absolute initial teleport: no relative flags, zero delta (PLAY-030).
-        channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
+        synchronized (positionLock) {
+            channel.write(encoder.positionAndLook(SPAWN_TELEPORT_ID, x, y, z, 0, 0, 0, yaw, pitch, 0));
+            spawnTeleportSent = true;
+        }
         List<TabListEntry> roster;
         List<BedrockEntityTracker.Tracked> tracked;
         List<WorldClock> worldClocks;
@@ -1818,11 +1824,14 @@ final class JavaPlaySession {
         channel.collect();
         try {
             tendColumns();
-            if (!buildNearestColumn()) {
-                return false;
+            long startedAt = System.nanoTime();
+            boolean worked = buildNearestColumn() || settleDirtyLight();
+            if (worked) {
+                columnBuiltAt = System.nanoTime();
+                columnRestNanos = Math.min(COLUMN_LONGEST_REST_NANOS,
+                        Math.max(COLUMN_OVERDUE_NANOS, columnBuiltAt - startedAt));
             }
-            settleDirtyLight();
-            return true;
+            return worked;
         } finally {
             releaseBlocks();
         }
@@ -1837,7 +1846,7 @@ final class JavaPlaySession {
     }
 
     boolean columnOverdue() {
-        return System.nanoTime() - columnBuiltAt >= COLUMN_OVERDUE_NANOS;
+        return System.nanoTime() - columnBuiltAt >= columnRestNanos;
     }
 
     private void sendColumn(int chunkX, int chunkZ, BedrockDimension bedrockDimension, int[][] decoded,
@@ -2196,7 +2205,11 @@ final class JavaPlaySession {
         return new LightNeighbourhood(columns);
     }
 
-    private void settleDirtyLight() {
+    private boolean settleDirtyLight() {
+        long centre;
+        synchronized (positionLock) {
+            centre = centreChunk;
+        }
         synchronized (sentColumns) {
             long now = System.nanoTime();
             if (lightDirty.isEmpty() || lightDimension == null) {
@@ -2204,16 +2217,15 @@ final class JavaPlaySession {
                     sentColumns.values().forEach(SentColumn::pack);
                     columnsOpen = false;
                 }
-                return;
+                return false;
             }
             if (now - lastColumnArrivedAt < LIGHT_SETTLE_NANOS
                     && now - lightDirtySince < LIGHT_SETTLE_LATEST_NANOS) {
-                return;
+                return false;
             }
-            java.util.Iterator<Long> keys = lightDirty.iterator();
-            for (int settled = 0; settled < LIGHT_SETTLES_PER_PACKET && keys.hasNext(); settled++) {
-                long key = keys.next();
-                keys.remove();
+            for (int settled = 0; settled < LIGHT_SETTLES_PER_PACKET && !lightDirty.isEmpty(); settled++) {
+                long key = nearestDirtyColumn(centre);
+                lightDirty.remove(key);
                 SentColumn column = sentColumns.get(key);
                 if (column != null) {
                     long stagedAt = System.nanoTime();
@@ -2227,7 +2239,25 @@ final class JavaPlaySession {
             if (!lightDirty.isEmpty()) {
                 lightDirtySince = Math.min(lightDirtySince, now);
             }
+            return true;
         }
+    }
+
+    private long nearestDirtyColumn(long centre) {
+        long nearest = lightDirty.iterator().next();
+        if (centre == Long.MIN_VALUE) {
+            return nearest;
+        }
+        int best = Integer.MAX_VALUE;
+        for (long key : lightDirty) {
+            int distance = Math.max(Math.abs(columnX(key) - columnX(centre)),
+                    Math.abs(columnZ(key) - columnZ(centre)));
+            if (distance < best) {
+                best = distance;
+                nearest = key;
+            }
+        }
+        return nearest;
     }
 
     private boolean surrounded(long key) {
@@ -3490,8 +3520,8 @@ final class JavaPlaySession {
                 while (buildNearestColumn()) {
                     continue;
                 }
+                settleDirtyLight();
             }
-            settleDirtyLight();
         } finally {
             releaseBlocks();
             noteBedrockPacketCost(packet, System.nanoTime() - startedAt);
@@ -6750,8 +6780,7 @@ final class JavaPlaySession {
         double tolerance = MOVEMENT_CORRECTION_TOLERANCE;
         String detail;
         synchronized (positionLock) {
-            if (!teleportAcknowledged) {
-                // The spawn teleport is still outstanding; the client is not where it is going yet.
+            if (!teleportAcknowledged && !(unconditional && spawnTeleportSent)) {
                 return;
             }
             // The backend answers about a tick that is already seconds old, so the disagreement is

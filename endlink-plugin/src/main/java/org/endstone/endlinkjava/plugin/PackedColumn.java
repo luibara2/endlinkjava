@@ -172,8 +172,18 @@ final class PackedColumn {
 
         int[] unpack() {
             int[] blocks = new int[size];
-            for (int index = 0; index < size; index++) {
-                blocks[index] = get(index);
+            if (bits == 0) {
+                Arrays.fill(blocks, palette[0]);
+                return blocks;
+            }
+            int perWord = 64 / bits;
+            int mask = (1 << bits) - 1;
+            int index = 0;
+            for (long word : data) {
+                for (int end = Math.min(size, index + perWord); index < end; index++) {
+                    blocks[index] = palette[(int) word & mask];
+                    word >>>= bits;
+                }
             }
             return blocks;
         }

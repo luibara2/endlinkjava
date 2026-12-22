@@ -114,6 +114,7 @@ public final class Protocol776TestMain {
         test("26.4 and 26.4.1 are renumbered by name", this::wireRenumbering778);
         test("26.4's layouts", this::layouts778);
         test("dialog inputs and their answers", this::dialogInputs);
+        test("light agrees with a plain flood fill", this::columnLight);
         test("26.4's cancelled item use and shifted player actions", this::serverbound778);
         test("a 26.3 join writes its game modes the 26.3 way", this::joinGame777);
         test("a 26.3 entity position is a linear path with no delta", this::entityPositionSync777);
@@ -1843,6 +1844,96 @@ public final class Protocol776TestMain {
         equal(42, wire.registryId("minecraft:command_argument_type", "minecraft:quoted_string"), "quoted string");
         equal(62, wire.map("minecraft:command_argument_type", 5), "a word");
         equal(24, wire.map("minecraft:command_argument_type", 3), "an integer");
+    }
+
+    private void columnLight() throws Exception {
+        Java776Light light = Java776Light.load();
+        int[] kinds = {0, 0, 0, 1, 2_000, 5_000, 9_000, 20_000};
+        List<Integer> lit = new java.util.ArrayList<>();
+        for (int state = 1; state < light.size() && lit.size() < 400; state++) {
+            if (light.emission(state) > 0) {
+                lit.add(state);
+            }
+        }
+        for (int world = 0; world < 4; world++) {
+            java.util.Random random = new java.util.Random(world);
+            int height = 48;
+            int[] blocks = new int[48 * 48 * height];
+            for (int at = 0; at < blocks.length; at++) {
+                int y = at / (48 * 48);
+                blocks[at] = y > 34 ? 0 : random.nextInt(60) == 0 ? lit.get(random.nextInt(lit.size()))
+                        : random.nextInt(4) < world ? kinds[random.nextInt(kinds.length)] : 0;
+            }
+            boolean gap = world == 2;
+            Java776Neighbourhood around = new Java776Neighbourhood() {
+                @Override
+                public int at(int x, int y, int z) {
+                    return !knows(x, z) || y < 0 || y >= height ? NOTHING
+                            : blocks[(y * 48 + z + 16) * 48 + x + 16];
+                }
+
+                @Override
+                public boolean knows(int x, int z) {
+                    return x >= -16 && x < 32 && z >= -16 && z < 32 && !(gap && x >= 16);
+                }
+            };
+            int[] own = new int[256 * height];
+            for (int at = 0; at < own.length; at++) {
+                own[at] = around.at(at & 15, at >> 8, at >> 4 & 15);
+            }
+            ColumnLight.Levels levels = ColumnLight.of(light, own, height, around);
+            byte[] sky = flood(light, around, height, true);
+            byte[] block = flood(light, around, height, false);
+            check(Arrays.equals(sky, levels.sky()), "sky light of world " + world);
+            check(Arrays.equals(block, levels.block()), "block light of world " + world);
+        }
+    }
+
+    private static byte[] flood(Java776Light light, Java776Neighbourhood around, int height, boolean sky) {
+        int width = 44;
+        int[] states = new int[width * width * height];
+        byte[] levels = new byte[states.length];
+        for (int at = 0; at < states.length; at++) {
+            states[at] = around.at(at % width - 14, at / (width * width), at / width % width - 14);
+            if (!sky && states[at] >= 0) {
+                levels[at] = (byte) light.emission(states[at]);
+            }
+        }
+        for (int strip = 0; sky && strip < width * width; strip++) {
+            for (int y = height - 1, above = 0; y >= 0; y--) {
+                int state = states[y * width * width + strip];
+                if (state < 0 || light.dampening(state) > 0 || y < height - 1 && light.blocks(above, state, 0)) {
+                    break;
+                }
+                levels[y * width * width + strip] = 15;
+                above = state;
+            }
+        }
+        int[][] steps = {{-1, 0, 0, 4}, {1, 0, 0, 5}, {0, 0, -1, 2}, {0, 0, 1, 3}, {0, -1, 0, 0}, {0, 1, 0, 1}};
+        for (boolean changed = true; changed;) {
+            changed = false;
+            for (int at = 0; at < states.length; at++) {
+                for (int[] step : steps) {
+                    int x = at % width + step[0];
+                    int y = at / (width * width) + step[1];
+                    int z = at / width % width + step[2];
+                    if (x < 0 || y < 0 || z < 0 || x >= width || y >= height || z >= width) {
+                        continue;
+                    }
+                    int next = (y * width + z) * width + x;
+                    int lost = states[next] < 0 ? 15 : Math.max(1, light.dampening(states[next]));
+                    if (levels[at] - lost > levels[next] && !light.blocks(states[at], states[next], step[3])) {
+                        levels[next] = (byte) (levels[at] - lost);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        byte[] out = new byte[height * 256];
+        for (int at = 0; at < out.length; at++) {
+            out[at] = levels[((at >> 8) * width + (at >> 4 & 15) + 14) * width + (at & 15) + 14];
+        }
+        return out;
     }
 
     private void dialogInputs() throws Exception {
