@@ -471,6 +471,8 @@ public final class PluginTestMain {
         test("a column the backend stops publishing is unloaded", this::unpublishedColumnsAreForgotten);
         test("a block the backend changed reaches the client",
                 this::backendBlockUpdatesReachTheClient);
+        test("hearts sent before the client has a player wait for it",
+                this::earlyHeartsWaitForJoinGame);
         test("the hearts, the hunger and dying reach the client",
                 this::healthAndDeathReachTheClient);
         test("a dropped stack is drawn and being hurt makes a noise",
@@ -8480,6 +8482,25 @@ public final class PluginTestMain {
                     "starting with the column the player is standing in, which is the one that ends"
                             + " the loading screen");
             equal(0, wanted.getSubChunkPosition().getZ(), "on both axes");
+        }
+    }
+
+    private void earlyHeartsWaitForJoinGame() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+            client.send(new byte[] {0x03}, FRAME_BYTES);
+            acceptor.transport.get().sendToFrontend(playerAttributes(0L,
+                    new AttributeData("minecraft:health", 0F, 40F, 7F),
+                    new AttributeData("minecraft:player.hunger", 0F, 20F, 13F),
+                    new AttributeData("minecraft:player.level", 0F, 24791F, 5F)));
+            Thread.sleep(200);
+            sendBackendStartGame(acceptor, 42L);
+            readJoinSequence(client);
+            JavaPacketReader hearts = new JavaPacketReader(readUntil(client, 0x68));
+            equal(7F, hearts.readFloat(), "the hearts said before the join are delivered after it");
+            equal(13, hearts.readVarInt(), "and the hunger with them");
         }
     }
 

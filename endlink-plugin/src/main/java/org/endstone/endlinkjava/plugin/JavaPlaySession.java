@@ -1007,6 +1007,7 @@ final class JavaPlaySession {
      * its three offers as level costs, so a player who cannot see their level cannot read the only
      * numbers the table gives them.
      */
+    private boolean conditionKnown;
     private int experienceLevel;
     private float experienceProgress;
     /** Whether the player is dead, which is the difference between a respawn and a world change. */
@@ -1211,7 +1212,7 @@ final class JavaPlaySession {
             abilities.applyStartGame(handshake.playerGameType(), handshake.levelGameType());
             javaGameMode = abilities.javaGameMode();
         }
-        channel.write(encoder.joinGame(new JoinGame(
+        int heldBack = channel.open(encoder.joinGame(new JoinGame(
                 JAVA_ENTITY_ID,
                 false,
                 EVERY_WORLD,
@@ -1235,6 +1236,9 @@ final class JavaPlaySession {
                 true,
                 false
         )));
+        if (heldBack > 0) {
+            safeLog("EndlinkJava held back " + heldBack + " packet(s) the backend sent before Join Game");
+        }
         channel.write(encoder.changeDifficulty(2, false));
         channel.write(encoder.setChunkCacheRadius(view.radius()));
         channel.write(encoder.setSimulationDistance(SIMULATION_DISTANCE));
@@ -1298,6 +1302,7 @@ final class JavaPlaySession {
         writeBossBars(bars);
         writeWaypoints(waypoints);
         writeAllEffects();
+        writeCondition();
         // Join Game already carried the game mode, and the client has derived that mode's own
         // abilities from it. This is only what the backend has said on top of that - a granted
         // flight, a changed speed - and it says nothing at all if the backend never did.
@@ -11348,6 +11353,7 @@ final class JavaPlaySession {
                     }
                 }
             }
+            conditionKnown |= changed;
             if (died) {
                 // The message is in a packet of its own that arrives a moment later. Waiting for it
                 // is what puts "was slain by Spider" on the screen instead of a bare "You died";
@@ -11366,6 +11372,30 @@ final class JavaPlaySession {
         }
         if (experienceChanged) {
             writeExperience();
+        }
+    }
+
+    private void writeCondition() {
+        boolean maximumKnown;
+        boolean healthKnown;
+        boolean experienceKnown;
+        synchronized (bedrockLock) {
+            maximumKnown = maximumHealth != FULL_HEALTH;
+            healthKnown = conditionKnown;
+            experienceKnown = experienceLevel != 0 || experienceProgress != 0;
+        }
+        if (maximumKnown) {
+            writeMaximumHealth();
+        }
+        if (healthKnown) {
+            writeHealth();
+        }
+        if (experienceKnown) {
+            writeExperience();
+        }
+        if (inputLocks != 0) {
+            writeMovementSpeed();
+            writeJumpStrength();
         }
     }
 

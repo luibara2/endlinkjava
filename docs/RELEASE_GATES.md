@@ -124,6 +124,30 @@ personal data removed, and issue disposition.
 Evidence: limit table, fuzz corpus/result, load configuration, soak graphs, heap/task comparison, and
 failure-injection results.
 
+### Run of 2026-12-22 (desktop only, not the live proxy)
+
+Setup: three desktop cores and a 1600 MB heap for the proxy, a flat vanilla BDS behind it, bots on protocol 776
+from `java-test-client/rig/load/LoadBots.java`, Mojang's check replaced by a local one in a jar that is never
+shipped. All bots walk in one spot, so every bot sees every other: the worst case for movement packets.
+
+| Players | CPU, steady | Join, median / worst | Heap in use | Dropped |
+| ---: | ---: | --- | ---: | ---: |
+| 20 | 0.6 cores | 0.6 s / 0.9 s | 273 MB | 0 |
+| 40 | 1.7 cores | 1.2 s / 12.8 s | 601 MB | 0 |
+| 60 | 2.6 cores | 3.2 s / 13.3 s | 523 MB | 19 |
+| 80 | 2.9 cores | 5.3 s / 45.7 s | 924 MB | 25, and 4 never joined |
+
+- Forty is what three fast cores hold. the live host has three slower ones that also carry every Bedrock player, so
+  **the live `max-java-players=80` is not safe**. Start public testing at 15 to 20 and measure there.
+- Attackers, five at a time beside two honest players: malformed packets, dig floods, inventory click floods,
+  oversized books, command floods, impossible positions, packet floods and clients that never read. The honest
+  players were never disconnected and the heap returned to its idle size every time.
+- Before login: 2,000 junk connections and 100 idle ones were all closed on time.
+- Found by reading the code as an attacker, fixed the same night, covered by unit tests: silent connections
+  could fill every player slot; one failed `accept` ended the listener and every Java session; an IPv6 network
+  counted as unlimited addresses; sixteen stalled downloads blocked the resource pack server.
+- Not covered: the effect on Bedrock players, a run on the live host, and floods from many networks at once.
+
 ## Gate 8: operator and release review
 
 - Configuration reference, secure defaults, install/upgrade/remove procedures, supported-version

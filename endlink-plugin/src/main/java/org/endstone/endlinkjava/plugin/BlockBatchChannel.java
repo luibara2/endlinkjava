@@ -19,10 +19,18 @@ final class BlockBatchChannel implements JavaPlaySession.Channel {
     private final Java776ClientboundEncoder encoder;
     private final Map<Section, Map<Integer, Integer>> changed = new LinkedHashMap<>();
     private Thread collecting;
+    private boolean open;
+    private int heldBack;
 
     BlockBatchChannel(JavaPlaySession.Channel channel, Java776ClientboundEncoder encoder) {
         this.channel = channel;
         this.encoder = encoder;
+    }
+
+    synchronized int open(byte[] joinGame) throws IOException {
+        channel.write(joinGame);
+        open = true;
+        return heldBack;
     }
 
     synchronized void collect() {
@@ -35,6 +43,10 @@ final class BlockBatchChannel implements JavaPlaySession.Channel {
     }
 
     synchronized void block(int x, int y, int z, int state) throws IOException {
+        if (!open) {
+            heldBack++;
+            return;
+        }
         if (collecting != Thread.currentThread()) {
             write(encoder.blockUpdate(x, y, z, state));
             return;
@@ -45,6 +57,10 @@ final class BlockBatchChannel implements JavaPlaySession.Channel {
 
     @Override
     public synchronized void write(byte[] packet) throws IOException {
+        if (!open) {
+            heldBack++;
+            return;
+        }
         flush();
         channel.write(packet);
     }
