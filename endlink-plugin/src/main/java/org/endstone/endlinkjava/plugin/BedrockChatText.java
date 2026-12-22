@@ -120,7 +120,7 @@ final class BedrockChatText {
     private static Java776Text parse(String message, List<Java776Text> arguments) {
         String trimmed = message.strip();
         if (trimmed.startsWith("{") && trimmed.contains("\"rawtext\"")) {
-            List<Java776Text> parts = rawText(trimmed);
+            List<Java776Text> parts = rawText(trimmed, false);
             if (!parts.isEmpty()) {
                 return Java776Text.literal("").withExtra(parts);
             }
@@ -147,7 +147,7 @@ final class BedrockChatText {
      * only shapes that matter are {@code text} and {@code translate} with {@code with}, and anything
      * it cannot make sense of falls back to showing the message as written rather than failing.
      */
-    private static List<Java776Text> rawText(String json) {
+    private static List<Java776Text> rawText(String json, boolean asArguments) {
         List<Java776Text> parts = new ArrayList<>();
         int at = json.indexOf("\"rawtext\"");
         if (at < 0) {
@@ -175,7 +175,7 @@ final class BedrockChatText {
             String text = field(entry, "text");
             String translate = field(entry, "translate");
             if (text != null) {
-                parts.add(styled(text, null));
+                parts.add(asArguments ? argument(text) : styled(text, null));
             } else if (translate != null) {
                 // The key is not always the whole field: a backend writes its colour in front of it,
                 // as "\u00a7e%multiplayer.player.joined", and Bedrock's own client styles the line and
@@ -201,7 +201,7 @@ final class BedrockChatText {
         int array = entry.indexOf('[', at);
         if (nested >= 0 && (array < 0 || nested < array)) {
             int end = matching(entry, nested, '{', '}');
-            return end < 0 ? List.of() : rawText(entry.substring(nested, end + 1));
+            return end < 0 ? List.of() : rawText(entry.substring(nested, end + 1), true);
         }
         if (array < 0) {
             return List.of();
