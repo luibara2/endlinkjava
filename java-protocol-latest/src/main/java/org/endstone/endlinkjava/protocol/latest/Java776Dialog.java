@@ -47,7 +47,7 @@ public final class Java776Dialog {
     private static final int TAG_COMPOUND = 10;
 
     /** How wide a button is drawn, which is the width the game's own dialogs use. */
-    private static final int BUTTON_WIDTH = 150;
+    public static final int BUTTON_WIDTH = 150;
     private static final int INPUT_WIDTH = 200;
     private static final int TEXT_WIDTH = 300;
     public static final int MAX_INPUTS = 128;
@@ -63,7 +63,11 @@ public final class Java776Dialog {
      * <p>{@code tooltip} is null for a button that says all it has to say on its face. A button with
      * no {@code actionId} is drawn and does nothing, which is what a form's decoration becomes.
      */
-    public record Button(Java776Text label, Java776Text tooltip, String actionId) {
+    public record Button(Java776Text label, Java776Text tooltip, String actionId, int width) {
+        public Button(Java776Text label, Java776Text tooltip, String actionId) {
+            this(label, tooltip, actionId, BUTTON_WIDTH);
+        }
+
         public Button(Java776Text label, String actionId) {
             this(label, null, actionId);
         }
@@ -176,6 +180,7 @@ public final class Java776Dialog {
         out.writeInt(1);
         writeString(out, "type", "minecraft:plain_message");
         writeComponent(out, "contents", body);
+        writeInt(out, "width", TEXT_WIDTH);
         out.writeByte(TAG_END);
     }
 
@@ -278,7 +283,7 @@ public final class Java776Dialog {
         if (button.tooltip() != null) {
             writeComponent(out, "tooltip", button.tooltip());
         }
-        writeInt(out, "width", BUTTON_WIDTH);
+        writeInt(out, "width", button.width());
         if (button.actionId() != null) {
             out.writeByte(TAG_COMPOUND);
             out.writeUTF("action");

@@ -153,7 +153,7 @@ public final class Java776TextRows {
     }
 
     /** A part that moves the cursor by {@code pixels}, or null when it would move it nowhere. */
-    private static Java776Text pad(int pixels) {
+    public static Java776Text pad(int pixels) {
         if (pixels == 0) {
             return null;
         }

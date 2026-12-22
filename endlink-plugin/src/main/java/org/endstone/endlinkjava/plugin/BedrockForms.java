@@ -47,9 +47,10 @@ final class BedrockForms {
      *
      * <p>{@code content} is empty for a form that asks its question in the title alone.
      */
-    record Menu(String title, String content, List<String> buttons) {
+    record Menu(String title, String content, List<String> buttons, List<String> images) {
         Menu {
             buttons = List.copyOf(buttons);
+            images = List.copyOf(images);
         }
     }
 
@@ -240,6 +241,7 @@ final class BedrockForms {
         String title = label(form.get("title"));
         String content = label(form.get("content"));
         List<String> buttons = new ArrayList<>();
+        List<String> images = new ArrayList<>();
         if ("form".equals(type)) {
             // Older servers call the list buttons and fill it with plain strings; newer ones call
             // it elements and mark each entry's kind, because the same list can hold things that are
@@ -264,6 +266,9 @@ final class BedrockForms {
                     continue;
                 }
                 buttons.add(label(button.get("text")));
+                images.add(button.get("image") instanceof java.util.Map<?, ?> image
+                        && "path".equals(asString(image.get("type")))
+                        && asString(image.get("data")) != null ? asString(image.get("data")) : "");
                 if (buttons.size() >= MAX_BUTTONS) {
                     break;
                 }
@@ -279,7 +284,7 @@ final class BedrockForms {
         if (buttons.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new Menu(title, content, buttons));
+        return Optional.of(new Menu(title, content, buttons, images));
     }
 
     /** Whether a form's answer is a button index or a yes/no, which the two kinds differ on. */

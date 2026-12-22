@@ -4857,8 +4857,7 @@ final class JavaPlaySession {
             for (BedrockForms.NpcButton button : all) {
                 closes |= button.mode() == BedrockForms.NpcButton.ON_CLOSE;
                 if (button.mode() == BedrockForms.NpcButton.PRESSED && buttons.size() < Java776Dialog.MAX_BUTTONS) {
-                    buttons.add(new Java776Dialog.Button(BedrockChatText.convert(
-                            button.name().isBlank() ? "Next" : button.name().replace('\n', ' '), null),
+                    buttons.add(button(button.name().isBlank() ? "Next" : button.name(), null,
                             NPC_ACTION + indexes.size()));
                     indexes.add(button.index());
                 }
@@ -4869,8 +4868,7 @@ final class JavaPlaySession {
                 runtimeId = npc == null ? packet.getUniqueEntityId() : npc.runtimeEntityId();
                 openNpcTalk = new NpcTalk(runtimeId, packet.getSceneName(), List.copyOf(indexes), closes);
             }
-            Java776Dialog.Button leave = new Java776Dialog.Button(BedrockChatText.convert("Close", null),
-                    NPC_ACTION + FORM_CANCEL);
+            Java776Dialog.Button leave = button("Close", null, NPC_ACTION + FORM_CANCEL);
             boolean bare = buttons.isEmpty();
             channel.write(encoder.showDialog(Java776Dialog.multiAction(
                     BedrockChatText.convert(packet.getNpcName() == null || packet.getNpcName().isBlank()
@@ -12139,7 +12137,9 @@ final class JavaPlaySession {
         int shown = Math.min(labels.size(), Java776Dialog.MAX_BUTTONS);
         List<Java776Dialog.Button> buttons = new ArrayList<>(shown);
         for (int index = 0; index < shown; index++) {
-            buttons.add(button(labels.get(index), FORM_ACTION + form.getFormId() + "/" + index));
+            buttons.add(button(labels.get(index),
+                    index < drawn.images().size() ? drawn.images().get(index) : null,
+                    FORM_ACTION + form.getFormId() + "/" + index));
         }
         synchronized (bedrockLock) {
             openFormId = form.getFormId();
@@ -12157,9 +12157,7 @@ final class JavaPlaySession {
                     // Not decoration: a dialog's exit button is also what an Escape does, so this is
                     // what stops a player walking away from a question the backend is still waiting
                     // on the answer to.
-                    new Java776Dialog.Button(
-                            BedrockChatText.convert("Close", null),
-                            FORM_ACTION + form.getFormId() + "/" + FORM_CANCEL))));
+                    button("Close", null, FORM_ACTION + form.getFormId() + "/" + FORM_CANCEL))));
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not show a backend form: " + exception);
             answerForm(form.getFormId(), null);
@@ -12223,17 +12221,14 @@ final class JavaPlaySession {
         }
     }
 
-    private static Java776Dialog.Button button(String label, String actionId) {
-        String text = label == null || label.isBlank() ? " " : label;
-        int newline = text.indexOf('\n');
-        if (newline < 0) {
-            return new Java776Dialog.Button(BedrockChatText.convert(text, null), actionId);
+    private Java776Dialog.Button button(String label, String image, String actionId) {
+        Java776Font font = null;
+        try {
+            font = Java776Font.load();
+        } catch (JavaProtocolException exception) {
+            safeLog("Could not measure a menu button: " + exception);
         }
-        String rest = text.substring(newline + 1).replace('\n', ' ').trim();
-        return new Java776Dialog.Button(
-                BedrockChatText.convert(text.substring(0, newline), null),
-                rest.isBlank() ? null : BedrockChatText.convert(rest, null),
-                actionId);
+        return content.menuLook().button(label, image, actionId, packLoaded, font);
     }
 
     /**

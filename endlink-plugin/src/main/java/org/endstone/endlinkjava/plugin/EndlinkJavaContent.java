@@ -518,7 +518,7 @@ final class EndlinkJavaContent {
                     extras.put(name, value);
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
-                        || name.startsWith("screen.")) {
+                        || name.startsWith("screen.") || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
                     items.put(name.substring("item.".length()), new Appearance(value));
@@ -1023,6 +1023,10 @@ final class EndlinkJavaContent {
         } catch (NumberFormatException exception) {
             return 0;
         }
+    }
+
+    BedrockMenuLook menuLook() {
+        return new BedrockMenuLook(extras);
     }
 
     BedrockScreen screen(String title, int size) {

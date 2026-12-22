@@ -297,6 +297,7 @@ public final class PluginTestMain {
         test("a beacon is levelled and paid", MenuTests::beacon);
         test("a mount shows its own inventory", MenuTests::horse);
         test("a container is laid out the way its pack draws it", MenuTests::screen);
+        test("a menu button draws two lines and an icon", MenuTests::buttons);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
         test("tripwire, chorus, kelp and snowy grass take their neighbours' shape", BlockShapesTests::otherShapes);
@@ -9230,6 +9231,7 @@ public final class PluginTestMain {
         equal(2, menu.buttons().size(), "both elements marked as buttons are choices");
         check(menu.buttons().get(0).contains("TNT Run"), "the first is the one the hub named first");
         check(menu.buttons().get(1).contains("Survival"), "and the second the second");
+        equal(List.of("textures/items/dye_powder_orange", ""), menu.images(), "each with the picture it asks for");
         check(!BedrockForms.isModal(selector), "a list form is answered by index, not by yes or no");
 
         // A modal is two named buttons and its answer is a boolean, which is why the two kinds

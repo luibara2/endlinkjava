@@ -53,6 +53,22 @@ its colour, and a background of glyphs in a font from one of your packs are opti
     screen.press.font = decor:screens
     screen.press.glyphs = \ue000\ue001
 
+Menu lines let a pack give a server's menus two-line buttons and icons. A Java button draws one line, so
+the second line of a label is its tooltip unless a pack supplies two fonts, one drawing four pixels
+higher and one five pixels lower than the default font, with the same letters at the same widths. An
+icon is named by the picture the backend asks for, and is a glyph of the icon font followed by how far
+that glyph moves the cursor. Button-width is 150 unless a line says otherwise, up to 300:
+
+    menu.button-width = 220
+    menu.font.top = decor:menu_top
+    menu.font.bottom = decor:menu_bottom
+    menu.font.icons = decor:menu_icons
+    menu.icon.textures/ui/cancel = \ue001 17
+
+A character the default font's own sheets do not hold needs its width in both fonts named, by its code:
+
+    menu.glyph.27a5 = 8
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

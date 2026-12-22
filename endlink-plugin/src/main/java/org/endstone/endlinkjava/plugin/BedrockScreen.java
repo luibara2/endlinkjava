@@ -72,7 +72,7 @@ record BedrockScreen(int[] contentSlots, int size, String name, String colour, S
         return Java776Text.literal("").withExtra(parts);
     }
 
-    private static String unescape(String text) {
+    static String unescape(String text) {
         StringBuilder out = new StringBuilder(text.length());
         for (int index = 0; index < text.length(); index++) {
             if (text.startsWith("\\u", index) && index + 6 <= text.length()) {

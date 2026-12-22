@@ -122,6 +122,68 @@ final class MenuTests {
         check(java.util.Arrays.equals(packet, new byte[] {0x29, 4, 5, 0, 0, 0, 9}), "mount screen layout");
     }
 
+    static void buttons() throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Font font =
+                org.endstone.endlinkjava.protocol.latest.Java776Font.load();
+        java.util.Map<String, String> values = java.util.Map.of("menu.button-width", "220",
+                "menu.font.top", "net:top", "menu.font.bottom", "net:bottom", "menu.font.icons", "net:icons",
+                "menu.icon.textures/ui/cancel", "\\ue000 15", "menu.glyph.27a5", "8");
+        BedrockMenuLook look = new BedrockMenuLook(values);
+        String two = "\u00a76\u00a7lTNT Run\n\u00a7f\u27a5 \u00a76Tap to Join!";
+        String drawn = text(look.button(two, "textures/ui/cancel", "a:b", true, font));
+        check(drawn.contains("net:top") && drawn.contains("net:bottom") && drawn.contains("net:icons")
+                && drawn.contains("Tap to Join!"), "both lines and the icon are on the button");
+        check(look.button(two, null, "a:b", true, font).tooltip() == null, "so nothing is left for a tooltip");
+        check(look.button(two, null, "a:b", true, font).width() == 220, "at the width the pack asks for");
+        check(look.button(two, "textures/ui/cancel", "a:b", false, font).tooltip() != null
+                        && !text(look.button(two, "textures/ui/cancel", "a:b", false, font)).contains("net:"),
+                "a client without the pack gets one line and a tooltip");
+        check(look.button("a\n\u4e00", null, "a:b", true, font).tooltip() != null,
+                "a character the fonts lack is not drawn as a box");
+        check(look.button("a\n" + "W".repeat(60), null, "a:b", true, font).tooltip() != null,
+                "a line wider than the button stays a tooltip");
+        check(!text(look.button("Back", "textures/ui/unheard", "a:b", true, font)).contains("net:"),
+                "an icon the pack does not name is left out");
+        BedrockMenuLook plain = new BedrockMenuLook(java.util.Map.of());
+        check(plain.button(two, "textures/ui/cancel", "a:b", true, font).tooltip() != null
+                && plain.button("Back", null, "a:b", true, font).width() == 150, "no lines, no change");
+        for (String label : java.util.List.of("Back", two, "x\ny", "\u00a7lWide bold title\nz")) {
+            for (String image : new String[] {null, "textures/ui/cancel"}) {
+                org.endstone.endlinkjava.protocol.latest.Java776Text built =
+                        look.button(label, image, "a:b", true, font).label();
+                String all = text(look.button(label, image, "a:b", true, font));
+                if (all.contains("net:")) {
+                    check(travel(built, image != null, label.contains("\u27a5")) == 212,
+                            "every laid out label is as wide as the button inside its edge: " + label);
+                }
+            }
+        }
+    }
+
+    private static int travel(org.endstone.endlinkjava.protocol.latest.Java776Text text, boolean icon, boolean sign)
+            throws Exception {
+        org.endstone.endlinkjava.protocol.latest.Java776Font font =
+                org.endstone.endlinkjava.protocol.latest.Java776Font.load();
+        int width = font.width(text) + (icon ? 15 - font.advance(0xe000, false) : 0)
+                + (sign ? 8 - font.advance(0x27a5, false) : 0);
+        String all = new String(text.toNbt(), java.nio.charset.StandardCharsets.UTF_8);
+        for (int bit = 0; bit < 11; bit++) {
+            for (int back = 0; back < 2; back++) {
+                char pad = (char) ((back == 0 ? 0xe000 : 0xe080) + bit);
+                int count = (int) all.chars().filter(character -> character == pad).count();
+                if (icon && pad == 0xe000) {
+                    count--;
+                }
+                width += count * ((back == 0 ? 1 : -1) * (1 << bit) - font.advance(pad, false));
+            }
+        }
+        return width;
+    }
+
+    private static String text(org.endstone.endlinkjava.protocol.latest.Java776Dialog.Button button) throws Exception {
+        return new String(button.label().toNbt(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     static ItemData item(String identifier, int count) {
         return ItemData.builder()
                 .definition(new SimpleItemDefinition(identifier, 1, false))
