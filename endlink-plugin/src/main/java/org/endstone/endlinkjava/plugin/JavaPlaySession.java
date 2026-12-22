@@ -1461,7 +1461,7 @@ final class JavaPlaySession {
                     false);
 
             if (decoded.unmapped() > 0) {
-                reportUnmapped(decoded);
+                reportUnmapped(decoded, packet.getChunkX() << 4, bedrockDimension.minimumY(), packet.getChunkZ() << 4);
             }
             // The same column, whichever way the backend chose to deliver it: a stair corner and a
             // fence arm still have to be worked out, and its seams still have to be settled against
@@ -1777,7 +1777,8 @@ final class JavaPlaySession {
                     pending.bedrockSections[sectionIndex] = decoded.bedrockSections()[0];
                     pending.blockEntities.addAll(decoded.blockEntities());
                     if (decoded.unmapped() > 0) {
-                        reportUnmapped(decoded);
+                        reportUnmapped(decoded, chunkX << 4,
+                                bedrockDimension.minimumY() + (sectionIndex << 4), chunkZ << 4);
                     }
                 } catch (JavaProtocolException | RuntimeException exception) {
                     safeLog("Could not translate a backend sub-chunk: " + exception);
@@ -2544,6 +2545,19 @@ final class JavaPlaySession {
         }
     }
 
+    private static String whereIn(int[][] sections, int runtimeId, int x, int y, int z) {
+        for (int section = 0; section < sections.length; section++) {
+            int[] blocks = sections[section];
+            for (int index = 0; blocks != null && index < blocks.length; index++) {
+                if (blocks[index] == runtimeId) {
+                    return " at " + (x + (index & 15)) + " " + (y + (section << 4) + (index >> 8))
+                            + " " + (z + (index >> 4 & 15));
+                }
+            }
+        }
+        return ", in the liquid layer";
+    }
+
     /**
      * Says which Bedrock blocks had no Java counterpart, once per id.
      *
@@ -2552,10 +2566,11 @@ final class JavaPlaySession {
      * gave the block, and reading it back out of that palette names the block outright. That is the
      * difference between "some blocks did not translate" and "every flowing level of water did".
      */
-    private void reportUnmapped(BedrockChunkReader.Column decoded) {
+    private void reportUnmapped(BedrockChunkReader.Column decoded, int x, int y, int z) {
         for (int runtimeId : decoded.unmappedIds()) {
             logOnce("unmapped block " + runtimeId,
-                    "has no Java block for the backend's block id " + runtimeId);
+                    "has no Java block for the backend's block id " + runtimeId
+                            + whereIn(decoded.bedrockSections(), runtimeId, x, y, z));
         }
     }
 

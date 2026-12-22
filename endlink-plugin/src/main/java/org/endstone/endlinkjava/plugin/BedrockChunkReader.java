@@ -283,6 +283,7 @@ final class BedrockChunkReader {
         }
         int[] palette = new int[paletteSize];
         int[] runtimePalette = new int[paletteSize];
+        boolean[] unknown = null;
         for (int index = 0; index < paletteSize; index++) {
             int runtimeId = readVarInt(data);
             runtimePalette[index] = runtimeId;
@@ -294,10 +295,10 @@ final class BedrockChunkReader {
                 javaState = customBlocks.javaState(runtimeId);
             }
             if (javaState == BedrockBlockMapping.UNMAPPED) {
-                unmapped[0]++;
-                if (unmappedIds.size() < MAX_REPORTED_UNMAPPED) {
-                    unmappedIds.add(runtimeId);
+                if (unknown == null) {
+                    unknown = new boolean[paletteSize];
                 }
+                unknown[index] = true;
                 javaState = airStateId;
             }
             // The liquid layer is what says a block stands in water, and it is read below. A state
@@ -316,6 +317,13 @@ final class BedrockChunkReader {
             int paletteIndex = (word >>> shift) & mask;
             if (paletteIndex >= paletteSize) {
                 throw new JavaProtocolException("Bedrock storage indexes outside its palette");
+            }
+            if (unknown != null && unknown[paletteIndex]) {
+                unknown[paletteIndex] = false;
+                unmapped[0]++;
+                if (unmappedIds.size() < MAX_REPORTED_UNMAPPED) {
+                    unmappedIds.add(runtimePalette[paletteIndex]);
+                }
             }
             // Bedrock is x-major with Y fastest; Java is y-major with X fastest.
             int x = (bedrockIndex >> 8) & 0xf;
