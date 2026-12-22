@@ -83,4 +83,34 @@ final class BedrockLang {
     static String pattern(String key) {
         return patterns.get(key);
     }
+
+    private static final java.util.Set<String> REWORDED = java.util.Set.of(
+            "book.byAuthor",
+            "commands.ban.failed",
+            "commands.ban.success",
+            "commands.banip.success",
+            "commands.damage.success",
+            "commands.deop.failed",
+            "commands.kick.success",
+            "commands.locate.biome.success",
+            "commands.op.failed",
+            "commands.particle.success",
+            "commands.save.failed",
+            "commands.scoreboard.players.get.success",
+            "commands.setblock.success",
+            "commands.setworldspawn.success",
+            "commands.spawnpoint.success.single",
+            "commands.spreadplayers.success.teams",
+            "commands.summon.success",
+            "commands.worldborder.damage.amount.success",
+            "commands.worldborder.damage.buffer.success",
+            "commands.worldborder.warning.distance.success",
+            "commands.worldborder.warning.time.success",
+            "demo.day.6",
+            "selectServer.deleteWarning",
+            "selectWorld.deleteWarning");
+
+    static String key(String key) {
+        return REWORDED.contains(key) ? "bedrock." + key : key;
+    }
 }

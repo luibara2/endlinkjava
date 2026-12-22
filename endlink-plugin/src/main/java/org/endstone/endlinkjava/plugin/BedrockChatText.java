@@ -91,7 +91,7 @@ final class BedrockChatText {
     static Java776Text convert(String message, String source, List<String> parameters) {
         List<Java776Text> arguments = new ArrayList<>(parameters.size());
         for (String parameter : parameters) {
-            arguments.add(styled(parameter, null));
+            arguments.add(argument(parameter));
         }
         return build(message, source, arguments);
     }
@@ -129,6 +129,10 @@ final class BedrockChatText {
             return translated(trimmed, arguments);
         }
         return styled(message, arguments);
+    }
+
+    private static Java776Text argument(String text) {
+        return styled(text, text.startsWith("%") ? List.of() : null);
     }
 
     private static boolean isBareKey(String message) {
@@ -218,7 +222,7 @@ final class BedrockChatText {
             if (close < 0) {
                 break;
             }
-            parts.add(styled(body.substring(quote + 1, close), null));
+            parts.add(argument(body.substring(quote + 1, close)));
             cursor = close + 1;
         }
         return parts;
@@ -340,7 +344,7 @@ final class BedrockChatText {
     }
 
     static Java776Text translated(String key, List<Java776Text> arguments) {
-        Java776Text text = Java776Text.translatable(key, arguments);
+        Java776Text text = Java776Text.translatable(BedrockLang.key(key), arguments);
         String pattern = BedrockLang.pattern(key);
         return pattern == null ? text : text.withFallback(pattern);
     }

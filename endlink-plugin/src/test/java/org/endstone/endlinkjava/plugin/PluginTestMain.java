@@ -7709,6 +7709,12 @@ public final class PluginTestMain {
     }
 
     private void paintings() {
+        equal("bedrock.commands.setblock.success", BedrockLang.key("commands.setblock.success"), "a reworded key");
+        equal("commands.give.success", BedrockLang.key("commands.give.success"), "a shared one");
+        String mode = nbtTextOf(BedrockChatText.convert("{\"rawtext\":[{\"translate\":\"gameMode.changed\","
+                + "\"with\":[\"%createWorldScreen.gameMode.creative\"]}]}", ""));
+        check(mode.contains("createWorldScreen.gameMode.creative") && !mode.contains("%createWorldScreen"),
+                "a key inside a rawtext list is translated: " + mode);
         BedrockPaintings.Hung small = BedrockPaintings.hang(10.5, 70.5, 3.03, 0, "Kebab").orElseThrow();
         equal(List.of(10, 70, 3, 3), List.of(small.x(), small.y(), small.z(), small.direction()), "one block, south");
         BedrockPaintings.Hung wide = BedrockPaintings.hang(11.0, 71.0, 3.03, 0, "SkullAndRoses").orElseThrow();

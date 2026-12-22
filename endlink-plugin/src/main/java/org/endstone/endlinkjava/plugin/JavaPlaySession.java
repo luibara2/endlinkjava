@@ -4888,7 +4888,7 @@ final class JavaPlaySession {
                 fallback.append(index == 0 ? ": " : ", ").append("%s");
             }
             String pattern = BedrockLang.pattern(key);
-            Java776Text line = Java776Text.translatable(key, arguments)
+            Java776Text line = Java776Text.translatable(BedrockLang.key(key), arguments)
                     .withFallback(pattern == null ? fallback.toString() : pattern);
             deliverSystemMessage(failed ? line.withColor("red") : line);
         }
