@@ -7984,6 +7984,11 @@ public final class PluginTestMain {
                 new org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint()), 1L, 0, id -> body);
         equal(BedrockLocatorBar.UNTRACK, near.get(0).operation(), "one that came near");
         equal(body, near.get(1).id(), "is followed by its body");
+        equal(List.of(new BedrockLocatorBar.Change(BedrockLocatorBar.UPDATE, body, 0x112233, 4, 65, -3)),
+                bar.follow(1L, 0, id -> new BedrockLocatorBar.Body(body, 4.9, 65, -2.1)), "wherever it walks");
+        equal(List.of(), bar.follow(1L, 0, id -> new BedrockLocatorBar.Body(body, 4.2, 65.5, -2.9)),
+                "said once per block");
+        equal(List.of(), bar.follow(1L, 0, id -> null), "and not at all once it is out of sight");
         equal(0, bar.apply(located(org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action.ADD,
                 UUID.randomUUID(), added), 5L, 0, id -> null).size(), "a player is not on their own bar");
         equal(List.of(new BedrockLocatorBar.Change(BedrockLocatorBar.UNTRACK, body, 0, 0, 0, 0)), bar.apply(located(

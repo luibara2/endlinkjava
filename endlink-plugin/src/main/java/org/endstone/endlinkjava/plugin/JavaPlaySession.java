@@ -6275,9 +6275,17 @@ final class JavaPlaySession {
             atZ = z;
         }
         List<BedrockEntityTracker.Tracked> near = new ArrayList<>();
+        List<BedrockLocatorBar.Change> followed = List.of();
         synchronized (bedrockLock) {
             if (!joined) {
                 return;
+            }
+            if (dimension != null) {
+                followed = locatorBar.follow(bedrockUniqueEntityId, dimension.bedrockId(), unique -> {
+                    BedrockEntityTracker.Tracked body = entities.byUniqueId(unique);
+                    return body == null ? null
+                            : new BedrockLocatorBar.Body(body.entityUuid(), body.x(), body.y(), body.z());
+                });
             }
             for (BedrockEntityTracker.Tracked tracked : entities.all()) {
                 if (tracked.itemDisplayModel() != null && Math.abs(tracked.x() - atX) <= RIG_REACH
@@ -6286,6 +6294,7 @@ final class JavaPlaySession {
                 }
             }
         }
+        writeWaypoints(followed);
         near.sort(java.util.Comparator.comparingDouble(tracked -> Math.abs(tracked.x() - atX)
                 + Math.abs(tracked.y() - atY) + Math.abs(tracked.z() - atZ)));
         double seconds = rigSeconds() + RIG_BEAT_TICKS / 20.0;

@@ -4,6 +4,7 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint;
 import org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket;
 
@@ -69,6 +70,29 @@ final class BedrockLocatorBar {
                 point.entity = said.getEntityUniqueId();
             }
             show(handle, point, self, dimension, entities, changes);
+        }
+        return changes;
+    }
+
+    record Body(UUID id, double x, double y, double z) {
+    }
+
+    List<Change> follow(long self, int dimension, LongFunction<Body> bodies) {
+        List<Change> changes = new ArrayList<>();
+        for (Map.Entry<UUID, Point> entry : points.entrySet()) {
+            Point point = entry.getValue();
+            Body body = point.entity == null || point.entity == self || !point.visible
+                    ? null : bodies.apply(point.entity);
+            if (body == null) {
+                continue;
+            }
+            Vector3f at = Vector3f.from(Math.floor(body.x()), Math.floor(body.y()), Math.floor(body.z()));
+            if (body.id().equals(point.shown) && point.position.getDimension() == dimension
+                    && at.equals(point.position.getPosition().floor().toFloat())) {
+                continue;
+            }
+            point.position = new LocatorBarWaypoint.WorldPosition(at, dimension);
+            show(entry.getKey(), point, self, dimension, unique -> body.id(), changes);
         }
         return changes;
     }
