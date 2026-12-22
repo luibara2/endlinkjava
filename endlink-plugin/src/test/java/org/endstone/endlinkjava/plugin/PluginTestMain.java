@@ -442,6 +442,7 @@ public final class PluginTestMain {
         test("water comes and goes inside a block", this::waterInsideBlocks);
         test("a section stored as one block is read", this::singleBlockSection);
         test("a client that falls behind keeps only the newest movement", this::outboundQueue);
+        test("the locator bar follows other players", this::locatorBar);
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
@@ -7798,6 +7799,43 @@ public final class PluginTestMain {
             check(queue.offer(new byte[] {0x08, (byte) (block >> 8), (byte) block}), "everything else is kept");
         }
         check(!queue.offer(new byte[] {0x08, 9, 9}), "until the queue is full");
+    }
+
+    private void locatorBar() {
+        BedrockLocatorBar bar = new BedrockLocatorBar();
+        UUID handle = UUID.randomUUID();
+        UUID body = UUID.randomUUID();
+        org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint added =
+                new org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint();
+        added.setWorldPosition(new org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint.WorldPosition(
+                Vector3f.from(-3.5F, 70F, 9.9F), 0));
+        added.setColor(new java.awt.Color(0x80112233, true));
+        added.setEntityUniqueId(5L);
+        List<BedrockLocatorBar.Change> first = bar.apply(located(
+                org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action.ADD, handle, added), 1L, 0, id -> null);
+        equal(List.of(new BedrockLocatorBar.Change(BedrockLocatorBar.TRACK, handle, 0x112233, -4, 70, 9)), first,
+                "a player far away is a point");
+        equal(first, bar.snapshot(), "which a late client is told about");
+        List<BedrockLocatorBar.Change> near = bar.apply(located(
+                org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action.UPDATE, handle,
+                new org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint()), 1L, 0, id -> body);
+        equal(BedrockLocatorBar.UNTRACK, near.get(0).operation(), "one that came near");
+        equal(body, near.get(1).id(), "is followed by its body");
+        equal(0, bar.apply(located(org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action.ADD,
+                UUID.randomUUID(), added), 5L, 0, id -> null).size(), "a player is not on their own bar");
+        equal(List.of(new BedrockLocatorBar.Change(BedrockLocatorBar.UNTRACK, body, 0, 0, 0, 0)), bar.apply(located(
+                org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action.REMOVE, handle, added), 1L, 0, id -> body),
+                "and one that leaves is taken off");
+    }
+
+    private static org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket located(
+            org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Action action, UUID handle,
+            org.cloudburstmc.protocol.bedrock.data.LocatorBarWaypoint waypoint) {
+        org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket packet =
+                new org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket();
+        packet.getWaypoints().add(new org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket.Payload(
+                action, handle, waypoint));
+        return packet;
     }
 
     private void paintings() throws Exception {

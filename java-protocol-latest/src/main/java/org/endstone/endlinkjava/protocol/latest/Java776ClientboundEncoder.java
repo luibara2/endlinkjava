@@ -1542,6 +1542,22 @@ public final class Java776ClientboundEncoder {
                 .writeFloat(pitch));
     }
 
+    public byte[] waypoint(int operation, UUID id, int color, int x, int y, int z) throws JavaProtocolException {
+        Objects.requireNonNull(id, "id");
+        if (operation < 0 || operation > 2) {
+            throw new IllegalArgumentException("operation");
+        }
+        return packet(JavaConnectionPhase.PLAY, 0x8a, output -> {
+            output.writeVarInt(operation).writeBoolean(true).writeUuid(id)
+                    .writeString("minecraft:default", 32767)
+                    .writeBoolean(color >= 0);
+            if (color >= 0) {
+                output.writeByte(color >> 16 & 0xff).writeByte(color >> 8 & 0xff).writeByte(color & 0xff);
+            }
+            output.writeVarInt(1).writeVarInt(x).writeVarInt(y).writeVarInt(z);
+        });
+    }
+
     public byte[] entityBaby(int entityId, int index, boolean baby) throws JavaProtocolException {
         requireEntityId(entityId);
         return packet(JavaConnectionPhase.PLAY, 0x63, output -> {

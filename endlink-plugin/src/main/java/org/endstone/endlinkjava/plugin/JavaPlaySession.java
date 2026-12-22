@@ -629,6 +629,7 @@ final class JavaPlaySession {
      * and read again when the Java client is ready to be told, which is the other one.
      */
     private final BedrockBossBars bossBars = new BedrockBossBars();
+    private final BedrockLocatorBar locatorBar = new BedrockLocatorBar();
     /** The backend's command list, guarded by {@link #bedrockLock} for the same reason. */
     private final BedrockCommandTree commandTree = new BedrockCommandTree();
     /**
@@ -1249,6 +1250,7 @@ final class JavaPlaySession {
         List<WorldClock> worldClocks;
         List<BedrockScoreboard.Change> board;
         List<BedrockBossBars.Change> bars;
+        List<BedrockLocatorBar.Change> waypoints;
         long gameTime;
         int heldHotbarSlot;
         boolean inventoryKnown;
@@ -1264,6 +1266,7 @@ final class JavaPlaySession {
             inventoryKnown = inventory.isKnown();
             board = scoreboard.snapshot();
             bars = bossBars.snapshot();
+            waypoints = locatorBar.snapshot();
         }
         flushQueuedMessages();
         sendTabListAdditions(roster);
@@ -1293,6 +1296,7 @@ final class JavaPlaySession {
         }
         writeScoreboard(board);
         writeBossBars(bars);
+        writeWaypoints(waypoints);
         writeAllEffects();
         // Join Game already carried the game mode, and the client has derived that mode's own
         // abilities from it. This is only what the backend has said on top of that - a granted
@@ -4003,6 +4007,10 @@ final class JavaPlaySession {
             onBackendTitle(title);
             return;
         }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket located) {
+            onBackendLocatorBar(located);
+            return;
+        }
         if (packet instanceof BossEventPacket boss) {
             onBackendBossEvent(boss);
             return;
@@ -4215,6 +4223,35 @@ final class JavaPlaySession {
     }
 
     /** Forwards one backend boss-bar packet, as whatever it means to a client that holds bars. */
+    private void onBackendLocatorBar(org.cloudburstmc.protocol.bedrock.packet.LocatorBarPacket packet) {
+        List<BedrockLocatorBar.Change> changes;
+        synchronized (bedrockLock) {
+            BedrockDimension here = dimension;
+            if (here == null) {
+                return;
+            }
+            changes = locatorBar.apply(packet, bedrockUniqueEntityId, here.bedrockId(), unique -> {
+                BedrockEntityTracker.Tracked tracked = entities.byUniqueId(unique);
+                return tracked == null ? null : tracked.entityUuid();
+            });
+            if (!joined) {
+                return;
+            }
+        }
+        writeWaypoints(changes);
+    }
+
+    private void writeWaypoints(List<BedrockLocatorBar.Change> changes) {
+        try {
+            for (BedrockLocatorBar.Change change : changes) {
+                channel.write(encoder.waypoint(change.operation(), change.id(), change.color(),
+                        change.x(), change.y(), change.z()));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not update the locator bar: " + exception);
+        }
+    }
+
     private void onBackendBossEvent(BossEventPacket packet) {
         List<BedrockBossBars.Change> changes;
         boolean ready;
@@ -6707,6 +6744,7 @@ final class JavaPlaySession {
                         "generated catalog has no " + target.javaDimensionType()));
         List<BedrockScoreboard.Change> board;
         List<BedrockBossBars.Change> bars;
+        List<BedrockLocatorBar.Change> waypoints;
         boolean inventoryKnown;
         int heldHotbarSlot;
         int javaGameMode;
@@ -6722,6 +6760,7 @@ final class JavaPlaySession {
             profileNames.clear();
             board = scoreboard.clear();
             bars = bossBars.clear();
+            waypoints = locatorBar.clear();
             // The old server's commands go with its world. The next one sends its own list, and
             // until it does the client is better off completing nothing than completing a command
             // that no longer exists.
@@ -6805,6 +6844,7 @@ final class JavaPlaySession {
         // keeps the board: one not taken down here stays on the screen over the new world for ever,
         // because the new backend has never heard of it.
         writeBossBars(bars);
+        writeWaypoints(waypoints);
         // A Java client builds a new player at a respawn and gives it none of the old one's
         // effects, while a Bedrock backend that changed the player's dimension does not send them
         // again - so without this, night vision went dark at every portal.
