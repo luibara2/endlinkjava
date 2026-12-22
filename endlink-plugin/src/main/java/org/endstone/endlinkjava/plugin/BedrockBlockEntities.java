@@ -8,6 +8,7 @@ import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.nbt.NbtType;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra;
+import org.endstone.endlinkjava.protocol.latest.Java776BlockEntityStates;
 import org.endstone.endlinkjava.protocol.latest.Java776Chunk;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
 import org.endstone.endlinkjava.protocol.latest.Java776Font;
@@ -16,7 +17,9 @@ import org.endstone.endlinkjava.transport.JavaProtocolException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -196,6 +199,37 @@ final class BedrockBlockEntities {
                 tag.getInt("z", 0) & 15,
                 typeId.getAsInt(),
                 data));
+    }
+
+    List<Java776Chunk.BlockEntity> withMissing(
+            List<Java776Chunk.BlockEntity> present, int[][] sections, int minimumY) throws JavaProtocolException {
+        Java776BlockEntityStates states = Java776BlockEntityStates.load();
+        Set<Integer> named = null;
+        List<Java776Chunk.BlockEntity> all = present;
+        for (int section = 0; section < sections.length; section++) {
+            int[] blocks = sections[section];
+            for (int index = 0; blocks != null && index < blocks.length; index++) {
+                String type = states.drawnBy(blocks[index]);
+                OptionalInt typeId = type == null ? OptionalInt.empty() : facts.blockEntityTypeId(type);
+                if (typeId.isEmpty()) {
+                    continue;
+                }
+                if (named == null) {
+                    named = new HashSet<>();
+                    for (Java776Chunk.BlockEntity entity : present) {
+                        named.add((entity.y() - minimumY) << 8 | entity.z() << 4 | entity.x());
+                    }
+                    all = new ArrayList<>(present);
+                }
+                int x = index & 15;
+                int z = index >> 4 & 15;
+                int local = section << 4 | index >> 8;
+                if (named.add(local << 8 | z << 4 | x)) {
+                    all.add(new Java776Chunk.BlockEntity(x, local + minimumY, z, typeId.getAsInt(), NO_DATA));
+                }
+            }
+        }
+        return all;
     }
 
     static boolean hasData(Java776Chunk.BlockEntity entity) {

@@ -27,6 +27,8 @@ public final class Java776BlockEntityStates {
     private final Map<String, Integer> pots = new HashMap<>();
     private static volatile Java776BlockEntityStates cached;
 
+    private final List<String> drawnTypes = new ArrayList<>();
+    private byte[] drawn = new byte[0];
     private int noteFirst;
     private int noteCount;
 
@@ -65,6 +67,19 @@ public final class Java776BlockEntityStates {
                     case "shulker" -> states.shulkers[Integer.parseInt(parts[1])] = Integer.parseInt(parts[2]);
                     case "skull" -> states.skulls.add(Integer.parseInt(parts[1]));
                     case "pot" -> states.pots.put(parts[1], Integer.parseInt(parts[2]));
+                    case "drawn" -> {
+                        int first = Integer.parseInt(parts[2]);
+                        int last = Integer.parseInt(parts[3]);
+                        String type = "minecraft:" + parts[1];
+                        if (!states.drawnTypes.contains(type)) {
+                            states.drawnTypes.add(type);
+                        }
+                        if (states.drawn.length <= last) {
+                            states.drawn = java.util.Arrays.copyOf(states.drawn, last + 1);
+                        }
+                        java.util.Arrays.fill(states.drawn, first, last + 1,
+                                (byte) (states.drawnTypes.indexOf(type) + 1));
+                    }
                     case "note" -> {
                         states.noteFirst = Integer.parseInt(parts[1]);
                         states.noteCount = Integer.parseInt(parts[2]);
@@ -76,10 +91,15 @@ public final class Java776BlockEntityStates {
         } catch (IOException | RuntimeException exception) {
             throw new JavaProtocolException("Unable to read " + RESOURCE, exception);
         }
-        if (states.pots.isEmpty() || states.skulls.isEmpty() || states.noteCount == 0) {
+        if (states.pots.isEmpty() || states.skulls.isEmpty() || states.drawnTypes.isEmpty() || states.noteCount == 0) {
             throw new JavaProtocolException(RESOURCE + " is incomplete");
         }
         return states;
+    }
+
+    public String drawnBy(int state) {
+        int type = state < 0 || state >= drawn.length ? 0 : drawn[state];
+        return type == 0 ? null : drawnTypes.get(type - 1);
     }
 
     public int banner(int state, int colour) {

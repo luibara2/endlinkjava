@@ -101,6 +101,26 @@ final class MenuTests {
         }
     }
 
+    static void undescribedChests() throws Exception {
+        Java776Facts facts = Java776Facts.load();
+        BedrockBlockEntities translator = new BedrockBlockEntities(facts);
+        int[] blocks = new int[4096];
+        blocks[2 << 8 | 3 << 4 | 4] = 9575;
+        blocks[2 << 8 | 3 << 4 | 5] = 9582;
+        blocks[7 << 8 | 15 << 4 | 15] = 12927;
+        blocks[9 << 8] = facts.requireBlockStateId("minecraft:stone");
+        var chest = translator.translate(org.cloudburstmc.nbt.NbtMap.builder().putString("id", "EnderChest")
+                .putInt("x", 20).putInt("y", -46).putInt("z", 19).build()).orElseThrow();
+        var all = translator.withMissing(java.util.List.of(chest), new int[][] {null, blocks}, -64);
+        check(all.size() == 3 && all.get(0) == chest, "the one the backend described is not doubled: " + all.size());
+        check(all.get(1).x() == 5 && all.get(1).y() == -46 && all.get(1).z() == 3
+                && all.get(1).typeId() == facts.blockEntityTypeId("minecraft:ender_chest").getAsInt(),
+                "an ender chest nobody described is still drawn");
+        check(all.get(2).x() == 15 && all.get(2).y() == -41 && all.get(2).z() == 15
+                && all.get(2).typeId() == facts.blockEntityTypeId("minecraft:banner").getAsInt(), "and a banner");
+        check(translator.withMissing(java.util.List.of(), new int[][] {new int[4096]}, 0).isEmpty(), "air needs none");
+    }
+
     static void beacon() throws Exception {
         check(BedrockMenuCraft.beaconLevels((x, y, z) -> y >= -2, 0, 0, 0) == 2, "two layers");
         check(BedrockMenuCraft.beaconLevels((x, y, z) -> false, 0, 0, 0) == 0, "no pyramid");

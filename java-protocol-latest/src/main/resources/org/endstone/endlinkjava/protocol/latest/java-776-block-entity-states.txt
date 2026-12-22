@@ -98,3 +98,20 @@ pot warped_fungus 21827
 pot warped_roots 21829
 pot white_tulip 10649
 pot wither_rose 10654
+drawn banner 12927 13246
+drawn bell 20805 20836
+drawn chest 3987 4010
+drawn chest 29568 29759
+drawn conduit 15276 15277
+drawn copper_golem_statue 29760 30015
+drawn decorated_pot 32086 32101
+drawn end_gateway 14816 14816
+drawn end_portal 9468 9468
+drawn ender_chest 9575 9582
+drawn hanging_sign 5907 6770
+drawn shulker_box 14864 14965
+drawn sign 5335 5654
+drawn sign 5827 5906
+drawn sign 21642 21721
+drawn skull 10915 11194
+drawn trapped_chest 11207 11230

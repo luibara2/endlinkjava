@@ -298,6 +298,7 @@ public final class PluginTestMain {
         test("a cartography table makes its result", MenuTests::cartography);
         test("a loom weaves the chosen pattern", MenuTests::loom);
         test("a banner in a slot keeps its patterns", MenuTests::bannerItems);
+        test("a chest the backend never described is drawn", MenuTests::undescribedChests);
         test("a placed banner keeps its colour", this::placedBanner);
         test("redstone and copper text is coloured, not crossed out", MenuTests::materialColours);
         test("a beacon is levelled and paid", MenuTests::beacon);

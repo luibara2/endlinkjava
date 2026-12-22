@@ -13,6 +13,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
@@ -24,6 +25,10 @@ public final class GenerateJava776BlockEntityStates {
             "zombie_head", "player_head", "creeper_head", "dragon_head", "piglin_head");
     private static final List<String> SHULKER_FACINGS =
             List.of("north", "east", "south", "west", "up", "down");
+
+    private static final List<String> DRAWN = List.of("banner", "bed", "bell", "chest", "conduit",
+            "copper_golem_statue", "decorated_pot", "end_gateway", "end_portal", "ender_chest",
+            "hanging_sign", "shulker_box", "sign", "skull", "trapped_chest");
 
     private GenerateJava776BlockEntityStates() {
     }
@@ -73,7 +78,35 @@ public final class GenerateJava776BlockEntityStates {
                         .append(run(key.getPath(), 1, null, null)).append('\n');
             }
         }
+        for (String type : DRAWN) {
+            drawn(out, type);
+        }
         Files.writeString(Path.of(arguments[1]), out.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static void drawn(StringBuilder out, String type) {
+        Identifier key = Identifier.withDefaultNamespace(type);
+        if (!BuiltInRegistries.BLOCK_ENTITY_TYPE.containsKey(key)) {
+            return;
+        }
+        BlockEntityType<?> kind = BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(key);
+        int first = -1;
+        int last = -1;
+        for (int id = 0; id < Block.BLOCK_STATE_REGISTRY.size(); id++) {
+            if (!kind.isValid(Block.BLOCK_STATE_REGISTRY.byId(id))) {
+                continue;
+            }
+            if (id != last + 1 || first < 0) {
+                if (first >= 0) {
+                    out.append("drawn ").append(type).append(' ').append(first).append(' ').append(last).append('\n');
+                }
+                first = id;
+            }
+            last = id;
+        }
+        if (first >= 0) {
+            out.append("drawn ").append(type).append(' ').append(first).append(' ').append(last).append('\n');
+        }
     }
 
     private static int run(String name, int size, String property, List<String> order) {

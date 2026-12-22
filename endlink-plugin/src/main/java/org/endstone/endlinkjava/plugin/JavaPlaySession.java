@@ -2011,7 +2011,8 @@ final class JavaPlaySession {
                         : new Dense(blocks, biomeId));
             }
             Column column = new Column(chunkX, chunkZ, bedrockDimension.minimumY(), sections,
-                    translateBlockEntities(bedrockBlockEntities));
+                    blockEntities.withMissing(
+                            translateBlockEntities(bedrockBlockEntities), decoded, bedrockDimension.minimumY()));
             synchronized (blockUpdatesSent) {
                 blockUpdatesSent.remove(columnKey(chunkX, chunkZ));
                 liquids.remove(columnKey(chunkX, chunkZ));

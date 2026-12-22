@@ -3,7 +3,7 @@
   "schema_version": 1,
   "artifact_id": "java-776-generated-block-entity-states",
   "artifact_path": "java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-block-entity-states.txt",
-  "description": "The first Java 26.2 block state id of each block whose Java state is chosen by Bedrock block entity data: banners, beds, shulker boxes, skulls, note block and potted plants. Nothing else.",
+  "description": "The first Java 26.2 block state id of each block whose Java state is chosen by Bedrock block entity data: banners, beds, shulker boxes, skulls, note block and potted plants, and the state runs of each block Java only draws through a block entity. Nothing else.",
   "classification": "generated-facts",
   "distribution": "runtime",
   "contains_third_party_expression": false,
@@ -33,19 +33,19 @@
   "generation": {
     "method": "deterministic-generator",
     "tool": "tools/GenerateJava776BlockEntityStates.java",
-    "tool_revision": "generator:java-776-block-entity-states-v1",
+    "tool_revision": "generator:java-776-block-entity-states-v2",
     "command": "java -cp \"<server.jar bundle>/versions/26.2/server-26.2.jar;<server.jar bundle>/libraries/**/*.jar\" tools/GenerateJava776BlockEntityStates.java --output java-protocol-latest/src/main/resources/org/endstone/endlinkjava/protocol/latest/java-776-block-entity-states.txt",
     "environment": "JDK 25 single-file source launch. The official server's classes are built for a newer Java than this project targets, so this runs under the JDK the Minecraft launcher installs beside the game; the project's own toolchain cannot read those class files.",
     "steps": [
       "Verify the input jar's SHA-1 against Mojang's published version manifest before any value is read, and unpack the bundled inner server jar and its libraries; neither is committed.",
       "Bootstrap the official server's own registries and read, for each listed block, the first id of its unbroken run of states, refusing to emit anything if the run length or property order differs from what the translation assumes.",
-      "Emit block-kind keywords, colour indices, pot plant names and state ids only."
+      "Emit block-kind keywords, colour indices, pot plant names, block entity type names and state ids only."
     ],
     "reproducible": true
   },
   "output": {
-    "sha256": "69fdbedba8694343d53dac2737773549112f11e60625382d90201e1884bc6e22",
-    "size_bytes": 1977
+    "sha256": "d06de73e03eb252748f881f97f1669be37f5549ba06a5fc3b23471543f0f1025",
+    "size_bytes": 2432
   },
   "review": {
     "status": "approved",
