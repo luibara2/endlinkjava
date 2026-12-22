@@ -623,7 +623,7 @@ final class JavaPlaySession {
      * <p>A line whose scorer is a real player is owned by that player's Java profile name, so the
      * board is given the same lookup the tab list was built from rather than one of its own.
      */
-    private final BedrockScoreboard scoreboard = new BedrockScoreboard(this::profileNameOf);
+    private final BedrockScoreboard scoreboard;
     /**
      * The boss bars up right now, guarded by {@link #bedrockLock}: filled from the backend thread
      * and read again when the Java client is ready to be told, which is the other one.
@@ -1161,6 +1161,7 @@ final class JavaPlaySession {
                 .orElseThrow(() -> new JavaProtocolException(
                         "generated catalog has no minecraft:generic damage type"));
         this.content = EndlinkJavaContent.active();
+        this.scoreboard = new BedrockScoreboard(this::profileNameOf, content.sidebarNumbersHidden());
         this.textDisplayEntityType = facts.entityTypeId("minecraft:text_display");
         // The box that gives a display back the click it has not got. Looked up once, because a
         // build whose catalog lacks it can still draw everything - it just cannot be pointed at.

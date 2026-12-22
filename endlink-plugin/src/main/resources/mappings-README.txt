@@ -99,6 +99,11 @@ rows, panel_up3 and panel_low3 for three and so on, up to one more than the rais
     text.actionbar.align = left
     text.actionbar.panel = 6
 
+A sidebar shows the score of each line, as it does on Bedrock. A server whose own Bedrock pack hides
+those numbers hides them here too:
+
+    text.sidebar.numbers = hidden
+
 What the backend actually calls its content is in the proxy log: every identifier EndlinkJava meets
 and cannot place is named there once, with its states, which is the list to write lines for.
 

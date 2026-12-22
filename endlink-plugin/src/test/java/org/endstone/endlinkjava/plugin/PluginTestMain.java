@@ -3926,6 +3926,23 @@ public final class PluginTestMain {
                 ascending.apply(scores(fakeScore(1, "up", 3, "third")))).get(0);
         equal(-3, line.sortValue(), "an ascending objective is sorted by the negated score");
         check(line.drawnValue() != null, "and draws the real number over it");
+
+        BedrockScoreboard quiet = new BedrockScoreboard(entityId -> null, true);
+        quiet.apply(scores(fakeScore(1, "side", 3, "third")));
+        BedrockScoreboard.LineSet held = linesOf(quiet.apply(
+                displayObjective("sidebar", "side", "Side", 1))).get(0);
+        check(held.drawnValue() != null && Arrays.equals(held.drawnValue().toNbt(),
+                        org.endstone.endlinkjava.protocol.latest.Java776Text.literal("").toNbt()),
+                "a server can hide the numbers of its sidebar");
+        equal(3, held.sortValue(), "which leaves the order alone");
+        quiet.apply(displayObjective("belowname", "health", "HP", 1));
+        check(linesOf(quiet.apply(scores(fakeScore(2, "health", 20, "x")))).get(0).drawnValue() == null,
+                "and the numbers of any other place");
+        List<BedrockScoreboard.Change> cleared = quiet.apply(displayObjective("sidebar", "", "", 0));
+        check(cleared.size() == 1 && cleared.get(0) instanceof BedrockScoreboard.ObjectiveDisplayed empty
+                        && empty.slot() == BedrockScoreboard.SLOT_SIDEBAR && empty.objectiveId().isEmpty(),
+                "showing no objective empties the sidebar");
+        check(quiet.apply(displayObjective("sidebar", "", "", 0)).isEmpty(), "once");
     }
 
     /** The scoreboard as the Java client is told it, read off the socket. */

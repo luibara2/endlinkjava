@@ -125,8 +125,15 @@ final class BedrockScoreboard {
     /** A unique entity id to the profile name the Java client knows that player by, or null. */
     private final LongFunction<String> playerNames;
 
+    private final boolean numbersHidden;
+
     BedrockScoreboard(LongFunction<String> playerNames) {
+        this(playerNames, false);
+    }
+
+    BedrockScoreboard(LongFunction<String> playerNames, boolean numbersHidden) {
         this.playerNames = playerNames;
+        this.numbersHidden = numbersHidden;
     }
 
     /**
@@ -137,12 +144,13 @@ final class BedrockScoreboard {
      */
     List<Change> apply(SetDisplayObjectivePacket packet) {
         String objectiveId = packet.getObjectiveId();
-        if (objectiveId == null || objectiveId.isEmpty()) {
-            return List.of();
-        }
         int slot = javaSlot(packet.getDisplaySlot());
         if (slot < 0) {
             return List.of();
+        }
+        if (objectiveId == null || objectiveId.isEmpty()) {
+            return displayed.remove(slot) == null
+                    ? List.of() : List.of(new ObjectiveDisplayed(slot, ""));
         }
         Java776Text title = BedrockChatText.convert(text(packet.getDisplayName()), null);
         Objective objective = objectives.get(objectiveId);
@@ -155,13 +163,16 @@ final class BedrockScoreboard {
         }
         boolean sortOrderChanged = objective.sortOrder != packet.getSortOrder();
         boolean firstDeclaration = !objective.declared;
+        boolean numbersChanged = numbersHidden
+                && (slot == SLOT_SIDEBAR) != objectiveId.equals(displayed.get(SLOT_SIDEBAR));
+        displayed.put(slot, objectiveId);
         objective.title = title;
         objective.sortOrder = packet.getSortOrder();
         objective.declared = true;
 
         List<Change> changes = new ArrayList<>();
         changes.add(new ObjectiveShown(objectiveId, title, !firstDeclaration));
-        if (firstDeclaration || sortOrderChanged) {
+        if (firstDeclaration || sortOrderChanged || numbersChanged) {
             // Lines held while the objective did not exist, and lines whose sort key the new order
             // has just changed. Java drops nothing here, so restating a line is enough.
             for (Line line : lines.values()) {
@@ -170,7 +181,6 @@ final class BedrockScoreboard {
                 }
             }
         }
-        displayed.put(slot, objectiveId);
         changes.add(new ObjectiveDisplayed(slot, objectiveId));
         return changes;
     }
@@ -331,6 +341,9 @@ final class BedrockScoreboard {
         // Negating is what makes Java's fixed descending order agree with an ascending one. The real
         // number is then drawn by a fixed format, so the sort key never reaches the screen.
         int sortValue = ascending ? negate(line.score) : line.score;
+        if (numbersHidden && objective.objectiveId.equals(displayed.get(SLOT_SIDEBAR))) {
+            return new LineSet(line.owner, line.objectiveId, sortValue, line.display, Java776Text.literal(""));
+        }
         Java776Text drawnValue = ascending ? Java776Text.literal(Integer.toString(line.score)) : null;
         return new LineSet(line.owner, line.objectiveId, sortValue, line.display, drawnValue);
     }

@@ -519,6 +519,7 @@ final class EndlinkJavaContent {
                 } else if (name.startsWith("item-equipment.") || name.startsWith("item-glint.")
                         || name.startsWith("block-seconds.") || name.startsWith("particle.")
                         || name.startsWith("screen.") || name.startsWith(TEXT_GLYPH) || name.startsWith("text.actionbar.")
+                        || name.equals(SIDEBAR_NUMBERS)
                         || name.startsWith(BedrockMenuLook.PREFIX)) {
                     extras.put(name, value);
                 } else if (name.startsWith("item.")) {
@@ -1029,6 +1030,7 @@ final class EndlinkJavaContent {
     private static final String TEXT_GLYPH = "text.glyph.";
     private static final String ACTION_BAR_RAISED = "text.actionbar.raised";
     private static final String ACTION_BAR_LOW_TAG = "text.actionbar.low-tag";
+    private static final String SIDEBAR_NUMBERS = "text.sidebar.numbers";
     private volatile Java776Font textFont;
 
     record ActionBar(String text, boolean low) {
@@ -1053,6 +1055,10 @@ final class EndlinkJavaContent {
         return new Java776TextRows.Layout(bounded(ACTION_BAR_RAISED, Java776TextRows.MAX_ROWS - 1), low,
                 "left".equals(extras.getOrDefault("text.actionbar.align", "").trim()),
                 bounded("text.actionbar.panel", 32));
+    }
+
+    boolean sidebarNumbersHidden() {
+        return "hidden".equals(extras.getOrDefault(SIDEBAR_NUMBERS, "").trim());
     }
 
     private int bounded(String name, int most) {
