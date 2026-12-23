@@ -891,6 +891,8 @@ final class JavaPlaySession {
     private final BedrockTrading trading = new BedrockTrading();
     private BedrockStationRecipes stationRecipes = BedrockStationRecipes.NONE;
     private int pendingTradeSelection = -1;
+    private int pendingHandSwaps;
+    private boolean closeInventoryWhenSettled;
     private boolean stationRecipesSent;
     /**
      * The last name typed into an anvil, which is remembered rather than sent - see
@@ -1021,14 +1023,6 @@ final class JavaPlaySession {
     private boolean dead;
     /** When the health reached zero, while the message that names the death is still awaited. */
     private long diedAt;
-    /**
-     * What each dropped stack on the ground is, by the backend's own id for it.
-     *
-     * <p>Kept because the stack is not in the spawn packet Java sends: it is a data field that
-     * follows, and the same field has to follow again when everything tracked is drawn afresh after
-     * a world change.
-     */
-    private final Map<Long, ItemStack> droppedItems = new LinkedHashMap<>();
     /** No interaction is waiting to be acknowledged. A real sequence is not negative. */
     private static final int NO_SEQUENCE = -1;
     /**
@@ -5860,19 +5854,13 @@ final class JavaPlaySession {
                 logOnce("entity cap", "is drawing as many entities as it will (" + entities.size() + ")");
                 return;
             }
-            tracked.setItemCount(stack.count());
-            if (droppedItems.size() < MAX_DRAWN_ITEM_ENTITIES) {
-                droppedItems.put(packet.getRuntimeEntityId(), stack);
-            }
+            tracked.setDroppedStack(stack);
             if (!joined) {
                 return;
             }
         }
         sendSpawn(tracked);
     }
-
-    /** How many dropped stacks are remembered so they can be drawn again after a rejoin. */
-    private static final int MAX_DRAWN_ITEM_ENTITIES = 512;
 
     private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
         try {
@@ -5909,7 +5897,7 @@ final class JavaPlaySession {
             channel.write(encoder.rotateHead(tracked.entityId(), tracked.headYaw()));
             ItemStack carried;
             synchronized (bedrockLock) {
-                carried = droppedItems.get(tracked.runtimeEntityId());
+                carried = tracked.droppedStack();
             }
             if (carried != null) {
                 // Sent here rather than beside the spawn so that a rejoin, which draws everything
@@ -7016,7 +7004,6 @@ final class JavaPlaySession {
             chunkReader = null;
             entities.clear();
             riding.clear();
-            droppedItems.clear();
             profileNames.clear();
             board = scoreboard.clear();
             bars = bossBars.clear();
@@ -8867,6 +8854,7 @@ final class JavaPlaySession {
             case CANCEL_USE_ITEM -> cancelHeldItem();
             case DROP_ITEM -> dropHeldItem(1);
             case DROP_ALL_ITEMS -> dropHeldItem(Integer.MAX_VALUE);
+            case SWAP_ITEM_WITH_OFFHAND -> swapHands();
             default -> logUnhandled("player action " + action.action());
         }
     }
@@ -8907,6 +8895,10 @@ final class JavaPlaySession {
         if (held == null || held.isNull() || held.getCount() <= 0) {
             return;
         }
+        if (BedrockItemLock.of(held) != BedrockItemLock.NONE) {
+            sendOpenWindows();
+            return;
+        }
         OptionalInt bedrockSlot = BedrockInventory.carriedSlot(javaSlot);
         if (bedrockSlot.isEmpty()) {
             return;
@@ -8914,6 +8906,63 @@ final class JavaPlaySession {
         frontend.sendToProxy(BedrockItemActions.drop(bedrockSlot.getAsInt(), held, count));
         // The client emptied the slot itself the moment the key went down.
         notePredictedInventoryChange();
+    }
+
+    private void swapHands() {
+        synchronized (bedrockLock) {
+            if (openWindow != null || pendingHandSwaps >= MAX_QUEUED_CLICKS) {
+                return;
+            }
+            pendingHandSwaps++;
+            if (!backendInventoryOpen) {
+                closeInventoryWhenSettled = true;
+            }
+        }
+        driveItemRequests();
+    }
+
+    private void planHandSwapLocked() {
+        currentMoves = List.of();
+        currentMove = 0;
+        int hand = BedrockInventory.JAVA_HOTBAR_START + inventory.heldHotbarSlot();
+        ItemData held = inventory.rawItem(hand);
+        ItemData other = inventory.rawItem(BedrockInventory.JAVA_OFFHAND);
+        WindowClickPlan.Move move;
+        if (isHeld(held)) {
+            move = new WindowClickPlan.Move(
+                    hand, BedrockInventory.JAVA_OFFHAND, held.getCount(), isHeld(other));
+        } else if (isHeld(other)) {
+            move = new WindowClickPlan.Move(
+                    BedrockInventory.JAVA_OFFHAND, hand, other.getCount(), false);
+        } else {
+            return;
+        }
+        if (lockForbidsLocked(inventory, move)) {
+            itemRequestsMovedSomething = true;
+            return;
+        }
+        currentWindow = inventory;
+        openBackendInventoryLocked();
+        currentMoves = List.of(List.of(move));
+    }
+
+    private boolean lockForbidsLocked(JavaWindow window, WindowClickPlan.Move move) {
+        return lockForbids(window, itemAtLocked(window, move.from()), move.to())
+                || (move.swap() && lockForbids(window, itemAtLocked(window, move.to()), move.from()));
+    }
+
+    private static boolean lockForbids(JavaWindow window, ItemData item, int destination) {
+        return switch (BedrockItemLock.of(item)) {
+            case NONE -> false;
+            case IN_SLOT -> true;
+            case IN_INVENTORY -> destination == WindowClickPlan.DROPPED
+                    || (window instanceof BedrockContainerWindow container
+                            && destination >= 0 && destination < container.size())
+                    || (window.javaWindowId() == PLAYER_WINDOW
+                            && destination >= BedrockInventory.JAVA_CRAFTING_START
+                            && destination < BedrockInventory.JAVA_CRAFTING_START
+                                    + BedrockInventory.JAVA_CRAFTING_SLOTS);
+        };
     }
 
     /**
@@ -8938,6 +8987,7 @@ final class JavaPlaySession {
         }
         boolean unknownWindow = false;
         synchronized (bedrockLock) {
+            closeInventoryWhenSettled = false;
             if (windowById(click.containerId()) == null) {
                 unknownWindow = true;
             } else if (queuedClicks.size() >= MAX_QUEUED_CLICKS) {
@@ -9186,6 +9236,7 @@ final class JavaPlaySession {
     private void driveItemRequests() {
         BedrockPacket request;
         boolean settled = false;
+        boolean closeInventory = false;
         synchronized (bedrockLock) {
             if (outstandingRequestId != NO_ITEM_REQUEST) {
                 return;
@@ -9194,6 +9245,8 @@ final class JavaPlaySession {
             if (request == null) {
                 settled = itemRequestsMovedSomething;
                 itemRequestsMovedSomething = false;
+                closeInventory = closeInventoryWhenSettled;
+                closeInventoryWhenSettled = false;
             }
         }
         if (request != null) {
@@ -9204,6 +9257,9 @@ final class JavaPlaySession {
             }
             frontend.sendToProxy(request);
             return;
+        }
+        if (closeInventory) {
+            closeBackendInventoryIfOpen();
         }
         if (settled) {
             sendOpenWindows();
@@ -9236,6 +9292,11 @@ final class JavaPlaySession {
                 int selection = pendingTradeSelection;
                 pendingTradeSelection = -1;
                 planTradeSelectionLocked(selection);
+                continue;
+            }
+            if (pendingHandSwaps > 0) {
+                pendingHandSwaps--;
+                planHandSwapLocked();
                 continue;
             }
             ContainerClick click = queuedClicks.poll();
@@ -9330,6 +9391,10 @@ final class JavaPlaySession {
                 itemRequestsMovedSomething = true;
                 slot = container.firstFreeSlot(after.keySet()).orElse(slot);
             }
+            if (BedrockItemLock.of(itemAtLocked(window, slot)) == BedrockItemLock.IN_SLOT) {
+                itemRequestsMovedSomething = true;
+                return;
+            }
             before.put(slot, stackOfLocked(window, slot));
             after.put(slot, stackOf(changed.stack()));
         }
@@ -9347,6 +9412,10 @@ final class JavaPlaySession {
         }
         List<List<WindowClickPlan.Move>> batches = new ArrayList<>(plan.moves().size());
         for (WindowClickPlan.Move move : plan.moves()) {
+            if (lockForbidsLocked(window, move)) {
+                itemRequestsMovedSomething = true;
+                return;
+            }
             batches.add(List.of(move));
         }
         if (window.javaWindowId() == PLAYER_WINDOW && !plan.moves().isEmpty()) {
@@ -10911,6 +10980,7 @@ final class JavaPlaySession {
         currentMoves = List.of();
         currentMove = 0;
         queuedClicks.clear();
+        pendingHandSwaps = 0;
         itemRequestsMovedSomething = true;
     }
 

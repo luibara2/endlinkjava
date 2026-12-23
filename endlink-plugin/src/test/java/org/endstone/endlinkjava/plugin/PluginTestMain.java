@@ -460,6 +460,10 @@ public final class PluginTestMain {
         test("a chest opens and its slots are named as the backend names them",
                 this::chestOpensAndItsSlotsAreNamed);
         test("a shift click is carried out one move at a time", this::shiftClickIsOneMoveAtATime);
+        test("dropped stacks are drawn however many came before", this::droppedStacksStayVisible);
+        test("a locked item stays in its slot", this::lockedItemsStay);
+        test("an item locked in the inventory moves but never leaves", this::inventoryLock);
+        test("the swap key exchanges both hands", this::swapHandsKey);
         test("an item Bedrock never flattened is drawn rather than dropped",
                 this::bedrockItemsWithAVariantInTheirDamage);
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
@@ -6430,6 +6434,167 @@ public final class PluginTestMain {
                     org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
                     "an inventory opened after the player closed theirs is closed again").getId(),
                     "under its own id");
+        }
+    }
+
+    private void enterPlay(RecordingAcceptor acceptor, Client client, JavaTcpListener listener) throws Exception {
+        completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+        client.send(new byte[] {0x03}, FRAME_BYTES);
+        sendBackendStartGame(acceptor, 42L);
+        readJoinSequence(client);
+        awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+        PlayStatusPacket spawn = new PlayStatusPacket();
+        spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+        acceptor.transport.get().sendToFrontend(spawn);
+        awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+        Thread.sleep(50);
+        client.send(teleportConfirm(1), FRAME_BYTES);
+    }
+
+    private static ItemData locked(String identifier, int netId, int mode) {
+        return itemWithNetId(identifier, 1, netId).toBuilder()
+                .tag(org.cloudburstmc.nbt.NbtMap.builder().putByte("minecraft:item_lock", (byte) mode).build())
+                .build();
+    }
+
+    private static void sendCarried(RecordingAcceptor acceptor, Client client, Map<Integer, ItemData> items)
+            throws Exception {
+        List<ItemData> carried = new java.util.ArrayList<>();
+        for (int slot = 0; slot < 36; slot++) {
+            carried.add(items.getOrDefault(slot, ItemData.AIR));
+        }
+        InventoryContentPacket content = new InventoryContentPacket();
+        content.setContainerId(ContainerId.INVENTORY);
+        content.setContents(carried);
+        acceptor.transport.get().sendToFrontend(content);
+        readUntil(client, 0x12);
+    }
+
+    private static byte[] swapHands() throws Exception {
+        return new JavaPacketWriter(32).writeVarInt(0x29)
+                .writeVarInt(Java776Packets.PlayerActionType.SWAP_ITEM_WITH_OFFHAND.ordinal())
+                .writeLong(0).writeByte(0).writeVarInt(1).toByteArray();
+    }
+
+    private static void refusedHere(RecordingAcceptor acceptor, Client client, byte[] packet, String detail)
+            throws Exception {
+        client.send(packet, FRAME_BYTES);
+        readUntil(client, 0x12);
+        for (BedrockPacket sent = acceptor.connection.sent.poll(); sent != null;
+                sent = acceptor.connection.sent.poll()) {
+            check(!(sent instanceof ItemStackRequestPacket) && !(sent instanceof InventoryTransactionPacket),
+                    detail + " never reaches the backend");
+        }
+    }
+
+    private void droppedStacksStayVisible() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            enterPlay(acceptor, client, listener);
+            for (long id = 1_000; id < 1_600; id++) {
+                AddItemEntityPacket dropped = new AddItemEntityPacket();
+                dropped.setRuntimeEntityId(id);
+                dropped.setUniqueEntityId(id);
+                dropped.setPosition(Vector3f.from(4.5F, 65F, 4.5F));
+                dropped.setItemInHand(bedrockItem("minecraft:compass", 3));
+                acceptor.transport.get().sendToFrontend(dropped);
+                int entityId = new JavaPacketReader(readUntil(client, 0x01)).readVarInt();
+                equal(entityId, new JavaPacketReader(readUntil(client, 0x63)).readVarInt(),
+                        "stack " + id + " is told what it is");
+                org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket gone =
+                        new org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket();
+                gone.setUniqueEntityId(id);
+                acceptor.transport.get().sendToFrontend(gone);
+            }
+        }
+    }
+
+    private void lockedItemsStay() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            enterPlay(acceptor, client, listener);
+            sendCarried(acceptor, client, Map.of(
+                    0, itemWithNetId("minecraft:arrow", 5, 100), 8, locked("minecraft:arrow", 101, 1)));
+            refusedHere(acceptor, client, pickUp(44, 923, 1), "picking it up");
+            refusedHere(acceptor, client, containerClick(0, 36, 8, Java776Packets.ContainerClickKind.SWAP,
+                    new int[][] {{36, 923, 1}, {44, 923, 5}}, null), "a number key swap");
+            refusedHere(acceptor, client, containerClick(0, 44, 0, Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{44, 923, 0}, {9, 923, 1}}, null), "a shift click");
+            refusedHere(acceptor, client, containerClick(0, 44, 0, Java776Packets.ContainerClickKind.THROW,
+                    new int[][] {{44, 923, 0}}, null), "throwing it out of the window");
+            client.send(setCarriedItem(8), FRAME_BYTES);
+            Thread.sleep(50);
+            refusedHere(acceptor, client, dropHeldItem(), "the drop key");
+            refusedHere(acceptor, client, swapHands(), "the swap key");
+            client.send(pickUp(36, 923, 5), FRAME_BYTES);
+            awaitPacket(acceptor, ItemStackRequestPacket.class, "an unlocked stack still moves");
+        }
+    }
+
+    private void inventoryLock() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            enterPlay(acceptor, client, listener);
+            sendCarried(acceptor, client, Map.of(0, locked("minecraft:arrow", 100, 2)));
+            refusedHere(acceptor, client, containerClick(0, 36, 0, Java776Packets.ContainerClickKind.THROW,
+                    new int[][] {{36, 923, 0}}, null), "throwing it");
+            refusedHere(acceptor, client, containerClick(0, 36, 0, Java776Packets.ContainerClickKind.SWAP,
+                    new int[][] {{36, 923, 0}, {1, 923, 1}}, null), "crafting with it");
+            client.send(containerClick(0, 36, 0, Java776Packets.ContainerClickKind.QUICK_MOVE,
+                    new int[][] {{36, 923, 0}, {9, 923, 1}}, null), FRAME_BYTES);
+            awaitPacket(acceptor, ItemStackRequestPacket.class, "moving it within the inventory");
+        }
+    }
+
+    private void swapHandsKey() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            enterPlay(acceptor, client, listener);
+            sendCarried(acceptor, client, Map.of(0, itemWithNetId("minecraft:arrow", 5, 100)));
+            client.send(swapHands(), FRAME_BYTES);
+            awaitPacket(acceptor, org.cloudburstmc.protocol.bedrock.packet.InteractPacket.class,
+                    "the inventory is opened first");
+            ItemStackRequestPacket first = awaitPacket(acceptor, ItemStackRequestPacket.class, "the hand empties");
+            PlaceAction place = (PlaceAction) first.getRequests().get(0).getActions()[0];
+            equal(5, place.getCount(), "the whole stack");
+            equal(ContainerSlotType.OFFHAND, place.getDestination().getContainerName().getContainer(), "to the off hand");
+            acceptor.transport.get().sendToFrontend(accepted(first.getRequests().get(0).getRequestId(),
+                    new ItemStackResponseContainer(ContainerSlotType.HOTBAR,
+                            List.of(new ItemStackResponseSlot(0, 0, 0, 0, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.HOTBAR, null)),
+                    new ItemStackResponseContainer(ContainerSlotType.OFFHAND,
+                            List.of(new ItemStackResponseSlot(1, 1, 5, 200, "", 0, "")),
+                            new FullContainerName(ContainerSlotType.OFFHAND, null))));
+            awaitPacket(acceptor, org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
+                    "and closed again, as Java never opened it");
+            JavaPacketReader window = new JavaPacketReader(readUntil(client, 0x12));
+            window.readVarInt();
+            window.readVarInt();
+            equal(46, window.readVarInt(), "all 46 slots");
+            for (int slot = 0; slot < 45; slot++) {
+                equal(0, window.readVarInt(), "nothing left in slot " + slot);
+            }
+            equal(5, window.readVarInt(), "the off hand holds the stack");
+
+            sendCarried(acceptor, client, Map.of(0, itemWithNetId("minecraft:arrow", 5, 300)));
+            client.send(swapHands(), FRAME_BYTES);
+            ItemStackRequestPacket both = awaitPacket(
+                    acceptor, ItemStackRequestPacket.class, "two like stacks still change places");
+            var swap = (org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.SwapAction)
+                    both.getRequests().get(0).getActions()[0];
+            equal(300, swap.getSource().getStackNetworkId(), "the held one");
+            equal(200, swap.getDestination().getStackNetworkId(), "for the other");
+            ItemStackResponsePacket refused = new ItemStackResponsePacket();
+            refused.getEntries().add(new ItemStackResponse(ItemStackResponseStatus.ERROR,
+                    both.getRequests().get(0).getRequestId(), List.of()));
+            acceptor.transport.get().sendToFrontend(refused);
+            awaitPacket(acceptor, org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
+                    "a refused swap closes the inventory too");
+            readUntil(client, 0x12);
         }
     }
 

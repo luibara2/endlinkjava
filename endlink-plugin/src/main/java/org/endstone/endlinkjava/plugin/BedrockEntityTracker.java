@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 
 /**
  * What the other edition's entities are called on this side, and where they were last seen.
@@ -83,6 +84,7 @@ final class BedrockEntityTracker {
          */
         private boolean boxOnly;
         private int itemCount;
+        private ItemStack droppedStack;
         private BedrockPaintings.Hung painting;
         private double x;
         private double y;
@@ -251,6 +253,15 @@ final class BedrockEntityTracker {
          */
         int itemCount() {
             return itemCount;
+        }
+
+        ItemStack droppedStack() {
+            return droppedStack;
+        }
+
+        void setDroppedStack(ItemStack stack) {
+            droppedStack = stack;
+            setItemCount(stack.count());
         }
 
         void setItemCount(int itemCount) {
