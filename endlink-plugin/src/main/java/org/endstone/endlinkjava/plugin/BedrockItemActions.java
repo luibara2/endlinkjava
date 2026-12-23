@@ -59,6 +59,7 @@ final class BedrockItemActions {
     static final int USE_CLICK_BLOCK = 0;
     /** {@code ITEM_USE} on nothing, which is what starts a bow drawing. */
     static final int USE_CLICK_AIR = 1;
+    static final int USE_AS_ATTACK = 3;
     /** {@code ITEM_RELEASE} letting go, as opposed to finishing a consumption. */
     static final int RELEASE_LET_GO = 0;
 
@@ -110,6 +111,12 @@ final class BedrockItemActions {
         transaction.setBlockDefinition(NO_BLOCK);
         transaction.setTriggerType(ItemUseTransaction.TriggerType.PLAYER_INPUT);
         transaction.setClientInteractPrediction(ItemUseTransaction.PredictedResult.FAILURE);
+        return transaction;
+    }
+
+    static InventoryTransactionPacket stab(int hotbarSlot, ItemData item, Vector3f eyePosition) {
+        InventoryTransactionPacket transaction = useOnAir(hotbarSlot, item, eyePosition);
+        transaction.setActionType(USE_AS_ATTACK);
         return transaction;
     }
 

@@ -8855,6 +8855,7 @@ final class JavaPlaySession {
             case DROP_ITEM -> dropHeldItem(1);
             case DROP_ALL_ITEMS -> dropHeldItem(Integer.MAX_VALUE);
             case SWAP_ITEM_WITH_OFFHAND -> swapHands();
+            case STAB -> stabWithHeldItem();
             default -> logUnhandled("player action " + action.action());
         }
     }
@@ -8905,6 +8906,20 @@ final class JavaPlaySession {
         }
         frontend.sendToProxy(BedrockItemActions.drop(bedrockSlot.getAsInt(), held, count));
         // The client emptied the slot itself the moment the key went down.
+        notePredictedInventoryChange();
+    }
+
+    private void stabWithHeldItem() {
+        int slot;
+        ItemData held;
+        synchronized (bedrockLock) {
+            slot = inventory.heldHotbarSlot();
+            held = inventory.rawHotbarItem(slot);
+        }
+        if (!isHeld(held)) {
+            return;
+        }
+        frontend.sendToProxy(BedrockItemActions.stab(slot, held, eyePosition()));
         notePredictedInventoryChange();
     }
 

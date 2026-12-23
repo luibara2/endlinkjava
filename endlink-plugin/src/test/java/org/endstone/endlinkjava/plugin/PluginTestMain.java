@@ -464,6 +464,7 @@ public final class PluginTestMain {
         test("a locked item stays in its slot", this::lockedItemsStay);
         test("an item locked in the inventory moves but never leaves", this::inventoryLock);
         test("the swap key exchanges both hands", this::swapHandsKey);
+        test("a spear stab reaches the backend as an attack", this::spearStab);
         test("an item Bedrock never flattened is drawn rather than dropped",
                 this::bedrockItemsWithAVariantInTheirDamage);
         test("the client chunk centre follows the player", this::chunkCentreFollowsThePlayer);
@@ -6595,6 +6596,54 @@ public final class PluginTestMain {
             awaitPacket(acceptor, org.cloudburstmc.protocol.bedrock.packet.ContainerClosePacket.class,
                     "a refused swap closes the inventory too");
             readUntil(client, 0x12);
+        }
+    }
+
+    private static byte[] stab() throws Exception {
+        return new JavaPacketWriter(32).writeVarInt(0x29)
+                .writeVarInt(Java776Packets.PlayerActionType.STAB.ordinal())
+                .writeLong(0).writeByte(0).writeVarInt(0).toByteArray();
+    }
+
+    private void spearStab() throws Exception {
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                Client client = Client.connect(listener.localAddress())) {
+            enterPlay(acceptor, client, listener);
+            sendCarried(acceptor, client, Map.of(0, itemWithNetId("minecraft:diamond_spear", 1, 100)));
+            acceptor.connection.sent.clear();
+            client.send(stab(), FRAME_BYTES);
+            InventoryTransactionPacket sent = awaitPacket(
+                    acceptor, InventoryTransactionPacket.class, "the stab is passed on");
+            equal(InventoryTransactionType.ITEM_USE, sent.getTransactionType(), "as an item use");
+            equal(3, sent.getActionType(), "of the kind that attacks");
+            equal(0, sent.getHotbarSlot(), "from the held slot");
+            equal("minecraft:diamond_spear", sent.getItemInHand().getDefinition().getIdentifier(),
+                    "with the held spear");
+            equal(0, sent.getItemInHand().getNetId(), "named without its stack id, as every use is");
+            equal(255, sent.getBlockFace(), "on no block");
+            Thread.sleep(200);
+            int more = 0;
+            for (BedrockPacket packet = acceptor.connection.sent.poll(); packet != null;
+                    packet = acceptor.connection.sent.poll()) {
+                if (packet instanceof InventoryTransactionPacket) {
+                    more++;
+                }
+                if (packet instanceof PlayerAuthInputPacket input) {
+                    check(!input.getInputData().contains(PlayerAuthInputData.START_USING_ITEM),
+                            "a stab does not start a charge");
+                }
+            }
+            equal(0, more, "one stab is one attack");
+
+            sendCarried(acceptor, client, Map.of());
+            acceptor.connection.sent.clear();
+            client.send(stab(), FRAME_BYTES);
+            Thread.sleep(200);
+            for (BedrockPacket packet = acceptor.connection.sent.poll(); packet != null;
+                    packet = acceptor.connection.sent.poll()) {
+                check(!(packet instanceof InventoryTransactionPacket), "an empty hand stabs nothing");
+            }
         }
     }
 
