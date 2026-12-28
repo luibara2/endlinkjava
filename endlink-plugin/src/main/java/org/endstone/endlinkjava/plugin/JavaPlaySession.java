@@ -667,6 +667,8 @@ final class JavaPlaySession {
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean joined;
+    private final Object radiusLock = new Object();
+    private int radiusSent = -1;
     private volatile boolean terrainReady;
     /** Whether the player has been told what they are known as, which is worth saying once. */
     private volatile boolean announced;
@@ -1246,7 +1248,7 @@ final class JavaPlaySession {
             safeLog("EndlinkJava held back " + heldBack + " packet(s) the backend sent before Join Game");
         }
         channel.write(encoder.changeDifficulty(2, false));
-        channel.write(encoder.setChunkCacheRadius(view.radius()));
+        writeChunkCacheRadius();
         channel.write(encoder.setSimulationDistance(SIMULATION_DISTANCE));
         writeChunkCentre(chunkOf(x), chunkOf(z));
 
@@ -1279,6 +1281,7 @@ final class JavaPlaySession {
             bars = bossBars.snapshot();
             waypoints = locatorBar.snapshot();
         }
+        writeChunkCacheRadius();
         flushQueuedMessages();
         sendTabListAdditions(roster);
         sendTrackedEntities(tracked);
@@ -2227,6 +2230,17 @@ final class JavaPlaySession {
         frontend.sendToProxy(request);
     }
 
+    private void writeChunkCacheRadius() throws IOException {
+        synchronized (radiusLock) {
+            int radius = view.radius();
+            if (radius == radiusSent) {
+                return;
+            }
+            channel.write(encoder.setChunkCacheRadius(radius));
+            radiusSent = radius;
+        }
+    }
+
     private void sendChunkCacheRadius() {
         synchronized (bedrockLock) {
             if (!joined) {
@@ -2234,7 +2248,7 @@ final class JavaPlaySession {
             }
         }
         try {
-            channel.write(encoder.setChunkCacheRadius(view.radius()));
+            writeChunkCacheRadius();
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not change the Java client's view distance: " + exception);
         }

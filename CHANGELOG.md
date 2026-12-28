@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A Java player could keep the wrong view distance when the backend set it at the moment they joined.
+
 ## v0.1.0
 
 **First beta. Java Edition players can join the Bedrock servers behind an Endlink proxy.**
