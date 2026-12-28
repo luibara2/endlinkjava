@@ -19,6 +19,7 @@ for the proxy. The Bedrock servers need no plugin or mod for it, and Java player
 **Who it is for:** people who run their own Bedrock server. It cannot be used to join Realms or other people's servers.
 
 **New here?** Follow the guide: [How to let Java players join a Bedrock Dedicated Server](docs/JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
+The website is [luibara2.github.io/endlinkjava](https://luibara2.github.io/endlinkjava/).
 
 > ### Status: beta
 >
