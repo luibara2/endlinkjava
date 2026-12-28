@@ -18,7 +18,7 @@ Java players can join, build, fight, trade, chat and move between servers. Some 
 ## How it works
 
 1. You run a Bedrock server: vanilla BDS, Endstone or another Bedrock server.
-2. You put the [Endlink](https://github.com/luibara2/endlink) proxy in front of it. Endlink is a proxy for Bedrock servers, like Velocity is for Java.
+2. You put the [Endlink](https://luibara2.github.io/endlink/) proxy in front of it. Endlink is a proxy for Bedrock servers, like Velocity is for Java.
 3. You add `EndlinkJava.jar` to the proxy. It takes Java players on their usual port and translates between the two editions.
 
 The Bedrock server needs no plugin for this. Every Java account is checked with Mojang.
