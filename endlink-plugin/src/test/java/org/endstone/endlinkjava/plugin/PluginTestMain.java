@@ -1780,8 +1780,11 @@ public final class PluginTestMain {
                 Client client = Client.connect(listener.localAddress())) {
             completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
 
-            for (int index = 0; index < 20; index++) {
-                client.send(serverboundBrand(0x02), FRAME_BYTES);
+            try {
+                for (int index = 0; index < 20; index++) {
+                    client.send(serverboundBrand(0x02), FRAME_BYTES);
+                }
+            } catch (java.net.SocketException expected) {
             }
 
             // Outbound is already PLAY, so the refusal must use the Play Disconnect identifier.
