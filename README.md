@@ -1,20 +1,63 @@
 # EndlinkJava
 
 [![Build](https://github.com/luibara2/endlinkjava/actions/workflows/build.yml/badge.svg)](https://github.com/luibara2/endlinkjava/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/luibara2/endlinkjava?include_prereleases&sort=semver)](https://github.com/luibara2/endlinkjava/releases)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Minecraft Java](https://img.shields.io/badge/Minecraft%20Java-26.2%20to%2026.4.1-brightgreen)](#versions)
+[![Endlink](https://img.shields.io/badge/Endlink-0.9.0%2B-brightgreen)](https://github.com/luibara2/endlink/releases)
 
 Lets Minecraft: Java Edition players join the Bedrock servers behind an [Endlink](https://github.com/luibara2/endlink) proxy.
 
-> **Status: beta.** Java 26.2, 26.3, 26.4 and 26.4.1 clients can play: world, blocks, entities, inventory, crafting, chat,
-> commands, forms, scoreboards and switching between backends. See the [known issues](docs/KNOWN-ISSUES.md) before you use it.
-> No version combination is called **Supported** until it has passed the [release gates](docs/RELEASE_GATES.md).
+It is one addon jar for the proxy. The Bedrock servers behind it need no plugin or mod for it, and Java players need no mod.
+Java and Bedrock players share the same worlds.
 
-EndlinkJava is its own Apache-2.0 implementation. It is not part of the Via family: it does not package, load, link, or derive
-implementation code or mapping data from ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock. The earlier
-GPL project `viaendlink` is a separate code base that this one does not use.
+> ### Status: beta
+>
+> Java players can join, build, fight, trade, chat and move between servers. Some things still look different from Bedrock or
+> are missing, so read the [known issues](docs/KNOWN-ISSUES.md) and try it with a few players first.
+
+**Contents:** [What works](#what-works) · [Versions](#versions) · [Install](#install) · [Settings](#settings) ·
+[Custom content](#custom-blocks-items-and-entities) · [Problems](#problems-and-questions) · [Building](#building) ·
+[Licence](#licence)
+
+## What works
+
+| | |
+| --- | --- |
+| **World** | Terrain, light, water, weather, block entities, particles, sounds, the Nether and the End |
+| **Items** | Inventory, crafting with the recipe book, chests and other containers, anvils, enchanting, brewing, villager trading, maps, books |
+| **Entities** | Mobs, players, equipment, vehicles, leads, item frames, armour stands, Bedrock skins (not persona skins) |
+| **Server features** | Chat, commands, forms, NPC dialogs, scoreboards, boss bars, titles, kick and ban messages |
+| **Proxy** | Switching between backends without reconnecting |
+| **Custom content** | Blocks, items and entities from Bedrock packs, after converting the pack |
+
+## Versions
+
+**Java Edition clients**
+
+| Version | Protocol | |
+| --- | ---: | --- |
+| 26.4.1 | 779 | Works |
+| 26.4 | 778 | Works |
+| 26.3 | 777 | Works |
+| 26.2 | 776 | Works |
+| Older | | Refused with a message that names the versions that work |
+
+**Bedrock backends**
+
+| Version | Protocol | |
+| --- | ---: | --- |
+| 1.26.70 | 2259 | Not yet |
+| 1.26.60 to 1.26.66 | 2225 | Works, less tested |
+| 1.26.50 to 1.26.52 | 2193 | Works |
+| 1.26.45 | 2169 | Works |
+| 1.26.40 to 1.26.44 | 2168 | Works, tested the most |
+
+**Proxy:** Endlink 0.9.0 or newer, with plugin API 2. Java 17 or newer to run it.
+
+The [support matrix](docs/SUPPORT_MATRIX.md) has the details for each version.
 
 ## Install
-
-You need [Endlink](https://github.com/luibara2/endlink/releases) 0.9.0 or newer, and Java 17 or newer.
 
 1. Download `EndlinkJava.jar` from the [releases](https://github.com/luibara2/endlinkjava/releases), put it in Endlink's
    `plugins` folder and start the proxy once.
@@ -22,21 +65,49 @@ You need [Endlink](https://github.com/luibara2/endlink/releases) 0.9.0 or newer,
    `http://play.example.com:25566`.
 3. Open TCP ports 25565 (game) and 25566 (resource pack), then restart the proxy.
 
-Java accounts are always checked with Mojang's session service. To let in only some players while you test, set
-`allowlist-enabled=true` and write their names in `plugins/EndlinkJava/allowlist.txt`, one per line.
+Players then add your address in Java Edition as usual. They get a small resource pack when they join. It has no pictures; it
+lets Java show messages with more than one line.
 
-## Bedrock text for Java clients
+## Settings
 
-Some backend messages arrive as Bedrock translation keys that a Java client cannot look up. Copy the vanilla language file from
-a Bedrock Dedicated Server (`resource_packs/vanilla/texts/en_US.lang`) to `plugins/EndlinkJava/lang/en_US.lang` to show them as
-text. The file is Mojang's and is not part of this project.
+All settings are in `plugins/EndlinkJava/config.properties`, each with an explanation. The ones you are most likely to change:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `listener-port` | `25565` | Port Java players join on |
+| `max-java-players` | `80` | Most Java players at once. **Start with 10 to 20**, see the [player limits](docs/KNOWN-ISSUES.md#player-limits) |
+| `status-description` | | Text in the server list. A 64x64 `server-icon.png` in the same folder is the picture |
+| `resource-pack-url` | | Address players download the resource pack from |
+| `resource-pack-required` | `true` | Whether a player who refuses the pack can still play |
+| `allowlist-enabled` | `false` | Only lets in the accounts in `allowlist.txt`, one name per line |
+| `view-distance` | `8` | Most chunks a Java player sees, 2 to 16. More needs more memory |
+| `mineskin-api-key` | | Your own MineSkin key, to show Bedrock players' current skins |
+
+**Accounts.** Every Java account is checked with Mojang. There is no offline mode.
+
+**Names.** Java players appear on the Bedrock servers with `_` in front of their name, so they cannot be mistaken for a Bedrock
+player with the same name.
+
+**Text.** Some servers send messages as Bedrock translation keys that Java does not know. Copy
+`resource_packs/vanilla/texts/en_US.lang` from a Bedrock Dedicated Server to `plugins/EndlinkJava/lang/en_US.lang` to show them
+as text. The file is Mojang's and is not part of this project.
+
+## Custom blocks, items and entities
+
+Java cannot read Bedrock packs. The converter in `tools` turns a Bedrock resource pack into a Java one, plus the mapping file
+EndlinkJava needs. Put the results in `plugins/EndlinkJava/packs` and `plugins/EndlinkJava/mappings`. See
+[Bedrock to Java](tools/BEDROCK-TO-JAVA.md). Without this, custom content is drawn as a placeholder.
 
 ## Problems and questions
 
-Please use the [bug report form](https://github.com/luibara2/endlinkjava/issues/new/choose). Report security problems privately,
-as described in [SECURITY.md](SECURITY.md).
+- **Bugs:** use the [bug report form](https://github.com/luibara2/endlinkjava/issues/new/choose). If Bedrock players have the
+  same problem, report it to [Endlink](https://github.com/luibara2/endlink/issues) instead.
+- **Questions:** ask in the [discussions](https://github.com/luibara2/endlinkjava/discussions).
+- **Security problems:** report them privately, as described in [SECURITY.md](SECURITY.md).
 
-## Build
+What changed in each version is in the [changelog](CHANGELOG.md).
+
+## Building
 
 You need JDK 21.
 
@@ -47,21 +118,25 @@ You need JDK 21.
 The plugin is written to `dist/EndlinkJava.jar`. It contains no Endlink, Cloudburst or Netty classes.
 
 The build compiles against the newest [Endlink release](https://github.com/luibara2/endlink/releases), which it downloads.
-If `../endlink/dist/Endlink.jar` exists, it uses that one. To name another jar, add `-PendlinkJar=path/to/Endlink.jar`. Any
-Endlink from 0.9.0 with plugin API 2 works.
+If `../endlink/dist/Endlink.jar` exists, it uses that one. To name another jar, add `-PendlinkJar=path/to/Endlink.jar`.
 
-## Documentation
+For developers: [architecture](docs/ARCHITECTURE.md), [Java protocol 776](docs/protocol/JAVA_776_MVP_SPEC.md),
+[release gates](docs/RELEASE_GATES.md), [provenance policy](docs/PROVENANCE_POLICY.md) and
+[source records](provenance/README.md).
 
-- [Known issues](docs/KNOWN-ISSUES.md)
-- [Architecture and the Endlink API boundary](docs/ARCHITECTURE.md)
-- [Protocol support matrix](docs/SUPPORT_MATRIX.md)
-- [Java 26.2 / protocol 776 specification](docs/protocol/JAVA_776_MVP_SPEC.md)
-- [Converting a Bedrock resource pack](tools/BEDROCK-TO-JAVA.md)
-- [Release gates](docs/RELEASE_GATES.md)
-- [Provenance policy](docs/PROVENANCE_POLICY.md) and [source records](provenance/README.md)
+## Related
+
+| Project | What it is |
+| --- | --- |
+| [Endlink](https://github.com/luibara2/endlink) | The Bedrock proxy this addon runs in |
+| [EndlinkGuard](https://github.com/luibara2/endlinkguard) | Lets backends refuse players who did not come through the proxy |
 
 ## Licence
 
-Copyright 2026 luibara2
+EndlinkJava is licensed under the **Apache License 2.0**, see [LICENSE](LICENSE). Copyright 2026 luibara2.
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+**It is not part of the Via family.** It does not package, load, link, or derive implementation code or mapping data from
+ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock. The earlier GPL project `viaendlink` is a separate
+code base that this one does not use.
+
+EndlinkJava is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.

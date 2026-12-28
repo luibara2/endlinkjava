@@ -1,6 +1,6 @@
 # Protocol and feature support matrix
 
-Status date: 2026-09-26
+Status date: 2026-12-28
 
 This file is the only authoritative place for EndlinkJava compatibility claims. A higher game or
 protocol number being available upstream does not automatically expand support.
@@ -24,10 +24,10 @@ official client's own codecs (see "How the Java wire is verified" below). No row
 
 | Java Edition | Network protocol | Packaging | Status | Notes |
 | --- | ---: | --- | --- | --- |
-| 26.4.1 | 779 | Bundled in the default `EndlinkJava.jar` | Target | Same data and layouts as 778 |
-| 26.4 | 778 | Bundled in the default `EndlinkJava.jar` | Target | Renumbered from 776 at the wire; see below |
-| 26.3 | 777 | Bundled in the default `EndlinkJava.jar` | Target | Renumbered from 776 at the wire; see below |
-| 26.2 | 776 | Bundled in the default `EndlinkJava.jar` | Target | The release the code is written in |
+| 26.4.1 | 779 | Bundled in the default `EndlinkJava.jar` | Experimental | Same data and layouts as 778 |
+| 26.4 | 778 | Bundled in the default `EndlinkJava.jar` | Experimental | Renumbered from 776 at the wire; see below |
+| 26.3 | 777 | Bundled in the default `EndlinkJava.jar` | Experimental | Renumbered from 776 at the wire; see below |
+| 26.2 | 776 | Bundled in the default `EndlinkJava.jar` | Experimental | The release the code is written in |
 | Any other 26.x protocol | varies | None | Unsupported | Requires an explicit reviewed protocol declaration |
 | Older Java releases | varies | Optional compatibility jars | Future | Added by protocol families, newest first |
 
@@ -87,9 +87,11 @@ sessions and live registries supplied by Endlink's direct-frontend API.
 
 | Bedrock Edition | Network protocol | EndlinkJava status | Reason |
 | --- | ---: | --- | --- |
-| 1.26.40 through 1.26.44 | 2168 | Target | Reached by Endlink's 2169-to-2168 identity edge; same wire format and block palette |
-| 1.26.45 | 2169 | Target | What this frontend declares itself as to Endlink |
-| 1.26.50 through 1.26.52 | 2193 | Target | Reached by Endlink's 2169-to-2193 upgrade edge, the path real 1.26.45 clients take |
+| 1.26.40 through 1.26.44 | 2168 | Experimental | Reached by Endlink's 2169-to-2168 identity edge; same wire format and block palette |
+| 1.26.45 | 2169 | Experimental | What this frontend declares itself as to Endlink |
+| 1.26.50 through 1.26.52 | 2193 | Experimental | Reached by Endlink's 2169-to-2193 upgrade edge, the path real 1.26.45 clients take |
+| 1.26.60 through 1.26.66 | 2225 | Experimental | Reached by the 2193-to-2225 upgrade edge this addon registers; less tested than the rows above |
+| 1.26.70 | 2259 | Unsupported | No upgrade edge yet |
 | Earlier Bedrock protocols | varies | Unsupported | Not part of the initial Endlink API contract |
 | Later Bedrock protocols | varies | Unsupported | No forward-compatibility inference is allowed |
 
@@ -113,18 +115,18 @@ evidence.
 
 | Capability | Java 26.2 -> Bedrock 2168 | Required before initial release |
 | --- | --- | --- |
-| Status and version rejection | Target | Yes |
-| Mojang online authentication | Target | Yes; fail closed, no offline mode |
-| Join and configuration | Target | Yes |
-| Bedrock-facing Java name prefix | Target | Yes; exactly `*<authenticated-name>` |
-| Initial terrain and live world updates | Target | Yes |
-| Bidirectional chat and required commands | Target | Yes |
-| Basic movement and server correction | Target | Yes |
-| Respawn and dimension/backend transition needed by normal play | Target | Yes |
-| Clean client/backend/proxy leave | Target | Yes |
-| Inventory, crafting and complete gameplay parity | Future | No claim in the first milestone |
+| Status and version rejection | Experimental | Yes |
+| Mojang online authentication | Experimental | Yes; fail closed, no offline mode |
+| Join and configuration | Experimental | Yes |
+| Bedrock-facing Java name prefix | Experimental | Yes; `_<authenticated-name>` |
+| Initial terrain and live world updates | Experimental | Yes |
+| Bidirectional chat and required commands | Experimental | Yes |
+| Basic movement and server correction | Experimental | Yes |
+| Respawn and dimension/backend transition needed by normal play | Experimental | Yes |
+| Clean client/backend/proxy leave | Experimental | Yes |
+| Inventory, crafting and containers | Experimental | No |
+| Complete gameplay parity | Future | See [known issues](KNOWN-ISSUES.md) |
 | Historical Java protocols | Future | Separate compatibility-module gates |
-| Bedrock 2169 | Unsupported | Separate future milestone |
 
 ## Claim update procedure
 
