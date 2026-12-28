@@ -161,7 +161,6 @@ shipped. All bots walk in one spot, so every bot sees every other: the worst cas
 - The release never calls protocol 2168 or Bedrock 1.26.40-1.26.44 “latest” or “current.” It states
   that 1.26.45/protocol 2169 is newer and unsupported until separately qualified.
 - The artifact was tested from the exact candidate bytes, not a local development classpath.
-- All commits remain local unless the user separately authorizes a push.
 
 Evidence: documentation review, candidate SHA-256, clean-install test, signed-off gate checklist, and
 maintainer release decision.

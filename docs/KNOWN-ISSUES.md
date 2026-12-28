@@ -1,0 +1,21 @@
+# Known issues
+
+EndlinkJava is a beta. What a Java player does not get yet:
+
+- Keyframed entity animations and animations the server starts. Animations written as a formula over time do play.
+- Bedrock persona skins. They show as a default skin unless GeyserMC has a rendered copy.
+- Blocks newer than Java 26.2. They are drawn as a close relative, also for 26.3 and 26.4 clients.
+- Education blocks. Some are drawn as an ordinary relative, the rest as air.
+- Camera shake, camera paths, fog and hiding parts of the HUD. Java has no packet for them.
+- Lectern pages turned by another player, and emotes.
+
+Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a message.
+
+## Player limits
+
+Measured on a desktop with the proxy held to three cores and a 1600 MB heap, on a large real world:
+
+- 10 players joining within two seconds: no drops, about 20 MB of memory a player once settled.
+- 20 players joining within two seconds: 2 dropped, with the heap close to full while the map loads.
+
+The default `max-java-players=80` is higher than that. Start with 10 to 20 and raise it while watching memory.
