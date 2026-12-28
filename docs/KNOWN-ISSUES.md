@@ -13,11 +13,14 @@ EndlinkJava is a beta. What a Java player does not get yet:
 
 Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a message.
 
-## Player limits
+## Performance
 
-Measured on a desktop with the proxy held to three cores and a 1600 MB heap, on a large real world:
+There is no known fixed player limit. How many Java players a proxy holds depends on its CPU and memory, the view distance and the
+world. `max-java-players` is a setting from 1 to 99, not a measured limit.
+
+A low-end test, measured on a desktop with the proxy held to three cores and a 1600 MB heap, on a large real world:
 
 - 10 players joining within two seconds: no drops, about 20 MB of memory a player once settled.
 - 20 players joining within two seconds: 2 dropped, with the heap close to full while the map loads.
 
-The default `max-java-players=80` is higher than that. Start with 10 to 20 and raise it while watching memory.
+The default is `max-java-players=80`. On a small VPS, start with 10 to 20. With more memory, raise it and watch heap use.

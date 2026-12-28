@@ -6,10 +6,15 @@
 [![Minecraft Java](https://img.shields.io/badge/Minecraft%20Java-26.2%20to%2026.4.1-brightgreen)](#versions)
 [![Endlink](https://img.shields.io/badge/Endlink-0.9.0%2B-brightgreen)](https://github.com/luibara2/endlink/releases)
 
-Lets Minecraft: Java Edition players join the Bedrock servers behind an [Endlink](https://github.com/luibara2/endlink) proxy.
+**Let Minecraft Java Edition players join your Bedrock server. Like Geyser, but in reverse.**
 
-It is one addon jar for the proxy. The Bedrock servers behind it need no plugin or mod for it, and Java players need no mod.
-Java and Bedrock players share the same worlds.
+EndlinkJava is an addon for the [Endlink](https://github.com/luibara2/endlink) proxy. It adds crossplay to a Bedrock Dedicated
+Server (BDS), Endstone or another Bedrock server behind the proxy: Java and Bedrock players share the same worlds. It is one jar
+for the proxy. The Bedrock servers need no plugin or mod for it, and Java players need no mod.
+
+**Who it is for:** people who run their own Bedrock server. It cannot be used to join Realms or other people's servers.
+
+**New here?** Follow the guide: [How to let Java players join a Bedrock Dedicated Server](docs/JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
 
 > ### Status: beta
 >
@@ -17,8 +22,8 @@ Java and Bedrock players share the same worlds.
 > are missing, so read the [known issues](docs/KNOWN-ISSUES.md) and try it with a few players first.
 
 **Contents:** [What works](#what-works) · [Versions](#versions) · [Install](#install) · [Settings](#settings) ·
-[Custom content](#custom-blocks-items-and-entities) · [Problems](#problems-and-questions) · [Building](#building) ·
-[Related](#related) · [Licence](#licence)
+[Custom content](#custom-blocks-items-and-entities) · [FAQ](#faq) · [Problems](#problems-and-questions) ·
+[Building](#building) · [Related](#related) · [Licence](#licence)
 
 ## What works
 
@@ -47,7 +52,7 @@ Java and Bedrock players share the same worlds.
 
 | Version | Protocol | State |
 | --- | ---: | --- |
-| 1.26.70 to 1.26.71 | 2259 | Works from v0.2.0, tested with vanilla BDS 1.26.70 and 1.26.71. [Needs two settings](#vanilla-bds-12670-and-newer) |
+| 1.26.70 to 1.26.71 | 2259 | Works from v0.2.0, tested with vanilla BDS 1.26.70 and 1.26.71. [Needs three settings](#vanilla-bds-12670-and-newer) |
 | 1.26.60 to 1.26.66 | 2225 | Works, tested with vanilla BDS 1.26.60 |
 | 1.26.50 to 1.26.52 | 2193 | Works, tested with vanilla BDS 1.26.51 |
 | 1.26.45 | 2169 | Works |
@@ -58,6 +63,9 @@ Java and Bedrock players share the same worlds.
 The [support matrix](docs/SUPPORT_MATRIX.md) has the details for each version.
 
 ## Install
+
+This is for a proxy that already runs. To start from nothing, use the
+[setup guide](docs/JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
 
 1. Download `EndlinkJava.jar` from the [releases](https://github.com/luibara2/endlinkjava/releases), put it in Endlink's
    `plugins` folder and start the proxy once.
@@ -75,7 +83,7 @@ All settings are in `plugins/EndlinkJava/config.properties`, each with an explan
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `listener-port` | `25565` | Port Java players join on |
-| `max-java-players` | `80` | Most Java players at once. **Start with 10 to 20**, see the [player limits](docs/KNOWN-ISSUES.md#player-limits) |
+| `max-java-players` | `80` | Most Java players at once, 1 to 99. On a small VPS, start with 10 to 20. With more memory, raise it and watch heap use. See [performance](docs/KNOWN-ISSUES.md#performance) |
 | `status-description` | | Text in the server list. A 64x64 `server-icon.png` in the same folder is the picture |
 | `resource-pack-url` | | Address players download the resource pack from |
 | `resource-pack-required` | `true` | Whether a player who refuses the pack can still play |
@@ -94,11 +102,15 @@ as text. The file is Mojang's and is not part of this project.
 
 ### Vanilla BDS 1.26.70 and newer
 
-These servers answer only over NetherNet, even with `transport=raknet`, so Endlink has to be told to use it. In Endlink's config:
+These servers answer only over NetherNet, even with `transport=raknet`, so Endlink has to be told to use it. They also do not tell
+the proxy their version, and Java players are refused without it. In Endlink's config:
 
 ```properties
 backend.<name>.transport=nethernet
+backend.<name>.protocol=1.26.70
 ```
+
+Use `1.26.70` for 1.26.71 too.
 
 Then give the server a range of UDP ports in its `server.properties`, with at least one port per player:
 
@@ -107,13 +119,45 @@ server-udp-ports=19700-19799
 ```
 
 Without the range every connection shares one port, and the server drops a player as soon as another one joins through the same
-proxy. This is the same for Bedrock and Java players. Keep the ports closed to everyone but the proxy.
+proxy. This is the same for Bedrock and Java players. Keep the ports closed to everyone but the proxy. If the server runs on the
+same machine as the proxy, `server-ip=127.0.0.1` in `server.properties` does that.
 
 ## Custom blocks, items and entities
 
 Java cannot read Bedrock packs. The converter in `tools` turns a Bedrock resource pack into a Java one, plus the mapping file
 EndlinkJava needs. Put the results in `plugins/EndlinkJava/packs` and `plugins/EndlinkJava/mappings`. See
 [Bedrock to Java](tools/BEDROCK-TO-JAVA.md). Without this, custom content is drawn as a placeholder.
+
+## FAQ
+
+**Can Java players join a Bedrock server?**
+Not by themselves: the two editions speak different protocols. With Endlink and EndlinkJava in front of your Bedrock server they
+can, with a normal Java Edition 26.2 to 26.4.1 client. The [setup guide](docs/JAVA-PLAYERS-ON-BEDROCK-SERVER.md) shows how.
+
+**Is it a reverse Geyser?**
+Yes, in what it does. [Geyser](https://geysermc.org) lets Bedrock players join Java servers. EndlinkJava goes the other way: it lets Java players join
+Bedrock servers. It is a separate project with its own code.
+
+**How is it different from ViaBedrock?**
+[ViaBedrock](https://github.com/ViaVersionAddons/ViaBedrock) also connects Java clients to Bedrock servers, through ViaProxy or as
+a client mod. EndlinkJava is an addon for a server network's own proxy, so Java and Bedrock players use the same proxy and can
+both switch between its servers. The two projects share no code.
+
+**Does it work on any server or Realm?**
+No. You need to run the Bedrock server yourself, because it has to sit behind your own Endlink proxy with `online-mode=false`.
+It cannot connect to Realms, featured servers or someone else's server.
+
+**Do players need a mod or a Bedrock account?**
+No. Java players use the normal game and their own Java account, which is checked with Mojang. They accept one small resource pack.
+
+**How many players does it handle?**
+There is no known fixed player limit. It depends on the CPU, the memory, the view distance and the world. `max-java-players` is a
+setting, not a measured limit. The [performance](docs/KNOWN-ISSUES.md#performance) section has the results of a low-end test.
+
+**Does the Bedrock server need `online-mode=false`?**
+Yes. Endlink checks every player first and then logs them in to the server itself, which a server in online mode refuses. A
+server in offline mode lets in anyone who can reach it, under any name, so **block its ports for everyone but the proxy**. The
+guide shows [how to firewall it](docs/JAVA-PLAYERS-ON-BEDROCK-SERVER.md#5-close-the-bedrock-server-to-everyone-but-the-proxy).
 
 ## Problems and questions
 
@@ -157,3 +201,4 @@ ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock. The ear
 code base that this one does not use, and is archived.
 
 EndlinkJava is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.
+Not affiliated with GeyserMC.
