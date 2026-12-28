@@ -118,13 +118,13 @@ def verifyStandaloneJar = tasks.register("verifyStandaloneJar") {
 def standaloneArtifactTest = tasks.register("standaloneArtifactTest", JavaExec) {
     group = LifecycleBasePlugin.VERIFICATION_GROUP
     description = "Loads the candidate through isolated plugin/host classloaders and runs lifecycle."
-    dependsOn(tasks.named("testClasses"), standaloneJar, verifyStandaloneJar)
+    dependsOn(tasks.named("testClasses"), standaloneJar, verifyStandaloneJar, ":endlink-plugin:fetchEndlink")
     classpath = sourceSets.test.runtimeClasspath
     mainClass = "org.endstone.endlinkjava.bundle.StandaloneArtifactTestMain"
     doFirst {
         args(
                 standaloneJar.get().archiveFile.get().asFile.absolutePath,
-                rootProject.file("../endlink/dist/Endlink.jar").absolutePath
+                rootProject.ext.endlinkJar.absolutePath
         )
     }
 }

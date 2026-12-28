@@ -2,6 +2,10 @@ plugins {
     id "java-library"
 }
 
+def minimumEndlinkVersion = providers.gradleProperty("minimumEndlinkVersion").get()
+def endlinkJar = rootProject.ext.endlinkJar
+def downloadedEndlinkJar = rootProject.ext.downloadedEndlinkJar
+
 dependencies {
     implementation project(":endlinkjava-api")
     implementation project(":endlinkjava-core")
@@ -10,72 +14,59 @@ dependencies {
     implementation project(":java-protocol-latest")
 
     // Endlink supplies its API and Cloudburst packet model to plugin classloaders at runtime. Its
-    // locally built standalone jar is compile-only and is explicitly excluded from EndlinkJava.jar.
-    compileOnly files(rootProject.file("../endlink/dist/Endlink.jar"))
-    testImplementation files(rootProject.file("../endlink/dist/Endlink.jar"))
+    // jar is compile-only and is explicitly excluded from EndlinkJava.jar.
+    compileOnly files(endlinkJar) { builtBy("fetchEndlink") }
+    testImplementation files(endlinkJar) { builtBy("fetchEndlink") }
 }
 
-def endlinkCompileJar = rootProject.file("../endlink/dist/Endlink.jar")
-def expectedEndlinkSha256 = "a5473b491b0e6cdd347e974330951593c407bb18ca953ee7c063f7bdbfbcebc7"
-def verifyEndlinkCompileJar = tasks.register("verifyEndlinkCompileJar") {
-    group = LifecycleBasePlugin.VERIFICATION_GROUP
-    description = "Checks the pinned sibling Endlink API compile input."
-    inputs.file(endlinkCompileJar)
-    inputs.property("expectedEndlinkSha256", expectedEndlinkSha256)
+def fetchEndlink = tasks.register("fetchEndlink") {
+    group = LifecycleBasePlugin.BUILD_GROUP
+    description = "Downloads the newest Endlink release when no local Endlink jar is given."
+    outputs.file(endlinkJar)
+    onlyIf { endlinkJar == downloadedEndlinkJar && !endlinkJar.isFile() }
     doLast {
-        if (!endlinkCompileJar.isFile()) {
-            throw new GradleException(
-                    "Missing ../endlink/dist/Endlink.jar; build pinned Endlink before EndlinkJava"
-            )
-        }
-        def digest = java.security.MessageDigest.getInstance("SHA-256")
-        endlinkCompileJar.withInputStream { input ->
-            byte[] buffer = new byte[16 * 1024]
-            int count
-            while ((count = input.read(buffer)) >= 0) {
-                if (count > 0) {
-                    digest.update(buffer, 0, count)
-                }
+        endlinkJar.parentFile.mkdirs()
+        File partial = new File(endlinkJar.parentFile, "Endlink.jar.part")
+        URI.create("https://github.com/luibara2/endlink/releases/latest/download/Endlink.jar")
+                .toURL().withInputStream { input -> partial.withOutputStream { it << input } }
+        java.nio.file.Files.move(partial.toPath(), endlinkJar.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+def verifyEndlinkApi = tasks.register("verifyEndlinkApi") {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    description = "Checks that the Endlink jar has the plugin API this addon is written for."
+    dependsOn(fetchEndlink)
+    inputs.file(endlinkJar)
+    inputs.property("minimumEndlinkVersion", minimumEndlinkVersion)
+    doLast {
+        new java.util.jar.JarFile(endlinkJar).withCloseable { jar ->
+            def attributes = jar.manifest?.mainAttributes
+            String api = attributes?.getValue("Endlink-Plugin-API-Version")
+            String version = attributes?.getValue("Implementation-Version")
+            if (api != "2") {
+                throw new GradleException("${endlinkJar} has plugin API ${api}; EndlinkJava needs plugin API 2")
             }
-        }
-        def actualSha256 = digest.digest().encodeHex().toString()
-        if (actualSha256 != expectedEndlinkSha256) {
-            throw new GradleException(
-                    "Endlink compile jar SHA-256 ${actualSha256} does not match the pinned API input"
-            )
-        }
-        new java.util.zip.ZipFile(endlinkCompileJar).withCloseable { zip ->
-            for (String required : [
-                    "org/endstone/proxy/plugin/EndlinkPlugin.class",
-                    "org/endstone/proxy/frontend/FrontendAcceptor.class",
-                    "org/cloudburstmc/protocol/bedrock/packet/BedrockPacket.class"
-            ]) {
-                if (zip.getEntry(required) == null) {
-                    throw new GradleException("Endlink compile jar is missing ${required}")
-                }
+            def numbers = { String text -> text.tokenize("-")[0].tokenize(".").collect { it as int } }
+            List<Integer> found = numbers(version)
+            List<Integer> minimum = numbers(minimumEndlinkVersion)
+            int difference = (0..<3).collect { (found[it] ?: 0) <=> (minimum[it] ?: 0) }.find { it != 0 } ?: 0
+            if (difference < 0) {
+                throw new GradleException(
+                        "${endlinkJar} is Endlink ${version}; EndlinkJava needs ${minimumEndlinkVersion} or newer")
             }
-            def manifestEntry = zip.getEntry("META-INF/MANIFEST.MF")
-            if (manifestEntry == null) {
-                throw new GradleException("Endlink compile jar has no manifest")
-            }
-            def manifest = new java.util.jar.Manifest(zip.getInputStream(manifestEntry))
-            def attributes = manifest.mainAttributes
-            if (attributes.getValue("Endlink-Plugin-API-Version") != "2") {
-                throw new GradleException("Endlink compile jar must expose plugin API version 2")
-            }
-            if (attributes.getValue("Implementation-Version") != "0.9.0") {
-                throw new GradleException("Endlink compile jar must be version 0.9.0")
-            }
+            logger.lifecycle("Building against Endlink ${version} (plugin API ${api})")
         }
     }
 }
 
 tasks.named("compileJava") {
-    dependsOn(verifyEndlinkCompileJar)
+    dependsOn(verifyEndlinkApi)
 }
 
 tasks.named("compileTestJava") {
-    dependsOn(verifyEndlinkCompileJar)
+    dependsOn(verifyEndlinkApi)
 }
 
 def pluginTest = tasks.register("pluginTest", JavaExec) {

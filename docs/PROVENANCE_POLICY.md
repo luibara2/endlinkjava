@@ -45,7 +45,8 @@ The decision summary is:
 
 ### Approved for a narrowly stated role
 
-- Endlink's Apache-2.0 API/source may be used as the host API after the exact Endlink commit is pinned.
+- Endlink's Apache-2.0 API/source may be used as the host API from the oldest supported release recorded
+  in `provenance/sources.toml` onwards.
   It is installed separately and is not bundled in EndlinkJava.
 - [Minestom `2026.07.22-26.2`](https://github.com/Minestom/Minestom/releases/tag/2026.07.22-26.2),
   Apache-2.0, may be a pinned Java 776 development/differential-test oracle. It is not a runtime

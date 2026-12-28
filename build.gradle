@@ -3,12 +3,15 @@ plugins {
 }
 
 group = "org.endstone.endlinkjava"
-version = "0.1.0-SNAPSHOT"
+version = "0.1.0"
 
 ext {
     endlinkjavaSpiVersion = 1
     endlinkjavaCoreApiVersion = 1
     latestJavaProtocol = 779
+    downloadedEndlinkJar = layout.buildDirectory.file("endlink/Endlink.jar").get().asFile
+    endlinkJar = providers.gradleProperty("endlinkJar").map { file(it) }.getOrElse(
+            file("../endlink/dist/Endlink.jar").isFile() ? file("../endlink/dist/Endlink.jar") : downloadedEndlinkJar)
 }
 
 allprojects {
