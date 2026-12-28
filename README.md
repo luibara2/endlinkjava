@@ -41,7 +41,7 @@ The website is [luibara2.github.io/endlinkjava](https://luibara2.github.io/endli
 | **Proxy** | Switching between backends without reconnecting |
 | **Custom content** | Blocks, items and entities from Bedrock packs, after converting the pack |
 
-Enchanting tables do not work yet. The [gameplay checks](docs/GAMEPLAY-CHECKS.md) list what was tried on a vanilla BDS with a Java
+Enchanting tables do not work in 0.2.0. That is fixed in the code here and comes with the next release. The [gameplay checks](docs/GAMEPLAY-CHECKS.md) list what was tried on a vanilla BDS with a Java
 and a Bedrock player together, and what failed.
 
 ## Versions

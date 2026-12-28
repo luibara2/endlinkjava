@@ -2,9 +2,6 @@
 
 EndlinkJava is a beta. What a Java player does not get yet:
 
-- Enchanting at an enchanting table. The offers show, but a vanilla BDS refuses the choice. Seen on 1.26.44, 1.26.60 and 1.26.71.
-- The joined look of a double chest that was just placed. It looks like two single chests until the area loads again, but opens as
-  one large chest.
 - Keyframed entity animations and animations the server starts. Animations written as a formula over time do play.
 - Bedrock persona skins. They show as a default skin unless GeyserMC has a rendered copy.
 - Blocks newer than Java 26.2. They are drawn as a close relative, also for 26.3 and 26.4 clients. A red
@@ -15,6 +12,14 @@ EndlinkJava is a beta. What a Java player does not get yet:
 - Lectern pages turned by another player, and emotes.
 
 Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a message.
+
+## Fixed after 0.2.0
+
+These are still in the 0.2.0 download. The fix is in the code and comes with the next release.
+
+- Enchanting at an enchanting table. The offers show, but a vanilla BDS refuses the choice.
+- The joined look of a double chest that was just placed. It looks like two single chests until the area loads again, but opens as
+  one large chest.
 
 ## Performance
 

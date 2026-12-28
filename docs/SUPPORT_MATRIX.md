@@ -124,7 +124,7 @@ evidence.
 | Basic movement and server correction | Experimental | Yes |
 | Respawn and dimension/backend transition needed by normal play | Experimental | Yes |
 | Clean client/backend/proxy leave | Experimental | Yes |
-| Inventory, crafting and containers | Experimental, enchanting tables do not work | No |
+| Inventory, crafting and containers | Experimental, enchanting tables do not work in 0.2.0 | No |
 | Complete gameplay parity | Future | See [known issues](KNOWN-ISSUES.md) |
 | Historical Java protocols | Future | Separate compatibility-module gates |
 

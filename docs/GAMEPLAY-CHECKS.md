@@ -41,7 +41,15 @@ no such tools. The setup is the one from the [setup guide](JAVA-PLAYERS-ON-BEDRO
 | Enchanting at a table | The three offers show, but the server refuses the choice and nothing is enchanted. The same on BDS 1.26.44, 1.26.60 and 1.26.71 |
 | Look of a new double chest | It looks like two single chests to Java until the area loads again. It opens as one large chest |
 
-Both are on the list of [known issues](KNOWN-ISSUES.md).
+Both are fixed in the code after 0.2.0 and come with the next release. The fixed build was tried on vanilla BDS 1.26.44, 1.26.60,
+1.26.70 and 1.26.71:
+
+| Check | What happened |
+| --- | --- |
+| Enchanting a sword, all three offers | It took 1, 2 or 3 levels and as much lapis. Handed to the Bedrock player, the sword still had its enchantments |
+| Enchanting a book | It became an enchanted book, and the rest of the stack stayed |
+| Enchanting in creative | A pickaxe was enchanted and nothing was taken |
+| New double chest | Placed by Java it looks like one chest right away. With one half gone the other looks single again |
 
 ## Not checked here
 
