@@ -9065,14 +9065,13 @@ final class JavaPlaySession {
      * silently swallowed by the decoder's default case, which is where it went until now.
      */
     private void onJavaContainerButtonClick(Java776Packets.ContainerButtonClick button) {
-        BedrockPacket request;
+        boolean enchanting = false;
         synchronized (bedrockLock) {
             BedrockContainerWindow open = openWindow;
             if (open != null && open.javaWindowId() == button.containerId()
                     && open.type() == ContainerType.STONECUTTER) {
                 BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
                 open.select(button.buttonId());
-                request = null;
             } else if (open != null && open.javaWindowId() == button.containerId()
                     && open.type() == ContainerType.LOOM) {
                 BedrockStationCraft.plan(open, stationRecipes, inventory::translate, false);
@@ -9088,18 +9087,17 @@ final class JavaPlaySession {
                                 + " button " + button.buttonId());
                 return;
             } else {
-                request = enchantRequestLocked(open, button.buttonId());
-                if (request == null) {
-                    return;
-                }
+                enchanting = true;
+                pendingEnchantOffer = button.buttonId();
+                clicksBeforeEnchant = queuedClicks.size();
             }
         }
-        if (request == null) {
+        if (!enchanting) {
             sendOpenWindows();
             return;
         }
         notePredictedInventoryChange();
-        frontend.sendToProxy(request);
+        driveItemRequests();
     }
 
     /**
@@ -9158,16 +9156,18 @@ final class JavaPlaySession {
     /**
      * The request that takes one of the three offers.
      *
-     * <p>Every field is the shape a real 1.26.44 client sent on this wire, and two of them would not
-     * have been guessed: <b>only the item is consumed, never the lapis</b> - the backend takes that
-     * itself - and <b>the enchanted item goes back into the table's own item slot</b> rather than to
-     * the cursor, which is where a Bedrock player then picks it up from.
+     * <p>Every field is the shape a real 1.26.71 client sent in survival. The lapis is consumed too,
+     * one piece per offer counted from the top, and after the item has been put back; a creative
+     * player's client leaves that last action out. <b>The enchanted item goes back into the table's
+     * own item slot</b> rather than to the cursor. The answer carries a count and a stack network id
+     * and never the item, so what the table holds afterwards is what was worked out here.
      *
      * <pre>
-     * CRAFT_RECIPE recipeNetworkId=3790 crafts=1
+     * CRAFT_RECIPE recipeNetworkId=4849 crafts=1
      * CRAFT_RESULTS_DEPRECATED timesCrafted=1 results=[the enchanted item]
-     * CONSUME count=1 from=ENCHANTING_INPUT[14] netId=501
-     * PLACE   count=1 from=CREATED_OUTPUT[50] netId=-611 to=ENCHANTING_INPUT[14] netId=-611
+     * CONSUME count=1 from=ENCHANTING_INPUT[14] netId=63
+     * PLACE   count=1 from=CREATED_OUTPUT[50] netId=-127 to=ENCHANTING_INPUT[14] netId=-127
+     * CONSUME count=3 from=ENCHANTING_MATERIAL[15] netId=62
      * </pre>
      *
      * <p>The recipe network id is the offer's own {@code enchantNetId}, which is why the offers have
@@ -9181,25 +9181,35 @@ final class JavaPlaySession {
         if (item == null || item.isNull() || item.getCount() <= 0) {
             return null;
         }
-        BedrockInventory.BedrockSlot address =
-                window.slotAddress(JAVA_ENCHANT_ITEM_SLOT).orElse(null);
-        if (address == null) {
+        ItemData lapis = window.rawItem(JAVA_ENCHANT_LAPIS_SLOT);
+        int price = abilities.gameType() == GameType.CREATIVE ? 0 : offer + 1;
+        if (price > 0 && (lapis == null || lapis.isNull() || lapis.getCount() < price)) {
             return null;
         }
-        ItemStackRequestSlotData slot = BedrockItemActions.slot(
-                address.container(), address.slot(), item.getNetId());
+        EnchantOptionData option = enchantOptions.get(offer);
+        ItemData enchanted = BedrockEnchantments.enchanted(item, option,
+                trading.definition("minecraft:enchanted_book").orElse(null));
+        ItemStackRequestSlotData itemSlot = addressLocked(window, JAVA_ENCHANT_ITEM_SLOT, item);
+        ItemStackRequestSlotData lapisSlot = addressLocked(window, JAVA_ENCHANT_LAPIS_SLOT, lapis);
+        if (enchanted == null || itemSlot == null || lapisSlot == null) {
+            return null;
+        }
         int requestId = nextItemRequestId;
         nextItemRequestId -= 2;
         outstandingRequestId = requestId;
         outstandingUndo = new ItemRequestUndo(window,
-                List.of(new PositionBefore(JAVA_ENCHANT_ITEM_SLOT, item)));
+                List.of(new PositionBefore(JAVA_ENCHANT_ITEM_SLOT, item),
+                        new PositionBefore(JAVA_ENCHANT_LAPIS_SLOT, lapis)));
+        setAtLocked(window, JAVA_ENCHANT_ITEM_SLOT, enchanted);
+        if (price > 0) {
+            int remaining = lapis.getCount() - price;
+            setAtLocked(window, JAVA_ENCHANT_LAPIS_SLOT,
+                    remaining <= 0 ? null : lapis.toBuilder().count(remaining).build());
+        }
         itemRequestSentAt = System.nanoTime();
         itemRequestsMovedSomething = true;
-        return BedrockItemActions.request(requestId,
-                BedrockItemActions.craftRecipe(enchantOptions.get(offer).getEnchantNetId(), 1),
-                BedrockItemActions.consume(1, slot),
-                BedrockItemActions.transfer(1, BedrockItemActions.createdOutput(requestId),
-                        BedrockItemActions.slot(address.container(), address.slot(), requestId)));
+        return BedrockItemActions.enchant(
+                requestId, option.getEnchantNetId(), enchanted, itemSlot, lapisSlot, price);
     }
 
     /** Java's enchanting menu carries ten numbers: three costs, a seed, three clues, three levels. */
@@ -9214,6 +9224,10 @@ final class JavaPlaySession {
     private static final int NO_ENCHANTMENT_CLUE = -1;
     /** The item being enchanted, which Java draws first and Bedrock calls ENCHANTING_INPUT. */
     private static final int JAVA_ENCHANT_ITEM_SLOT = 0;
+    private static final int JAVA_ENCHANT_LAPIS_SLOT = 1;
+    private static final int NO_ENCHANT_OFFER = -1;
+    private int pendingEnchantOffer = NO_ENCHANT_OFFER;
+    private int clicksBeforeEnchant;
 
     /**
      * Name an offer whose enchantment this side cannot place, once for each id.
@@ -9326,6 +9340,17 @@ final class JavaPlaySession {
             if (pendingHandSwaps > 0) {
                 pendingHandSwaps--;
                 planHandSwapLocked();
+                continue;
+            }
+            if (pendingEnchantOffer >= 0 && clicksBeforeEnchant-- <= 0) {
+                int offer = pendingEnchantOffer;
+                pendingEnchantOffer = NO_ENCHANT_OFFER;
+                BedrockPacket request = openWindow != null && openWindow.type() == ContainerType.ENCHANTMENT
+                        ? enchantRequestLocked(openWindow, offer) : null;
+                if (request != null) {
+                    return request;
+                }
+                itemRequestsMovedSomething = true;
                 continue;
             }
             ContainerClick click = queuedClicks.poll();
@@ -11001,6 +11026,7 @@ final class JavaPlaySession {
     private boolean itemRequestsIdleLocked() {
         return outstandingRequestId == NO_ITEM_REQUEST
                 && currentMove >= currentMoves.size()
+                && pendingEnchantOffer < 0
                 && queuedClicks.isEmpty();
     }
 
@@ -11010,6 +11036,7 @@ final class JavaPlaySession {
         currentMove = 0;
         queuedClicks.clear();
         pendingHandSwaps = 0;
+        pendingEnchantOffer = NO_ENCHANT_OFFER;
         itemRequestsMovedSomething = true;
     }
 
@@ -11147,12 +11174,12 @@ final class JavaPlaySession {
         writeBlockUpdate(x, y, z, runtimeId, false);
     }
 
-    private void writeBlockUpdate(int x, int y, int z, int runtimeId, boolean liquidChanged) {
+    private void writeBlockUpdate(int x, int y, int z, int runtimeId, boolean redraw) {
         if (holdUntilColumnIsBuilt(x, z, () -> writeBlockUpdate(x, y, z, runtimeId))) {
             return;
         }
         buildColumnNow(chunkOf(x), chunkOf(z));
-        if (!liquidChanged && restatesKnownBlock(x, y, z, runtimeId)) {
+        if (!redraw && restatesKnownBlock(x, y, z, runtimeId)) {
             return;
         }
         int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
@@ -11322,7 +11349,7 @@ final class JavaPlaySession {
                 .putInt("z", at.getZ())
                 .build();
         rememberChestlike(tag);
-        liveBlockEntities.remember(at.getX(), at.getY(), at.getZ(), tag);
+        boolean redraw = liveBlockEntities.remember(at.getX(), at.getY(), at.getZ(), tag);
         String id = tag.getString("id", "");
         if (id.equals("PistonArm") || BedrockItemFrames.isFrameTag(tag)) {
             logOnce("first block entity " + id, "first received " + tag);
@@ -11333,7 +11360,7 @@ final class JavaPlaySession {
                 .ifPresent(motion -> sendBlockEvent(at, motion.action(), motion.direction()));
         int runtimeId = bedrockIdAt(at.getX(), at.getY(), at.getZ());
         if (runtimeId != 0 && javaStateAt(at.getX(), at.getY(), at.getZ()) != airStateId) {
-            writeBlockUpdate(at.getX(), at.getY(), at.getZ(), runtimeId);
+            writeBlockUpdate(at.getX(), at.getY(), at.getZ(), runtimeId, redraw);
         }
         sendBlockEntityData(at.getX(), at.getY(), at.getZ());
         liveBlockEntities.bell(at.getX(), at.getY(), at.getZ(), tag)

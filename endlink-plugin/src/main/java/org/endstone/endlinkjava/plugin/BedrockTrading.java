@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Objects;
 
 final class BedrockTrading {
@@ -46,6 +47,10 @@ final class BedrockTrading {
             byName.put(definition.getIdentifier(), definition);
         }
         items = byName;
+    }
+
+    Optional<ItemDefinition> definition(String name) {
+        return Optional.ofNullable(items.get(name));
     }
 
     Offers read(NbtMap data, int tradeTier, boolean wandering) {

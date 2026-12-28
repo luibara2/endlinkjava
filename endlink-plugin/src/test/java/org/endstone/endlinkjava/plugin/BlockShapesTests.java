@@ -143,9 +143,16 @@ final class BlockShapesTests {
         equal(List.of(2, 4), List.of(left - north, right - north), "partner side picks the half");
         equal(north, shapes.pairedChest(left, 0, 0), "an unpaired chest is single");
         BedrockLiveBlockEntities live = new BedrockLiveBlockEntities(0);
-        live.remember(4, 5, 6, org.cloudburstmc.nbt.NbtMap.builder().putString("id", "Chest")
-                .putInt("pairx", 5).putInt("pairz", 6).build());
+        org.cloudburstmc.nbt.NbtMap single =
+                org.cloudburstmc.nbt.NbtMap.builder().putString("id", "Chest").build();
+        org.cloudburstmc.nbt.NbtMap paired =
+                single.toBuilder().putInt("pairx", 5).putInt("pairz", 6).build();
+        equal(true, live.remember(4, 5, 6, single), "a new chest is drawn");
+        equal(north, live.adjust(4, 5, 6, north), "a chest with no partner stays single");
+        equal(true, live.remember(4, 5, 6, paired), "a chest that gains a partner is drawn again");
         equal(left, live.adjust(4, 5, 6, north), "the block entity pairs the chest");
+        equal(false, live.remember(4, 5, 6, paired), "the same block entity again changes nothing");
+        equal(true, live.remember(4, 5, 6, single), "a chest that loses its partner is drawn again");
         BedrockBlockMapping mapping = BedrockBlockMapping.load();
         equal(block("minecraft:barrier"), mapping.javaStateForNetworkId(
                 BedrockBlockHash.of("minecraft:invisible_bedrock", Map.of())),

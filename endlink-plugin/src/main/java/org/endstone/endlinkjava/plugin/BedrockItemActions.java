@@ -32,6 +32,9 @@ import org.cloudburstmc.protocol.bedrock.packet.AnimatePacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * What a Bedrock client sends when a player uses, drops or clicks something.
  *
@@ -509,6 +512,20 @@ final class BedrockItemActions {
      */
     static ItemStackRequestAction consume(int count, ItemStackRequestSlotData source) {
         return new ConsumeAction(count, source);
+    }
+
+    static ItemStackRequestPacket enchant(int requestId, int recipeNetworkId, ItemData enchanted,
+            ItemStackRequestSlotData item, ItemStackRequestSlotData lapis, int price) {
+        List<ItemStackRequestAction> actions = new ArrayList<>();
+        actions.add(craftRecipe(recipeNetworkId, 1));
+        actions.add(craftResults(enchanted, 1));
+        actions.add(consume(1, item));
+        actions.add(transfer(1, createdOutput(requestId),
+                slot(item.getContainerName().getContainer(), item.getSlot(), requestId)));
+        if (price > 0) {
+            actions.add(consume(price, lapis));
+        }
+        return request(requestId, actions.toArray(new ItemStackRequestAction[0]));
     }
 
     /** Exchanging two slots' stacks, which is one click on two different items. */

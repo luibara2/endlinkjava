@@ -69,18 +69,19 @@ final class BedrockLiveBlockEntities {
     record BlockAction(int action, int parameter) {
     }
 
-    synchronized void remember(int x, int y, int z, NbtMap tag) {
+    synchronized boolean remember(int x, int y, int z, NbtMap tag) {
         if (!REMEMBERED.contains(tag.getString("id", ""))) {
-            return;
+            return false;
         }
         Position at = new Position(x, y, z);
-        tags.remove(at);
+        NbtMap before = tags.remove(at);
         tags.put(at, tag);
         if (tags.size() > MAX_REMEMBERED) {
             var oldest = tags.keySet().iterator();
             oldest.next();
             oldest.remove();
         }
+        return !tag.equals(before);
     }
 
     synchronized Optional<NbtMap> tag(int x, int y, int z) {

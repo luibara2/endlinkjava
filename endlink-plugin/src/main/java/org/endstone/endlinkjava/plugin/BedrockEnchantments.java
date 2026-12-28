@@ -5,6 +5,9 @@
 package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtMapBuilder;
+import org.cloudburstmc.nbt.NbtType;
+import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.EnchantOptionData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
@@ -51,6 +54,35 @@ import java.util.Map;
 final class BedrockEnchantments {
     /** Where Bedrock keeps them. */
     private static final String ENCH = "ench";
+
+    static ItemData enchanted(ItemData item, EnchantOptionData option, ItemDefinition enchantedBook) {
+        List<NbtMap> added = new ArrayList<>();
+        for (List<EnchantData> list : java.util.Arrays.asList(
+                option.getEnchants0(), option.getEnchants1(), option.getEnchants2())) {
+            if (list == null) {
+                continue;
+            }
+            for (EnchantData entry : list) {
+                if (entry != null && entry.getLevel() > 0) {
+                    added.add(NbtMap.builder()
+                            .putShort("id", (short) entry.getType())
+                            .putShort("lvl", (short) entry.getLevel())
+                            .build());
+                }
+            }
+        }
+        boolean book = "minecraft:book".equals(item.getDefinition().getIdentifier());
+        if (added.isEmpty() || book && enchantedBook == null) {
+            return null;
+        }
+        NbtMapBuilder tag = item.getTag() == null ? NbtMap.builder() : item.getTag().toBuilder();
+        tag.putList(ENCH, NbtType.COMPOUND, added);
+        return item.toBuilder()
+                .definition(book ? enchantedBook : item.getDefinition())
+                .count(1)
+                .tag(tag.build())
+                .build();
+    }
     private static final String ID = "id";
     private static final String LEVEL = "lvl";
 

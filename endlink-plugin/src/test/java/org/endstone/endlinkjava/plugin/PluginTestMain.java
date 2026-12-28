@@ -2608,6 +2608,33 @@ public final class PluginTestMain {
                         .orElseThrow().enchantments().size(),
                 "an item with no list carries none");
 
+        EnchantOptionData offer = new EnchantOptionData(20, 0,
+                List.of(new EnchantData(9, 3)), List.of(new EnchantData(17, 2)), List.of(), "hocus", 4849);
+        ItemData used = ItemData.builder().definition(sword).count(1).netId(63)
+                .tag(NbtMap.builder().putInt("Damage", 12).build()).build();
+        ItemData made = BedrockEnchantments.enchanted(used, offer, null);
+        equal(2, inventory.translate(made).orElseThrow().enchantments().size(),
+                "an enchanted item carries every enchantment of its offer");
+        equal(12, made.getTag().getInt("Damage"), "and keeps the wear it had");
+        ItemDefinition enchantedBook = new SimpleItemDefinition("minecraft:enchanted_book", 5, false);
+        ItemData book = ItemData.builder().definition(new SimpleItemDefinition("minecraft:book", 4, false))
+                .count(1).build();
+        equal("minecraft:enchanted_book", BedrockEnchantments.enchanted(book, offer, enchantedBook)
+                .getDefinition().getIdentifier(), "a book becomes an enchanted book");
+        check(BedrockEnchantments.enchanted(book, offer, null) == null,
+                "a book is left alone where no enchanted book is known");
+        for (int price : new int[]{3, 0}) {
+            var actions = BedrockItemActions.enchant(-127, 4849, made,
+                    BedrockItemActions.slot(ContainerSlotType.ENCHANTING_INPUT, 14, 63),
+                    BedrockItemActions.slot(ContainerSlotType.ENCHANTING_MATERIAL, 15, 62), price)
+                    .getRequests().get(0).getActions();
+            equal(price == 0 ? "CRAFT_RECIPE CRAFT_RESULTS_DEPRECATED CONSUME PLACE"
+                            : "CRAFT_RECIPE CRAFT_RESULTS_DEPRECATED CONSUME PLACE CONSUME",
+                    java.util.Arrays.stream(actions).map(action -> action.getType().name())
+                            .collect(java.util.stream.Collectors.joining(" ")),
+                    "the lapis is spent last, and not at all in creative");
+        }
+
         /*
          * The clue an enchanting table offer is, which is the same numbering read out of a
          * different packet. Bedrock splits an offer into three lists by when each enchantment acts
