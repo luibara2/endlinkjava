@@ -13,8 +13,8 @@ beta, and the [support matrix](SUPPORT_MATRIX.md) stays the place that says whic
 | Java player | Minecraft Java Edition 26.2 |
 | Bedrock player | Minecraft Bedrock Edition 1.26.71 for Windows |
 
-Both players used the real game and were on the server together. The setup is the one from the
-[setup guide](JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
+Both were the real games, on the server together, and scripts played them through our own test tools inside the games. Players need
+no such tools. The setup is the one from the [setup guide](JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
 
 ![A Java player and a Bedrock player chat, build and share a chest on one Bedrock server](images/java-and-bedrock.webp)
 
@@ -24,7 +24,7 @@ Both players used the real game and were on the server together. The setup is th
 | --- | --- |
 | Chat in both directions | Both players saw both messages |
 | Building together | Both placed blocks and saw each other's blocks |
-| Sharing a double chest | Java put in diamonds, gold and bread. Bedrock took the diamonds and gold while Java had the chest open, and the server confirmed Bedrock had them |
+| Sharing a double chest | Java put in diamonds, gold and bread. Bedrock took the diamonds and gold while Java had the chest open, and the server confirmed Bedrock had the diamonds |
 | Crafting | Java crafted planks, and the server confirmed them |
 | Villager trading | Java picked an offer and took the result, with a normal click and with shift-click |
 | Brewing | Java brewed an Awkward Potion from a water bottle, and the server confirmed it |
