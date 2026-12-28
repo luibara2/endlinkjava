@@ -76,6 +76,11 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     CanonicalProtocol.V1_26_60,
                     LegacyClientTo2225Translator.INSTANCE
             );
+            context.addProtocolUpgrade(
+                    CanonicalProtocol.V1_26_60,
+                    CanonicalProtocol.V1_26_70,
+                    LegacyClientTo2259Translator.INSTANCE
+            );
             if (!config.captureDirectory().isBlank()) {
                 java.nio.file.Path captures = context.dataFolder().resolve(config.captureDirectory());
                 org.endstone.endlinkjava.transport.JavaPacketStream.captureTo(captures);

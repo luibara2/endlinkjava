@@ -80,8 +80,8 @@ public final class StandaloneArtifactTestMain {
                                 yield null;
                             }
                             case "addProtocolUpgrade" -> {
-                                // The 2193->2225 upgrade edge that lets the Java frontend's 2169
-                                // reach 26.6x backends; registered by the plugin, recorded here.
+                                // The upgrade edges that let the Java frontend's 2169 reach 26.6x and
+                                // 26.7x backends; registered by the plugin, recorded here.
                                 messages.add("protocol-upgrade:" + methodArguments[0] + "->" + methodArguments[1]);
                                 yield null;
                             }

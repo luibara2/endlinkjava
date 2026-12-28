@@ -37,8 +37,8 @@ Java and Bedrock players share the same worlds.
 
 | Version | Protocol | State |
 | --- | ---: | --- |
-| 26.4.1 | 779 | Works. Every packet checked with Minecraft's own code, little real play so far |
-| 26.4 | 778 | Same as 26.4.1 |
+| 26.4.1 | 779 | Works, tested with a real client on every backend below except 1.26.45 to 1.26.52 |
+| 26.4 | 778 | Works, tested with a real client |
 | 26.3 | 777 | Works, played with a real client |
 | 26.2 | 776 | Works, played with a real client the most |
 | Older | | Refused with a message that names the versions that work |
@@ -47,8 +47,8 @@ Java and Bedrock players share the same worlds.
 
 | Version | Protocol | State |
 | --- | ---: | --- |
-| 1.26.70 | 2259 | Not yet for Java players. Bedrock players can join it through Endlink |
-| 1.26.60 to 1.26.66 | 2225 | Works, less tested |
+| 1.26.70 to 1.26.71 | 2259 | Works in versions after v0.1.1, tested with vanilla BDS 1.26.70 and 1.26.71. [Needs two settings](#vanilla-bds-12670-and-newer) |
+| 1.26.60 to 1.26.66 | 2225 | Works, tested with vanilla BDS 1.26.60 |
 | 1.26.50 to 1.26.52 | 2193 | Works, tested with vanilla BDS 1.26.51 |
 | 1.26.45 | 2169 | Works |
 | 1.26.40 to 1.26.44 | 2168 | Works, tested the most, with Endstone 1.26.44 |
@@ -91,6 +91,23 @@ player with the same name.
 **Text.** Some servers send messages as Bedrock translation keys that Java does not know. Copy
 `resource_packs/vanilla/texts/en_US.lang` from a Bedrock Dedicated Server to `plugins/EndlinkJava/lang/en_US.lang` to show them
 as text. The file is Mojang's and is not part of this project.
+
+### Vanilla BDS 1.26.70 and newer
+
+These servers answer only over NetherNet, even with `transport=raknet`, so Endlink has to be told to use it. In Endlink's config:
+
+```properties
+backend.<name>.transport=nethernet
+```
+
+Then give the server a range of UDP ports in its `server.properties`, with at least one port per player:
+
+```properties
+server-udp-ports=19700-19799
+```
+
+Without the range every connection shares one port, and the server drops a player as soon as another one joins through the same
+proxy. This is the same for Bedrock and Java players. Keep the ports closed to everyone but the proxy.
 
 ## Custom blocks, items and entities
 

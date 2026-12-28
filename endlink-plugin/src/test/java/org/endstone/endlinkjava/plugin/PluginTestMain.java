@@ -318,6 +318,8 @@ public final class PluginTestMain {
         test("default configuration is materialized and bounded", this::defaultConfig);
         test("Endlink plugin lifecycle binds and closes listener", this::pluginLifecycle);
         test("2193->2225 upgrade translator drops, splits and passes through", this::upgradeTranslator);
+        test("2225->2259 upgrade translator drops, renumbers and passes through", this::newerUpgradeTranslator);
+        test("blocks newer than the palette are drawn as a relative", this::newerBlocks);
         test("sign text wraps at the sign width like Bedrock", this::signWrap);
         test("Bedrock language lines become Java fallback formats", this::bedrockLang);
         test("block entity data picks the Java state", this::blockEntityStates);
@@ -1529,10 +1531,12 @@ public final class PluginTestMain {
             plugin.onEnable(new TestPluginContext(directory, log));
             // The Java frontend presents as 2169; the 2193->2225 upgrade edge completes the chain
             // to 26.6x backends, so it must be registered exactly once and nowhere else.
-            check(log.stream().filter(line -> line.startsWith("protocol-upgrade:")).count() == 1,
-                    "EndlinkJava must register exactly one protocol upgrade, got " + log);
+            check(log.stream().filter(line -> line.startsWith("protocol-upgrade:")).count() == 2,
+                    "EndlinkJava must register exactly two protocol upgrades, got " + log);
             check(log.contains("protocol-upgrade:2193->2225"),
                     "EndlinkJava must register the 2193->2225 upgrade edge for 26.6x backends");
+            check(log.contains("protocol-upgrade:2225->2259"),
+                    "EndlinkJava must register the 2225->2259 upgrade edge for 26.7x backends");
             PluginRuntime runtime = () -> descriptor -> {
                 equal("java", descriptor.id(), "registered frontend id");
                 // Not cosmetic: this prefix reaches the backend inside the forged login's display
@@ -11650,6 +11654,79 @@ public final class PluginTestMain {
         MovePlayerPacket other = new MovePlayerPacket();
         check(translator.translateClientbound(other, null) == other, "other clientbound packets must pass through");
         check(translator.translateServerbound(other, null) == other, "other serverbound packets must pass through");
+    }
+
+    private void newerUpgradeTranslator() {
+        LegacyClientTo2259Translator translator = LegacyClientTo2259Translator.INSTANCE;
+        for (BedrockPacket newer : List.of(
+                new org.cloudburstmc.protocol.bedrock.packet.ClientboundDataStorePacket(),
+                new org.cloudburstmc.protocol.bedrock.packet.ClientboundOnlineMusicPlaybackResponsePacket(),
+                new org.cloudburstmc.protocol.bedrock.packet.ClientboundMusicPlaybackFailurePacket(),
+                new org.cloudburstmc.protocol.bedrock.packet.VirtualContainerOpenPacket(),
+                new org.cloudburstmc.protocol.bedrock.packet.VirtualContainerClosePacket())) {
+            check(translator.translateClientbound(newer, null) == null,
+                    newer.getClass().getSimpleName() + " must be dropped");
+        }
+
+        org.cloudburstmc.protocol.bedrock.packet.ChatPacket chat =
+                new org.cloudburstmc.protocol.bedrock.packet.ChatPacket();
+        chat.setSignedChat(new org.cloudburstmc.protocol.bedrock.packet.ChatPacket.SignedChat(
+                "", "", "", "raw", "hello", "Alex", ""));
+        chat.setFormatting(new org.cloudburstmc.protocol.bedrock.packet.ChatPacket.Formatting(
+                "[A] ", null, null, "!"));
+        org.cloudburstmc.protocol.bedrock.packet.TextPacket text = require(
+                org.cloudburstmc.protocol.bedrock.packet.TextPacket.class,
+                translator.translateClientbound(chat, null), "signed chat becomes a text packet");
+        equal("[A] Alex", text.getSourceName(), "signed chat author");
+        equal("hello!", text.getMessage().toString(), "signed chat message");
+
+        org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket sound =
+                new org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket();
+        sound.setSound(org.cloudburstmc.protocol.bedrock.data.SoundEvent.CRACK);
+        check(translator.translateClientbound(sound, null) == null, "a sound new in 2259 must be dropped");
+        sound.setSound(org.cloudburstmc.protocol.bedrock.data.SoundEvent.HIT);
+        check(translator.translateClientbound(sound, null) == sound, "an older sound must pass through");
+
+        org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket data =
+                new org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket();
+        data.getMetadata().putType(
+                org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.HEARTBEAT_SOUND_EVENT, 620);
+        translator.translateClientbound(data, null);
+        equal(615, data.getMetadata().get(
+                org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.HEARTBEAT_SOUND_EVENT),
+                "no heartbeat is renumbered");
+
+        MovePlayerPacket other = new MovePlayerPacket();
+        check(translator.translateClientbound(other, null) == other, "other clientbound packets must pass through");
+        check(translator.translateServerbound(other, null) == other, "other serverbound packets must pass through");
+        check(translator.translateServerbound(
+                new org.cloudburstmc.protocol.bedrock.packet.ServerboundDataStorePacket(), null) == null,
+                "ServerboundDataStorePacket must be dropped");
+    }
+
+    private void newerBlocks() throws Exception {
+        BedrockBlockMapping mapping = BedrockBlockMapping.load();
+        for (BedrockStandIns.StandIn standIn : BedrockStandIns.newer()) {
+            check(!mapping.hasNetworkId(standIn.hash()), "the palette lacks the newer block");
+            check(mapping.javaStateForNetworkId(standIn.hash()) != BedrockBlockMapping.UNMAPPED,
+                    "every newer block resolves, missing " + standIn);
+        }
+        equal(mapping.javaStateForNetworkId(BedrockBlockHash.of("minecraft:red_nether_brick_slab",
+                        Map.of("minecraft:vertical_half", "bottom"))),
+                mapping.javaStateForNetworkId(1948266517), "red concrete slab by the id a 1.26.60 server sends");
+        for (String corner : List.of("none", "inner_left", "inner_right", "outer_left", "outer_right")) {
+            equal(mapping.javaStateForNetworkId(BedrockBlockHash.of("minecraft:diorite_stairs",
+                            Map.of("upside_down_bit", (byte) 1, "weirdo_direction", 2))),
+                    mapping.javaStateForNetworkId(BedrockBlockHash.of("minecraft:calcite_stairs",
+                            Map.of("minecraft:corner", corner, "upside_down_bit", (byte) 1,
+                                    "weirdo_direction", 2))), "calcite stairs, corner " + corner);
+        }
+        equal(mapping.javaStateForNetworkId(BedrockBlockHash.of("minecraft:oxidized_cut_copper_stairs",
+                        Map.of("upside_down_bit", (byte) 0, "weirdo_direction", 0))),
+                mapping.javaStateForNetworkId(-1989613087), "lime wool stairs once the proxy took their corner off");
+        equal("minecraft:red_nether_brick_slab", BedrockStandIns.item("minecraft:red_concrete_slab"),
+                "a newer block's item has a relative too");
+        check(BedrockStandIns.item("minecraft:stone") == null, "an ordinary item has none");
     }
 
     private void bedrockLang() throws Exception {

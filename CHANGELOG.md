@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**Java players can join Bedrock 1.26.70 and 1.26.71 servers.**
+
+### Added
+- Backends on 1.26.70 and 1.26.71 (protocol 2259).
+- The blocks added in 1.26.60 and 1.26.70, drawn as a close relative. The 1.26.60 ones were invisible or plain stone before.
+- Items of blocks Java does not have look like that relative instead of a sheet of paper.
+
+### Fixed
+- Prismarine brick stairs were shown as paper in the inventory.
+
+### Before you use it
+- Vanilla BDS 1.26.70 and newer needs `backend.<name>.transport=nethernet` in Endlink and a `server-udp-ports` range on the server.
+  See the [readme](https://github.com/luibara2/endlinkjava/blob/main/README.md#vanilla-bds-12670-and-newer).
+
 ## v0.1.1
 
 **A fix for the view distance.**

@@ -603,7 +603,12 @@ final class BedrockInventory implements JavaWindow {
                 || "minecraft:air".equals(backendIdentifier)) {
             return Optional.empty();
         }
-        OptionalInt placeholderId = facts.itemId(content.item(backendIdentifier).value());
+        String drawnAs = content.item(backendIdentifier).value();
+        String relative = BedrockStandIns.item(backendIdentifier);
+        if (relative != null && EndlinkJavaContent.DEFAULT_ITEM.equals(drawnAs)) {
+            drawnAs = BedrockItemNames.javaIdentifier(relative, 0);
+        }
+        OptionalInt placeholderId = facts.itemId(drawnAs);
         if (placeholderId.isEmpty()) {
             placeholderId = facts.itemId(EndlinkJavaContent.DEFAULT_ITEM);
         }

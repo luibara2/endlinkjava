@@ -105,6 +105,7 @@ final class BedrockItemNames {
         named.put("minecraft:normal_stone_slab", "minecraft:stone_slab");
         named.put("minecraft:red_nether_brick", "minecraft:red_nether_bricks");
         named.put("minecraft:slime", "minecraft:slime_block");
+        named.put("minecraft:prismarine_bricks_stairs", "minecraft:prismarine_brick_stairs");
         named.put("minecraft:waxed_copper", "minecraft:waxed_copper_block");
         named.put("minecraft:wooden_door", "minecraft:oak_door");
         named.put("minecraft:chest_boat", "minecraft:oak_chest_boat");

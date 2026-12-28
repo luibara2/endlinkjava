@@ -40,6 +40,7 @@ final class BedrockBlockMapping {
     /** Network ids sorted ascending, searched by binary search, parallel to {@link #javaStateByHash}. */
     private final int[] sortedNetworkIds;
     private final int[] javaStateByHash;
+    private final Map<Integer, Integer> newerStates = new java.util.HashMap<>();
 
     private BedrockBlockMapping(int[] javaStateByIndex, int[] networkIds) {
         this.javaStateByIndex = javaStateByIndex;
@@ -62,6 +63,16 @@ final class BedrockBlockMapping {
     }
 
     private void drawRelatives() {
+        drawPaletteRelatives();
+        for (BedrockStandIns.StandIn standIn : BedrockStandIns.newer()) {
+            int state = javaStateForNetworkId(standIn.relative());
+            if (state != UNMAPPED) {
+                newerStates.put(standIn.hash(), state);
+            }
+        }
+    }
+
+    private void drawPaletteRelatives() {
         Map<Integer, Integer> relatives = new java.util.HashMap<>();
         for (BedrockStandIns.StandIn standIn : BedrockStandIns.all()) {
             int at = Arrays.binarySearch(sortedNetworkIds, standIn.hash());
@@ -165,7 +176,7 @@ final class BedrockBlockMapping {
     /** Resolves a hashed runtime id, or {@link #UNMAPPED}. */
     int javaStateForNetworkId(int networkId) {
         int at = Arrays.binarySearch(sortedNetworkIds, networkId);
-        return at < 0 ? UNMAPPED : javaStateByHash[at];
+        return at < 0 ? newerStates.getOrDefault(networkId, UNMAPPED) : javaStateByHash[at];
     }
 
     /**

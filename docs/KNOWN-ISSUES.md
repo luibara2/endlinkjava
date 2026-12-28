@@ -4,7 +4,9 @@ EndlinkJava is a beta. What a Java player does not get yet:
 
 - Keyframed entity animations and animations the server starts. Animations written as a formula over time do play.
 - Bedrock persona skins. They show as a default skin unless GeyserMC has a rendered copy.
-- Blocks newer than Java 26.2. They are drawn as a close relative, also for 26.3 and 26.4 clients.
+- Blocks newer than Java 26.2. They are drawn as a close relative, also for 26.3 and 26.4 clients. A red
+  concrete slab, for example, looks like a red nether brick slab.
+- Containers a 1.26.70 server opens without a block (virtual containers), and screens its scripts build from a data store.
 - Education blocks. Some are drawn as an ordinary relative, the rest as air.
 - Camera shake, camera paths, fog and hiding parts of the HUD. Java has no packet for them.
 - Lectern pages turned by another player, and emotes.

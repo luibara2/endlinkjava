@@ -90,8 +90,8 @@ sessions and live registries supplied by Endlink's direct-frontend API.
 | 1.26.40 through 1.26.44 | 2168 | Experimental | Reached by Endlink's 2169-to-2168 identity edge; same wire format and block palette |
 | 1.26.45 | 2169 | Experimental | What this frontend declares itself as to Endlink |
 | 1.26.50 through 1.26.52 | 2193 | Experimental | Reached by Endlink's 2169-to-2193 upgrade edge, the path real 1.26.45 clients take |
-| 1.26.60 through 1.26.66 | 2225 | Experimental | Reached by the 2193-to-2225 upgrade edge this addon registers; less tested than the rows above |
-| 1.26.70 | 2259 | Unsupported | No upgrade edge yet |
+| 1.26.60 through 1.26.66 | 2225 | Experimental | Reached by the 2193-to-2225 upgrade edge this addon registers; verified live on vanilla BDS 1.26.60 |
+| 1.26.70 through 1.26.71 | 2259 | Experimental | Reached by the 2225-to-2259 upgrade edge this addon registers; verified live on vanilla BDS 1.26.70 and 1.26.71 with Java 26.2, 26.3, 26.4 and 26.4.1 |
 | Earlier Bedrock protocols | varies | Unsupported | Not part of the initial Endlink API contract |
 | Later Bedrock protocols | varies | Unsupported | No forward-compatibility inference is allowed |
 
