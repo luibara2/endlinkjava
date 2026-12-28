@@ -24,17 +24,17 @@
       "source_id": "endlink-api-2",
       "role": "test-oracle",
       "url": "https://github.com/luibara2/endlink",
-      "revision": "commit:ec5c6930be5405632d2cd8e476b407de111d32ee",
+      "revision": "commit:bb68e2241d6c892c4c2a56ceb86624d355b12f20",
       "license": "Apache-2.0",
       "license_url": "https://github.com/luibara2/endlink/blob/main/LICENSE",
       "digests": [
         {
           "algorithm": "sha1",
-          "value": "ec5c6930be5405632d2cd8e476b407de111d32ee"
+          "value": "bb68e2241d6c892c4c2a56ceb86624d355b12f20"
         },
         {
           "algorithm": "sha256",
-          "value": "62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4"
+          "value": "a5473b491b0e6cdd347e974330951593c407bb18ca953ee7c063f7bdbfbcebc7"
         }
       ]
     },

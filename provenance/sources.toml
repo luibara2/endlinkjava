@@ -49,24 +49,24 @@ notes = "Endlink standaloneJar/test passed; the exact host jar is required only 
 
 [[source]]
 id = "endlink-api-2"
-description = "Versioned Endlink 0.4.2 host API with disjoint direct-frontend principals and Xbox claims"
+description = "Endlink 0.9.0 release, host API version 2, with disjoint direct-frontend principals and Xbox claims"
 classification = "permissive-reference"
 url = "https://github.com/luibara2/endlink"
-revision = "commit:ec5c6930be5405632d2cd8e476b407de111d32ee"
+revision = "commit:bb68e2241d6c892c4c2a56ceb86624d355b12f20"
 digests = [
-  "git-sha1:ec5c6930be5405632d2cd8e476b407de111d32ee",
-  "sha256:62a14c8470d5c2f8e5b8021ff3ec4e6b2f56e27142aa17b4bfcf590603c93ba4",
+  "git-sha1:bb68e2241d6c892c4c2a56ceb86624d355b12f20",
+  "sha256:a5473b491b0e6cdd347e974330951593c407bb18ca953ee7c063f7bdbfbcebc7",
 ]
 license = "Apache-2.0"
 license_url = "https://github.com/luibara2/endlink/blob/main/LICENSE"
-acquired = "2026-08-25"
+acquired = "2026-12-28"
 usage = ["compile-only host API version 2", "integration tests", "disjoint principal/runtime claim contract"]
 manifest_roles = ["test-oracle"]
 distribution = "installed separately; Endlink, Cloudburst, and Netty classes are not bundled in EndlinkJava"
 transformation = "none"
 reviewer = "Automated identity-boundary and plugin-contract review"
 status = "approved-compile-only"
-risk = "The pinned commit is local-only until published; the build verifies both commit-derived jar SHA-256 and manifest API/version fields."
+risk = "None known. The commit and jar are the public v0.9.0 release; the build verifies the jar SHA-256 and the manifest API and version fields."
 notes = "Endlink test/assemble passed; direct frontends use an authority-qualified principal and empty XUID/PlayFab claims."
 
 [[source]]

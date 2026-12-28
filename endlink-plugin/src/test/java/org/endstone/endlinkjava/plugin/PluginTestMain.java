@@ -3807,7 +3807,7 @@ public final class PluginTestMain {
             reply.setType(CommandOutputType.ALL_OUTPUT);
             reply.setSuccessCount(1);
             reply.getMessages().add(new CommandOutputMessage(
-                    true, "commands.time.query.daytime", new String[] {"13000"}));
+                    true, "commands.time.query.daytime", new String[] {"13000"}, ""));
             acceptor.transport.get().sendToFrontend(reply);
             JavaPacketReader answer = new JavaPacketReader(client.read(FRAME_BYTES));
             equal(0x79, answer.readVarInt(), "a command's reply is system chat");
