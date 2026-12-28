@@ -1,5 +1,7 @@
 # EndlinkJava
 
+[![Build](https://github.com/luibara2/endlinkjava/actions/workflows/build.yml/badge.svg)](https://github.com/luibara2/endlinkjava/actions/workflows/build.yml)
+
 Lets Minecraft: Java Edition players join the Bedrock servers behind an [Endlink](https://github.com/luibara2/endlink) proxy.
 
 > **Status: beta.** Java 26.2, 26.3, 26.4 and 26.4.1 clients can play: world, blocks, entities, inventory, crafting, chat,
