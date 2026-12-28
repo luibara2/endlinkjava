@@ -8,6 +8,10 @@
 
 **Let Minecraft Java Edition players join your Bedrock server. Like Geyser, but in reverse.**
 
+![A Java player and a Bedrock player chat, build and share a chest on one Bedrock server](docs/images/java-and-bedrock.webp)
+
+*Java Edition 26.2 on the left and Bedrock 1.26.71 on the right, on the same vanilla Bedrock Dedicated Server.*
+
 EndlinkJava is an addon for the [Endlink](https://github.com/luibara2/endlink) proxy. It adds crossplay to a Bedrock Dedicated
 Server (BDS), Endstone or another Bedrock server behind the proxy: Java and Bedrock players share the same worlds. It is one jar
 for the proxy. The Bedrock servers need no plugin or mod for it, and Java players need no mod.
@@ -30,11 +34,14 @@ for the proxy. The Bedrock servers need no plugin or mod for it, and Java player
 | | |
 | --- | --- |
 | **World** | Terrain, light, water, weather, block entities, particles, sounds, the Nether and the End |
-| **Items** | Inventory, crafting with the recipe book, chests and other containers, anvils, enchanting, brewing, villager trading, maps, books |
+| **Items** | Inventory, crafting with the recipe book, chests and other containers, anvils, brewing, villager trading, maps, books |
 | **Entities** | Mobs, players, equipment, vehicles, leads, item frames, armour stands, Bedrock skins (not persona skins) |
 | **Server features** | Chat, commands, forms, NPC dialogs, scoreboards, boss bars, titles, kick and ban messages |
 | **Proxy** | Switching between backends without reconnecting |
 | **Custom content** | Blocks, items and entities from Bedrock packs, after converting the pack |
+
+Enchanting tables do not work yet. The [gameplay checks](docs/GAMEPLAY-CHECKS.md) list what was tried on a vanilla BDS with a Java
+and a Bedrock player together, and what failed.
 
 ## Versions
 

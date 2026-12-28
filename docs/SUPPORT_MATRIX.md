@@ -124,9 +124,11 @@ evidence.
 | Basic movement and server correction | Experimental | Yes |
 | Respawn and dimension/backend transition needed by normal play | Experimental | Yes |
 | Clean client/backend/proxy leave | Experimental | Yes |
-| Inventory, crafting and containers | Experimental | No |
+| Inventory, crafting and containers | Experimental, enchanting tables do not work | No |
 | Complete gameplay parity | Future | See [known issues](KNOWN-ISSUES.md) |
 | Historical Java protocols | Future | Separate compatibility-module gates |
+
+What was tried in the game on a vanilla BDS is in the [gameplay checks](GAMEPLAY-CHECKS.md).
 
 ## Claim update procedure
 

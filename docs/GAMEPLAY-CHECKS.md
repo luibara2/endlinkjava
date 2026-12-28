@@ -1,0 +1,48 @@
+# Gameplay checks on vanilla BDS
+
+What was tried in the game with the released files, and what happened. This is a list of checks, not a promise: EndlinkJava is a
+beta, and the [support matrix](SUPPORT_MATRIX.md) stays the place that says which versions work.
+
+**Date:** 2026-12-28
+
+| Part | Version |
+| --- | --- |
+| Server | Vanilla Bedrock Dedicated Server 1.26.71 on Windows, no plugins |
+| Proxy | [Endlink 0.9.0](https://github.com/luibara2/endlink/releases/tag/v0.9.0) |
+| Addon | [EndlinkJava 0.2.0](https://github.com/luibara2/endlinkjava/releases/tag/v0.2.0) |
+| Java player | Minecraft Java Edition 26.2 |
+| Bedrock player | Minecraft Bedrock Edition 1.26.71 for Windows |
+
+Both players used the real game and were on the server together. The setup is the one from the
+[setup guide](JAVA-PLAYERS-ON-BEDROCK-SERVER.md).
+
+![A Java player and a Bedrock player chat, build and share a chest on one Bedrock server](images/java-and-bedrock.webp)
+
+## Worked
+
+| Check | How it was checked |
+| --- | --- |
+| Chat in both directions | Both players saw both messages |
+| Building together | Both placed blocks and saw each other's blocks |
+| Sharing a double chest | Java put in diamonds, gold and bread. Bedrock took the diamonds and gold while Java had the chest open, and the server confirmed Bedrock had them |
+| Crafting | Java crafted planks, and the server confirmed them |
+| Villager trading | Java picked an offer and took the result, with a normal click and with shift-click |
+| Brewing | Java brewed an Awkward Potion from a water bottle, and the server confirmed it |
+| Fighting mobs | Java killed a zombie with a sword |
+| Fighting players | Java killed the Bedrock player. Hits from the Bedrock player took health from Java |
+| Boat and horse | Java got in and on by clicking them. Steering was not checked |
+| Nether, End and Overworld | Java was moved there with a command, and the world loaded. Portals were not checked |
+| Switching servers | Java moved between BDS 1.26.44, 1.26.60 and 1.26.71 with `/server`, without reconnecting |
+
+## Did not work
+
+| Check | What happened |
+| --- | --- |
+| Enchanting at a table | The three offers show, but the server refuses the choice and nothing is enchanted. The same on BDS 1.26.44, 1.26.60 and 1.26.71 |
+| Look of a new double chest | It looks like two single chests to Java until the area loads again. It opens as one large chest |
+
+Both are on the list of [known issues](KNOWN-ISSUES.md).
+
+## Not checked here
+
+Java 26.3 to 26.4.1, consoles and phones, more than two players, long sessions, redstone, and servers with add-ons.
