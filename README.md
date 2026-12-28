@@ -18,7 +18,7 @@ Java and Bedrock players share the same worlds.
 
 **Contents:** [What works](#what-works) · [Versions](#versions) · [Install](#install) · [Settings](#settings) ·
 [Custom content](#custom-blocks-items-and-entities) · [Problems](#problems-and-questions) · [Building](#building) ·
-[Licence](#licence)
+[Related](#related) · [Licence](#licence)
 
 ## What works
 
@@ -35,23 +35,23 @@ Java and Bedrock players share the same worlds.
 
 **Java Edition clients**
 
-| Version | Protocol | |
+| Version | Protocol | State |
 | --- | ---: | --- |
-| 26.4.1 | 779 | Works |
-| 26.4 | 778 | Works |
-| 26.3 | 777 | Works |
-| 26.2 | 776 | Works |
+| 26.4.1 | 779 | Works. Every packet checked with Minecraft's own code, little real play so far |
+| 26.4 | 778 | Same as 26.4.1 |
+| 26.3 | 777 | Works, played with a real client |
+| 26.2 | 776 | Works, played with a real client the most |
 | Older | | Refused with a message that names the versions that work |
 
 **Bedrock backends**
 
-| Version | Protocol | |
+| Version | Protocol | State |
 | --- | ---: | --- |
-| 1.26.70 | 2259 | Not yet |
+| 1.26.70 | 2259 | Not yet for Java players. Bedrock players can join it through Endlink |
 | 1.26.60 to 1.26.66 | 2225 | Works, less tested |
-| 1.26.50 to 1.26.52 | 2193 | Works |
+| 1.26.50 to 1.26.52 | 2193 | Works, tested with vanilla BDS 1.26.51 |
 | 1.26.45 | 2169 | Works |
-| 1.26.40 to 1.26.44 | 2168 | Works, tested the most |
+| 1.26.40 to 1.26.44 | 2168 | Works, tested the most, with Endstone 1.26.44 |
 
 **Proxy:** Endlink 0.9.0 or newer, with plugin API 2. Java 17 or newer to run it.
 
@@ -137,6 +137,6 @@ EndlinkJava is licensed under the **Apache License 2.0**, see [LICENSE](LICENSE)
 
 **It is not part of the Via family.** It does not package, load, link, or derive implementation code or mapping data from
 ViaProxy, ViaVersion, ViaBackwards, ViaRewind, ViaLegacy, or ViaBedrock. The earlier GPL project `viaendlink` is a separate
-code base that this one does not use.
+code base that this one does not use, and is archived.
 
 EndlinkJava is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft.
