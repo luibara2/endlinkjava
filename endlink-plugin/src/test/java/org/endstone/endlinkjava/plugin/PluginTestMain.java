@@ -4286,7 +4286,7 @@ public final class PluginTestMain {
         }
         acceptor.transport.get().sendToFrontend(reply);
         // The column reaching the client is what says it was assembled rather than dropped.
-        client.read(FRAME_BYTES);
+        readUntil(client, 0x2d);
     }
 
     /** The same column with every section filled with one real block, as a backend sends ground. */
@@ -8517,7 +8517,7 @@ public final class PluginTestMain {
                 readUntil(client, 0x08);
             }
             client.send(stopDestroyBlock(5, 70, 5, 3), FRAME_BYTES);
-            Thread.sleep(100);
+            awaitEverythingSent(acceptor, client);
             org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket data =
                     new org.cloudburstmc.protocol.bedrock.packet.BlockEntityDataPacket();
             data.setBlockPosition(Vector3i.from(5, 70, 5));
@@ -8915,6 +8915,7 @@ public final class PluginTestMain {
             // The player finishes breaking a block. The client has already put air there itself and
             // is holding that prediction until this sequence is answered.
             client.send(stopDestroyBlock(12, 70, -3, 7), FRAME_BYTES);
+            awaitEverythingSent(acceptor, client);
 
             UpdateBlockPacket broken = new UpdateBlockPacket();
             broken.setBlockPosition(Vector3i.from(12, 70, -3));
@@ -9143,6 +9144,11 @@ public final class PluginTestMain {
     /** One Bedrock block, addressed the way an unhashed backend addresses its palette. */
     private static BlockDefinition bedrockBlock(int runtimeId) {
         return () -> runtimeId;
+    }
+
+    private static void awaitEverythingSent(RecordingAcceptor acceptor, Client client) throws Exception {
+        client.send(chatMessage("marker"), FRAME_BYTES);
+        awaitPacket(acceptor, TextPacket.class, "the packets sent before the marker");
     }
 
     /** Java's {@code player_action}: the action first, then the block, the face and the sequence. */
@@ -11772,10 +11778,12 @@ public final class PluginTestMain {
 
     private static void waitUntil(BooleanSupplier condition, Duration timeout, String detail) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+        boolean met = condition.getAsBoolean();
+        while (!met && System.nanoTime() < deadline) {
             Thread.sleep(10);
+            met = condition.getAsBoolean();
         }
-        check(condition.getAsBoolean(), detail);
+        check(met, detail);
     }
 
     @FunctionalInterface
