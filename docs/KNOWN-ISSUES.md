@@ -13,14 +13,6 @@ EndlinkJava is a beta. What a Java player does not get yet:
 
 Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a message.
 
-## Fixed after 0.2.0
-
-These are still in the 0.2.0 download. The fix is in the code and comes with the next release.
-
-- Enchanting at an enchanting table. The offers show, but a vanilla BDS refuses the choice.
-- The joined look of a double chest that was just placed. It looks like two single chests until the area loads again, but opens as
-  one large chest.
-
 ## Performance
 
 How many Java players a proxy holds depends on the machine it runs on: its CPU and memory, and also the view distance and the world.

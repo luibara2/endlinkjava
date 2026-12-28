@@ -9,7 +9,7 @@ beta, and the [support matrix](SUPPORT_MATRIX.md) stays the place that says whic
 | --- | --- |
 | Server | Vanilla Bedrock Dedicated Server 1.26.71 on Windows, no plugins |
 | Proxy | [Endlink 0.9.0](https://github.com/luibara2/endlink/releases/tag/v0.9.0) |
-| Addon | [EndlinkJava 0.2.0](https://github.com/luibara2/endlinkjava/releases/tag/v0.2.0) |
+| Addon | [EndlinkJava 0.2.0](https://github.com/luibara2/endlinkjava/releases/tag/v0.2.0), enchanting and new double chests with [0.2.1](https://github.com/luibara2/endlinkjava/releases/tag/v0.2.1) |
 | Java player | Minecraft Java Edition 26.2 |
 | Bedrock player | Minecraft Bedrock Edition 1.26.71 for Windows |
 
@@ -25,6 +25,8 @@ no such tools. The setup is the one from the [setup guide](JAVA-PLAYERS-ON-BEDRO
 | Chat in both directions | Both players saw both messages |
 | Building together | Both placed blocks and saw each other's blocks |
 | Sharing a double chest | Java put in diamonds, gold and bread. Bedrock took the diamonds and gold while Java had the chest open, and the server confirmed Bedrock had the diamonds |
+| Placing a double chest | Placed by Java or Bedrock it looks like one large chest right away. With one half gone the other looks single again |
+| Enchanting | Java enchanted a sword with each of the three offers, a book, and a pickaxe in creative. Levels and lapis went down by the right amount, and the items still had their enchantments when the Bedrock player picked them up. Tried on BDS 1.26.44, 1.26.60, 1.26.70 and 1.26.71, and with Java 26.2 and 26.3 |
 | Crafting | Java crafted planks, and the server confirmed them |
 | Villager trading | Java picked an offer and took the result, with a normal click and with shift-click |
 | Brewing | Java brewed an Awkward Potion from a water bottle, and the server confirmed it |
@@ -34,23 +36,6 @@ no such tools. The setup is the one from the [setup guide](JAVA-PLAYERS-ON-BEDRO
 | Nether, End and Overworld | Java was moved there with a command, and the world loaded. Portals were not checked |
 | Switching servers | Java moved between BDS 1.26.44, 1.26.60 and 1.26.71 with `/server`, without reconnecting |
 
-## Did not work
-
-| Check | What happened |
-| --- | --- |
-| Enchanting at a table | The three offers show, but the server refuses the choice and nothing is enchanted. The same on BDS 1.26.44, 1.26.60 and 1.26.71 |
-| Look of a new double chest | It looks like two single chests to Java until the area loads again. It opens as one large chest |
-
-Both are fixed in the code after 0.2.0 and come with the next release. The fixed build was tried on vanilla BDS 1.26.44, 1.26.60,
-1.26.70 and 1.26.71:
-
-| Check | What happened |
-| --- | --- |
-| Enchanting a sword, all three offers | It took 1, 2 or 3 levels and as much lapis. Handed to the Bedrock player, the sword still had its enchantments |
-| Enchanting a book | It became an enchanted book, and the rest of the stack stayed |
-| Enchanting in creative | A pickaxe was enchanted and nothing was taken |
-| New double chest | Placed by Java it looks like one chest right away. With one half gone the other looks single again |
-
 ## Not checked here
 
-Java 26.3 to 26.4.1, consoles and phones, more than two players, long sessions, redstone, and servers with add-ons.
+The other checks with Java 26.3 to 26.4.1, consoles and phones, more than two players, long sessions, redstone, and servers with add-ons.

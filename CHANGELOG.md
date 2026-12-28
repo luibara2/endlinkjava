@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.2.1
+
+**Enchanting tables work, and new double chests look right.**
 
 ### Fixed
 - Enchanting at an enchanting table. A vanilla server refused every choice, because the lapis was not paid.

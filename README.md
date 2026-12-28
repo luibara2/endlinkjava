@@ -35,13 +35,13 @@ The website is [luibara2.github.io/endlinkjava](https://luibara2.github.io/endli
 | | |
 | --- | --- |
 | **World** | Terrain, light, water, weather, block entities, particles, sounds, the Nether and the End |
-| **Items** | Inventory, crafting with the recipe book, chests and other containers, anvils, brewing, villager trading, maps, books |
+| **Items** | Inventory, crafting with the recipe book, chests and other containers, enchanting, anvils, brewing, villager trading, maps, books |
 | **Entities** | Mobs, players, equipment, vehicles, leads, item frames, armour stands, Bedrock skins (not persona skins) |
 | **Server features** | Chat, commands, forms, NPC dialogs, scoreboards, boss bars, titles, kick and ban messages |
 | **Proxy** | Switching between backends without reconnecting |
 | **Custom content** | Blocks, items and entities from Bedrock packs, after converting the pack |
 
-Enchanting tables do not work in 0.2.0. That is fixed in the code here and comes with the next release. The [gameplay checks](docs/GAMEPLAY-CHECKS.md) list what was tried on a vanilla BDS with a Java
+The [gameplay checks](docs/GAMEPLAY-CHECKS.md) list what was tried on a vanilla BDS with a Java
 and a Bedrock player together, and what failed.
 
 ## Versions

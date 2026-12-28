@@ -13,7 +13,7 @@ Java Edition 26.2 on the left, Bedrock Edition 1.26.71 on the right. Both are on
 
 ## It is a beta
 
-Java players can join, build, fight, trade, chat and move between servers. Some things look different from Bedrock or are missing, and enchanting tables only work from the next release on. Read the [known issues](../../docs/KNOWN-ISSUES.md) and try it with a few players first.
+Java players can join, build, fight, trade, chat and move between servers. Some things look different from Bedrock or are missing. Read the [known issues](../../docs/KNOWN-ISSUES.md) and try it with a few players first.
 
 ## How it works
 
