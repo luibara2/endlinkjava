@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.1.1
+
+**A fix for the view distance.**
 
 ### Fixed
 - A Java player could keep the wrong view distance when the backend set it at the moment they joined.

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "org.endstone.endlinkjava"
-version = "0.1.0"
+version = "0.1.1"
 
 ext {
     endlinkjavaSpiVersion = 1
