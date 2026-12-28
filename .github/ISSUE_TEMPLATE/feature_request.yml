@@ -1,0 +1,19 @@
+name: Feature request
+description: Something Java players are missing
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is missing
+      description: What a Bedrock player sees or can do, and what a Java player gets instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: where
+    attributes:
+      label: Where it matters
+      description: The kind of server or situation it comes up in.
+    validations:
+      required: false

@@ -1,0 +1,94 @@
+name: Bug report
+description: Something is broken or looks different from Bedrock
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please look at the
+        [known issues](https://github.com/luibara2/endlinkjava/blob/main/docs/KNOWN-ISSUES.md) first.
+
+        **Found a security problem?** Do not file it here, see
+        [SECURITY.md](https://github.com/luibara2/endlinkjava/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. A screenshot helps a lot.
+      placeholder: |
+        I opened a barrel and the items were in the wrong slots.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: bedrock
+    attributes:
+      label: Does it work for a Bedrock player on the same server?
+      options:
+        - "Yes, only Java is affected"
+        - "No, Bedrock has the same problem"
+        - "Not tested"
+    validations:
+      required: true
+
+  - type: input
+    id: java-version
+    attributes:
+      label: Minecraft Java version
+      placeholder: "26.4.1"
+    validations:
+      required: true
+
+  - type: input
+    id: mods
+    attributes:
+      label: Client mods or launcher
+      placeholder: "Fabric with Sodium, or none"
+    validations:
+      required: false
+
+  - type: input
+    id: endlinkjava-version
+    attributes:
+      label: EndlinkJava version
+      description: The first EndlinkJava line in the proxy log shows it.
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: endlink-version
+    attributes:
+      label: Endlink version
+      placeholder: "v0.9.0"
+    validations:
+      required: true
+
+  - type: input
+    id: backend-version
+    attributes:
+      label: Backend software and version
+      placeholder: "Endstone 0.11.7 on Minecraft 1.26.44"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Proxy log
+      description: |
+        The part of `logs/latest.log` from around the problem. **Please remove player IP addresses and account ids.**
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: |
+        The relevant part of `plugins/EndlinkJava/config.properties`. **Remove `mineskin-api-key`.**
+      render: properties
+    validations:
+      required: false

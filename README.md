@@ -12,9 +12,10 @@ GPL project `viaendlink` is a separate code base that this one does not use.
 
 ## Install
 
-You need Endlink 0.9.0 and Java 17 or newer.
+You need [Endlink](https://github.com/luibara2/endlink/releases) 0.9.0 or newer, and Java 17 or newer.
 
-1. Put `EndlinkJava.jar` in Endlink's `plugins` folder and start the proxy once.
+1. Download `EndlinkJava.jar` from the [releases](https://github.com/luibara2/endlinkjava/releases), put it in Endlink's
+   `plugins` folder and start the proxy once.
 2. Edit `plugins/EndlinkJava/config.properties`. Set `resource-pack-url` to an address your players can reach, for example
    `http://play.example.com:25566`.
 3. Open TCP ports 25565 (game) and 25566 (resource pack), then restart the proxy.
@@ -28,16 +29,24 @@ Some backend messages arrive as Bedrock translation keys that a Java client cann
 a Bedrock Dedicated Server (`resource_packs/vanilla/texts/en_US.lang`) to `plugins/EndlinkJava/lang/en_US.lang` to show them as
 text. The file is Mojang's and is not part of this project.
 
+## Problems and questions
+
+Please use the [bug report form](https://github.com/luibara2/endlinkjava/issues/new/choose). Report security problems privately,
+as described in [SECURITY.md](SECURITY.md).
+
 ## Build
 
-The build needs the Endlink 0.9.0 release jar beside this repository, at `../endlink/dist/Endlink.jar`
-(SHA-256 `a5473b491b0e6cdd347e974330951593c407bb18ca953ee7c063f7bdbfbcebc7`). It stops if the jar differs. A JDK 21 is recommended.
+You need JDK 21.
 
 ```sh
-./gradlew clean check assemble
+./gradlew check assemble
 ```
 
 The plugin is written to `dist/EndlinkJava.jar`. It contains no Endlink, Cloudburst or Netty classes.
+
+The build compiles against the newest [Endlink release](https://github.com/luibara2/endlink/releases), which it downloads.
+If `../endlink/dist/Endlink.jar` exists, it uses that one. To name another jar, add `-PendlinkJar=path/to/Endlink.jar`. Any
+Endlink from 0.9.0 with plugin API 2 works.
 
 ## Documentation
 

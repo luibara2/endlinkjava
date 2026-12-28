@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Problem with the proxy itself
+    url: https://github.com/luibara2/endlink/issues/new/choose
+    about: If Bedrock players have the same problem, report it to Endlink.
+  - name: Security problem
+    url: https://github.com/luibara2/endlinkjava/blob/main/SECURITY.md
+    about: Please report security problems privately.
