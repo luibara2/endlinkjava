@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 **Java players can join Bedrock 1.26.70 and 1.26.71 servers.**
 

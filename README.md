@@ -47,7 +47,7 @@ Java and Bedrock players share the same worlds.
 
 | Version | Protocol | State |
 | --- | ---: | --- |
-| 1.26.70 to 1.26.71 | 2259 | Works in versions after v0.1.1, tested with vanilla BDS 1.26.70 and 1.26.71. [Needs two settings](#vanilla-bds-12670-and-newer) |
+| 1.26.70 to 1.26.71 | 2259 | Works from v0.2.0, tested with vanilla BDS 1.26.70 and 1.26.71. [Needs two settings](#vanilla-bds-12670-and-newer) |
 | 1.26.60 to 1.26.66 | 2225 | Works, tested with vanilla BDS 1.26.60 |
 | 1.26.50 to 1.26.52 | 2193 | Works, tested with vanilla BDS 1.26.51 |
 | 1.26.45 | 2169 | Works |
