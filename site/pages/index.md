@@ -33,7 +33,7 @@ It is for people who run their own Bedrock server. It cannot connect to Realms, 
 - Java 17 or newer for the proxy.
 - Java Edition players on 26.2 to 26.4.1.
 
-There is no known fixed player limit. It depends on the CPU, the memory, the view distance and the world. The [performance notes](../../docs/KNOWN-ISSUES.md#performance) have the results of a low-end test.
+How many players it handles depends on the machine the proxy runs on, the view distance and the world. The [performance notes](../../docs/KNOWN-ISSUES.md#performance) have the results of a low-end test.
 
 ## Is your server Java instead?
 

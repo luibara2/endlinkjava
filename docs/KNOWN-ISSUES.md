@@ -18,8 +18,8 @@ Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a
 
 ## Performance
 
-There is no known fixed player limit. How many Java players a proxy holds depends on its CPU and memory, the view distance and the
-world. `max-java-players` is a setting from 1 to 99, not a measured limit.
+How many Java players a proxy holds depends on the machine it runs on: its CPU and memory, and also the view distance and the world.
+The tests below are not a limit. `max-java-players` can be set from 1 to 99.
 
 A low-end test, measured on a desktop with the proxy held to three cores and a 1600 MB heap, on a large real world:
 

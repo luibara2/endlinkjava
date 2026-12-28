@@ -159,8 +159,8 @@ It cannot connect to Realms, featured servers or someone else's server.
 No. Java players use the normal game and their own Java account, which is checked with Mojang. They accept one small resource pack.
 
 **How many players does it handle?**
-There is no known fixed player limit. It depends on the CPU, the memory, the view distance and the world. `max-java-players` is a
-setting, not a measured limit. The [performance](docs/KNOWN-ISSUES.md#performance) section has the results of a low-end test.
+It depends on the machine the proxy runs on: its CPU and memory, and also the view distance and the world. `max-java-players` can
+be set from 1 to 99. The [performance](docs/KNOWN-ISSUES.md#performance) section has the results of a low-end test.
 
 **Does the Bedrock server need `online-mode=false`?**
 Yes. Endlink checks every player first and then logs them in to the server itself, which a server in online mode refuses. A
