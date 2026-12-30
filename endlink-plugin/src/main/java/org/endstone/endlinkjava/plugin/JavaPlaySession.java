@@ -974,7 +974,7 @@ final class JavaPlaySession {
 
     /** A backend container waiting for the contents that say how big it is. */
     private record PendingContainer(int bedrockContainerId, ContainerType type,
-            BedrockContainerWindow.Chestlike block, String title, long openedAt) {
+            BedrockContainerWindow.Chestlike block, String title, String blockName, long openedAt) {
     }
     /**
      * The chunk the Java client has been told to keep its world around, packed x and z.
@@ -7603,7 +7603,8 @@ final class JavaPlaySession {
             }
             pendingContainer = new PendingContainer(containerId, packet.getType(),
                     chestlikeAt(packet.getBlockPosition()),
-                    containerEntityNameLocked(packet.getUniqueEntityId()), System.nanoTime());
+                    containerEntityNameLocked(packet.getUniqueEntityId()),
+                    containerBlockName(packet.getBlockPosition()), System.nanoTime());
         }
         int fixedSize = stationSize(packet.getType());
         if (fixedSize > 0) {
@@ -7618,6 +7619,11 @@ final class JavaPlaySession {
     private String containerEntityNameLocked(long uniqueEntityId) {
         BedrockEntityTracker.Tracked holder = entities.byUniqueId(uniqueEntityId);
         return holder == null ? null : holder.appearance().name();
+    }
+
+    private String containerBlockName(Vector3i at) {
+        return at == null ? "" : liveBlockEntities.tag(at.getX(), at.getY(), at.getZ())
+                .map(tag -> tag.getString("CustomName", "")).orElse("");
     }
 
     private void openStationWithoutContents(int containerId, int size) {
@@ -7866,7 +7872,7 @@ final class JavaPlaySession {
                                 pending.type(), screen, !servedPackMissing, facts, inventory)
                         : BedrockContainerWindow.open(
                                 containerId, javaWindowIdFor(containerId), pending.type(),
-                                contents.size(), pending.block(), facts, inventory);
+                                contents.size(), pending.block(), pending.blockName(), facts, inventory);
                 if (opened.isEmpty()) {
                     unmodelled = true;
                     window = null;

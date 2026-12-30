@@ -29,6 +29,16 @@ final class MenuTests {
 
     static void loom() throws Exception {
         Java776Facts facts = Java776Facts.load();
+        String named = new String(BedrockContainerWindow.open(3, 3, ContainerType.CONTAINER, 54,
+                BedrockContainerWindow.Chestlike.CHEST, "Auction House", facts,
+                new BedrockInventory(facts)).orElseThrow().title().toNbt(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        check(named.contains("Auction House"), "a named chest keeps its name: " + named);
+        String unnamed = new String(BedrockContainerWindow.open(3, 3, ContainerType.CONTAINER, 54,
+                BedrockContainerWindow.Chestlike.CHEST, "", facts,
+                new BedrockInventory(facts)).orElseThrow().title().toNbt(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        check(unnamed.contains("container.chestDouble"), "and one without a name keeps the game's: " + unnamed);
         BedrockContainerWindow loom = BedrockContainerWindow.open(3, 3, ContainerType.LOOM, 4,
                 BedrockContainerWindow.Chestlike.CHEST, facts, new BedrockInventory(facts)).orElseThrow();
         check(loom.loomPatterns().size() == 32, "32 patterns need no item: " + loom.loomPatterns().size());

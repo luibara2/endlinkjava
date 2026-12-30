@@ -4,6 +4,7 @@
 
 ### Fixed
 - Dimensions registered by an add-on (custom dimensions). Java players saw an empty world or stayed on the loading screen.
+- A chest with a custom name shows that name as its window title. Before, Java players read "Large Chest" on server menus.
 
 ## v0.2.1
 

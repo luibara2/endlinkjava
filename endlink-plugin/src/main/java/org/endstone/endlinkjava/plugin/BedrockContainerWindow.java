@@ -591,6 +591,19 @@ final class BedrockContainerWindow implements JavaWindow {
             Java776Facts facts,
             BedrockInventory player
     ) {
+        return open(bedrockContainerId, javaWindowId, type, size, block, "", facts, player);
+    }
+
+    static Optional<BedrockContainerWindow> open(
+            int bedrockContainerId,
+            int javaWindowId,
+            ContainerType type,
+            int size,
+            Chestlike block,
+            String name,
+            Java776Facts facts,
+            BedrockInventory player
+    ) {
         Optional<Kind> kind = kindOf(type, size, block);
         if (kind.isEmpty()) {
             return Optional.empty();
@@ -607,7 +620,9 @@ final class BedrockContainerWindow implements JavaWindow {
                 menuId.getAsInt(),
                 kind.get().data(),
                 kind.get().combiner(),
-                Java776Text.translatable(kind.get().titleKey(), List.of()),
+                name.isBlank()
+                        ? Java776Text.translatable(kind.get().titleKey(), List.of())
+                        : BedrockChatText.convert(name, ""),
                 player,
                 null);
         if (type == ContainerType.LOOM) {
