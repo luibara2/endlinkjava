@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Dimensions registered by an add-on (custom dimensions). Java players saw an empty world or stayed on the loading screen.
+
 ## v0.2.1
 
 **Enchanting tables work, and new double chests look right.**

@@ -28,26 +28,12 @@ enum BedrockDimension {
         this.seaLevel = seaLevel;
     }
 
-    /** Resolves a Bedrock dimension id, defaulting to the overworld for anything unrecognised. */
+    /** Resolves a Bedrock dimension id. Dimensions an add-on registers have the overworld's height, so they are shown as one. */
     static BedrockDimension of(int dimensionId) {
         return switch (dimensionId) {
             case 1 -> NETHER;
             case 2 -> END;
             default -> OVERWORLD;
-        };
-    }
-
-    /**
-     * The id this dimension travels under on the Bedrock wire.
-     *
-     * <p>Needed because a sub-chunk request has to name the dimension it is about, and the request
-     * goes back out to the backend rather than staying on the Java side.
-     */
-    int bedrockId() {
-        return switch (this) {
-            case NETHER -> 1;
-            case END -> 2;
-            default -> 0;
         };
     }
 

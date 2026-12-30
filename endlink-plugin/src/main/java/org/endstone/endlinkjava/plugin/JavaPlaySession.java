@@ -706,6 +706,7 @@ final class JavaPlaySession {
     /** Whether a walking key was held on the previous tick, guarded by {@link #positionLock}. */
     private boolean wasHoldingDirection;
     private volatile BedrockDimension dimension;
+    private volatile int backendDimensionId;
     private volatile BedrockChunkReader chunkReader;
     private final BedrockBlockEntities blockEntities;
     private final BedrockLiveBlockEntities liveBlockEntities;
@@ -1197,6 +1198,7 @@ final class JavaPlaySession {
         }
 
         BedrockDimension bedrockDimension = BedrockDimension.of(handshake.dimension());
+        backendDimensionId = handshake.dimension();
         dimension = bedrockDimension;
         int dimensionTypeId = facts.catalog()
                 .entryIndex(DIMENSION_TYPE_REGISTRY, bedrockDimension.javaDimensionType())
@@ -1744,7 +1746,7 @@ final class JavaPlaySession {
     private void sendSubChunkRequest(int chunkX, int chunkZ, BedrockDimension bedrockDimension) {
         int lowestSection = Math.floorDiv(bedrockDimension.minimumY(), SECTION_HEIGHT);
         SubChunkRequestPacket request = new SubChunkRequestPacket();
-        request.setDimension(bedrockDimension.bedrockId());
+        request.setDimension(backendDimensionId);
         request.setSubChunkPosition(Vector3i.from(chunkX, 0, chunkZ));
         List<Vector3i> offsets = new ArrayList<>(bedrockDimension.sections());
         for (int index = 0; index < bedrockDimension.sections(); index++) {
@@ -1758,7 +1760,7 @@ final class JavaPlaySession {
     private void onSubChunk(SubChunkPacket packet) {
         BedrockDimension bedrockDimension = dimension;
         if (bedrockDimension == null || packet.getCenterPosition() == null
-                || packet.getDimension() != bedrockDimension.bedrockId()) {
+                || packet.getDimension() != backendDimensionId) {
             return;
         }
         if (packet.isCacheEnabled()) {
@@ -4357,7 +4359,7 @@ final class JavaPlaySession {
             if (here == null) {
                 return;
             }
-            changes = locatorBar.apply(packet, bedrockUniqueEntityId, here.bedrockId(), unique -> {
+            changes = locatorBar.apply(packet, bedrockUniqueEntityId, backendDimensionId, unique -> {
                 BedrockEntityTracker.Tracked tracked = entities.byUniqueId(unique);
                 return tracked == null ? null : tracked.entityUuid();
             });
@@ -6405,7 +6407,7 @@ final class JavaPlaySession {
                 return;
             }
             if (dimension != null) {
-                followed = locatorBar.follow(bedrockUniqueEntityId, dimension.bedrockId(), unique -> {
+                followed = locatorBar.follow(bedrockUniqueEntityId, backendDimensionId, unique -> {
                     BedrockEntityTracker.Tracked body = entities.byUniqueId(unique);
                     return body == null ? null
                             : new BedrockLocatorBar.Body(body.entityUuid(), body.x(), body.y(), body.z());
@@ -6971,6 +6973,7 @@ final class JavaPlaySession {
         Vector3f position = feet == null ? null
                 : Vector3f.from(feet.getX(), feet.getY() + BEDROCK_EYE_HEIGHT + 0.001F, feet.getZ());
         arrivingInBackendWorld = change.getDimension() == handshake.dimension();
+        backendDimensionId = change.getDimension();
         closeBackendInventoryIfOpen();
         try {
             enterWorld(target, position);
