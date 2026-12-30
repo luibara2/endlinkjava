@@ -6025,6 +6025,9 @@ final class JavaPlaySession {
             // stood up one entity each. Passing no rows to the one takes down the other's, so a
             // player who has just finished loading the pack is not left holding both.
             boolean onTheTag = rows.size() <= 1 || packLoaded;
+            Java776Text tag = name == null ? null
+                    : onTheTag ? laidOut(rows, name) : rows.get(rows.size() - 1);
+            boolean onTheBox = tracked.nameOnBox();
             syncNameLines(tracked, onTheTag ? List.of() : rows, appearance);
             byte[] packet = encoder.entityAppearance(
                     tracked.entityId(),
@@ -6033,8 +6036,7 @@ final class JavaPlaySession {
                     appearance.mentionsSharedFlags() ? appearance.javaSharedFlags() : null,
                     // The last line, which is the one that sits closest to the body - a Bedrock tag
                     // reads downwards from its top line and a Java one hangs just above the head.
-                    name == null ? null
-                            : onTheTag ? laidOut(rows, name) : rows.get(rows.size() - 1),
+                    onTheBox ? null : tag,
                     // Whether the packet speaks about the name at all. A backend that takes a name
                     // off an entity has to be able to take it off, and "absent" is not "blank" -
                     // which is why this is its own flag rather than a null check. Reading it as one
@@ -6044,7 +6046,7 @@ final class JavaPlaySession {
                     appearance.nameSet(),
                     // Whether the tag stays up is the backend's word too. The two editions differ
                     // about the default and the crossing is in the record, not here.
-                    appearance.wantsNameShown(),
+                    onTheBox ? Boolean.FALSE : appearance.wantsNameShown(),
                     appearance.silent(),
                     appearance.javaNoGravity());
             if (packet != null) {
@@ -6054,10 +6056,9 @@ final class JavaPlaySession {
                 channel.write(encoder.entityPose(tracked.entityId(), appearance.javaPose()));
             }
             int boxId = tracked.interactionEntityId();
-            if (boxId >= 0 && name != null && onTheTag
-                    && !Boolean.TRUE.equals(appearance.wantsNameShown())) {
-                byte[] boxName = encoder.entityAppearance(boxId, null, laidOut(rows, name), true,
-                        Boolean.FALSE, null, null);
+            boolean always = Boolean.TRUE.equals(appearance.wantsNameShown());
+            if (boxId >= 0 && (onTheBox ? appearance.nameSet() : name != null && onTheTag && !always)) {
+                byte[] boxName = encoder.entityAppearance(boxId, null, tag, true, always, null, null);
                 if (boxName != null) {
                     channel.write(boxName);
                 }
@@ -6160,7 +6161,8 @@ final class JavaPlaySession {
 
     /** Where one line of a name tag stands: a line's height above the one below it. */
     private static double nameLineY(BedrockEntityTracker.Tracked tracked, int lineCount, int index) {
-        return tracked.y() + (lineCount - 1 - index) * NAME_TAG_LINE_HEIGHT;
+        double foot = tracked.nameOnBox() ? tracked.y() + tracked.interactionHeight() : tracked.y();
+        return foot + (lineCount - 1 - index) * NAME_TAG_LINE_HEIGHT;
     }
 
     /**

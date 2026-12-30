@@ -5,6 +5,7 @@
 ### Fixed
 - Dimensions registered by an add-on (custom dimensions). Java players saw an empty world or stayed on the loading screen.
 - A chest with a custom name shows that name as its window title. Before, Java players read "Large Chest" on server menus.
+- The always visible name of an entity drawn as a model hangs above it. Before, it was at its feet.
 
 ## v0.2.1
 

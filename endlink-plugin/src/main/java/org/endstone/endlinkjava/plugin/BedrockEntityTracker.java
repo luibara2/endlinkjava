@@ -219,6 +219,10 @@ final class BedrockEntityTracker {
             this.interactionHeight = height;
         }
 
+        boolean nameOnBox() {
+            return itemDisplayModel != null && interactionEntityId >= 0;
+        }
+
         /** The backend's own id for this entity, which is what its later packets name it by. */
         long runtimeEntityId() {
             return runtimeEntityId;

@@ -565,6 +565,8 @@ public final class PluginTestMain {
                 this::blockDisplaysFaceTheWayTheBackendTurnedThem);
         test("a hidden entity with a hitbox is a box to tap and nothing else",
                 this::aHiddenEntityWithAHitboxIsABoxAndNothingElse);
+        test("a model's always visible name hangs over its box and not at its feet",
+                this::aModelsNameHangsOverItsBox);
         test("a glyph line reads back into its words, colours, facing and size",
                 this::glyphLinesReadBackIntoWords);
         test("entity properties are read by name whichever index space the backend numbers them in",
@@ -597,6 +599,62 @@ public final class PluginTestMain {
      * have been followed by the way its head points, and an armour stand's fields written onto an
      * interaction entity land on its width.
      */
+    private void aModelsNameHangsOverItsBox() throws Exception {
+        Path root = Files.createTempDirectory("endlinkjava-name");
+        try {
+            Files.createDirectories(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY));
+            Files.writeString(
+                    root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY).resolve("a.properties"),
+                    String.join("\n",
+                            "entity.example:npc = display",
+                            "entity-model.example:npc = example:npc",
+                            "entity-hitbox.example:npc = 0.8 2.0"));
+            EndlinkJavaContent.install(root);
+            RecordingAcceptor acceptor = new RecordingAcceptor();
+            try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                    Client client = Client.connect(listener.localAddress())) {
+                completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+                client.send(new byte[] {0x03}, FRAME_BYTES);
+                sendBackendStartGame(acceptor, 42L);
+                readJoinSequence(client);
+
+                AddEntityPacket npc = new AddEntityPacket();
+                npc.setRuntimeEntityId(906L);
+                npc.setUniqueEntityId(906L);
+                npc.setIdentifier("example:npc");
+                npc.setPosition(Vector3f.from(3.5F, 65F, 3.5F));
+                npc.setRotation(Vector2f.ZERO);
+                npc.setMotion(Vector3f.ZERO);
+                npc.getMetadata().putType(EntityDataTypes.NAME, "Shopkeeper");
+                npc.getMetadata().setFlag(EntityFlag.ALWAYS_SHOW_NAME, true);
+                acceptor.transport.get().sendToFrontend(npc);
+
+                List<Integer> spawned = new ArrayList<>();
+                List<Integer> named = new ArrayList<>();
+                String shownWithoutAName = new String(new byte[] {2, 6, 0, 3, 8, 1}, StandardCharsets.ISO_8859_1);
+                for (int attempt = 0; attempt < 32 && named.isEmpty(); attempt++) {
+                    byte[] packet = client.read(FRAME_BYTES);
+                    check(!new String(packet, StandardCharsets.ISO_8859_1).contains(shownWithoutAName),
+                            "no body shows a tag it has no words for, which Java fills with the entity type");
+                    JavaPacketReader reader = new JavaPacketReader(packet);
+                    int id = reader.readVarInt();
+                    if (id == 0x01) {
+                        spawned.add(reader.readVarInt());
+                    } else if (id == 0x63) {
+                        int entity = reader.readVarInt();
+                        if (new String(packet, StandardCharsets.ISO_8859_1).contains("Shopkeeper")) {
+                            named.add(entity);
+                        }
+                    }
+                }
+                equal(2, spawned.size(), "a model and the box beside it");
+                equal(List.of(spawned.get(1)), named, "the name is on the box, which is as tall as the model");
+            }
+        } finally {
+            EndlinkJavaContent.uninstall();
+        }
+    }
+
     private void aHiddenEntityWithAHitboxIsABoxAndNothingElse() throws Exception {
         Path root = Files.createTempDirectory("endlinkjava-box");
         try {
@@ -824,6 +882,9 @@ public final class PluginTestMain {
         equal(153F, BedrockEntityTracker.bodyTurn(model, null, 153F), "a model's follows its head");
         equal(-90F, BedrockEntityTracker.bodyTurn(model, -90F, 153F), "unless the backend turned it itself");
         equal(null, BedrockEntityTracker.bodyTurn(model, null, null), "and a plain move turns nothing");
+        check(!model.nameOnBox(), "a model without a box carries its own name");
+        model.setInteraction(2, 0.8F, 2F);
+        check(model.nameOnBox(), "and with one the box carries it");
     }
 
     private void blockDisplaysFaceTheWayTheBackendTurnedThem() {
