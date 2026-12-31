@@ -1,5 +1,7 @@
 package org.endstone.endlinkjava.plugin;
 
+import java.util.List;
+
 final class MovementTests {
     private MovementTests() {
     }
@@ -126,7 +128,11 @@ final class MovementTests {
     static void easing() {
         EasedCorrection easing = new EasedCorrection();
         check(!easing.active() && easing.next() == null, "nothing to ease at first");
-        easing.begin(0.6, -0.3, 0.9);
+        check(EasedCorrection.bearable(0.4, -1.9, -1.9, 2), "a jump out of step is not a wrong place");
+        check(!EasedCorrection.bearable(2.1, 0, 0, 2) && !EasedCorrection.bearable(0, 2.6, 0, 2),
+                "but too far either way is");
+        check(!easing.begin(0.05, 0, 0.05) && !easing.active(), "a hair is left alone");
+        check(easing.begin(0.6, -0.3, 0.9), "half a block is not");
         double moved = 0;
         double sunk = 0;
         for (int id = 5; easing.next() != null; id++) {
@@ -142,6 +148,34 @@ final class MovementTests {
         check(Math.abs(moved - 0.9) < 1e-9, "the steps add up to the whole way");
         check(Math.abs(sunk + 0.2) < 1e-9, "but not through a floor");
         check(!easing.active() && easing.confirmed(5) == null, "and then it is over");
+    }
+
+    static void enchantedGear() {
+        check(GearAttributes.of(null, null, null, null).equals(GearAttributes.NONE), "bare hands change nothing");
+        GearAttributes worn = GearAttributes.of(enchanted(8, 1), enchanted(37, 2), enchanted(7, 3), enchanted(15, 5));
+        check(worn.equals(new GearAttributes(3, 2, 1, 5)), "each enchantment is read off its own piece: " + worn);
+        check(GearAttributes.of(enchanted(7, 3), enchanted(7, 3), enchanted(15, 5), enchanted(7, 3))
+                .equals(GearAttributes.NONE), "and counts nowhere else");
+        double[] expected = {1, 0.6, 1, 26};
+        for (int index = 0; index < expected.length; index++) {
+            check(Math.abs(worn.values().get(index).base() - expected[index]) < 1e-9, "value " + index);
+        }
+        double[] plain = {0, 0.3, 0.2, 0};
+        for (int index = 0; index < plain.length; index++) {
+            check(Math.abs(GearAttributes.NONE.values().get(index).base() - plain[index]) < 1e-9, "plain " + index);
+        }
+    }
+
+    private static org.cloudburstmc.protocol.bedrock.data.inventory.ItemData enchanted(int id, int level) {
+        org.cloudburstmc.nbt.NbtMap entry = org.cloudburstmc.nbt.NbtMap.builder()
+                .putShort("id", (short) id).putShort("lvl", (short) level).build();
+        return org.cloudburstmc.protocol.bedrock.data.inventory.ItemData.builder()
+                .definition(new org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition(
+                        "minecraft:test", 1, false))
+                .count(1)
+                .tag(org.cloudburstmc.nbt.NbtMap.builder()
+                        .putList("ench", org.cloudburstmc.nbt.NbtType.COMPOUND, List.of(entry)).build())
+                .build();
     }
 
     static void crouching() {

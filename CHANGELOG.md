@@ -3,7 +3,8 @@
 ## Unreleased
 
 ### Fixed
-- Movement corrections. Small differences between a Java player and the server are evened out at once in small steps that keep their speed, instead of growing until the player is pulled back by two blocks or more.
+- Depth Strider, Efficiency, Aqua Affinity and Swift Sneak now work for Java players. The client never learned what they do, so it swam, mined and sneaked slower than the server expected and was corrected all the time.
+- Movement corrections. Small sideways differences between a Java player and the server are evened out at once in small steps that keep their speed, instead of growing until the player is pulled back by two blocks or more. Height is only evened out while both stand on the ground, so a jump is never disturbed.
 - After a teleport a Java player could be thrown the same distance again.
 - Mining. A Java player who walked into a block they had just mined was sometimes pulled back to where they came from, although the server had broken the block.
 - A player whose resource packs could not be loaded sees the vanilla item behind every custom one, worn armour included, instead of purple and black cubes. A client that refuses required packs is always disconnected and told why.

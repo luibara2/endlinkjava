@@ -824,6 +824,10 @@ public final class Java776Packets {
     public static final int ATTRIBUTE_JUMP_STRENGTH = 19;
     /** {@code minecraft:movement_speed}, which speed and slowness change on a Java client. */
     public static final int ATTRIBUTE_MOVEMENT_SPEED = 26;
+    public static final int ATTRIBUTE_MINING_EFFICIENCY = 24;
+    public static final int ATTRIBUTE_SNEAKING_SPEED = 31;
+    public static final int ATTRIBUTE_SUBMERGED_MINING_SPEED = 34;
+    public static final int ATTRIBUTE_WATER_MOVEMENT_EFFICIENCY = 37;
     /** A player's own {@code movement_speed} before anything changes it. */
     public static final double PLAYER_MOVEMENT_SPEED = 0.1;
     /** {@code AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL}, by its ordinal on the wire. */

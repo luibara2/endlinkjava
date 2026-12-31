@@ -8,21 +8,30 @@ final class EasedCorrection {
     }
 
     static final int STEPS = 3;
+    static final double WORTHWHILE = 0.1;
 
     private Step step;
     private int unsent;
     private int unconfirmed;
     private final java.util.Map<Integer, Step> taken = new java.util.HashMap<>();
 
+    static boolean bearable(double x, double y, double z, double tolerance) {
+        return Math.hypot(x, z) <= tolerance && Math.abs(y) <= tolerance + 0.5;
+    }
+
     boolean active() {
         return step != null;
     }
 
-    void begin(double x, double y, double z) {
+    boolean begin(double x, double y, double z) {
+        if (x * x + y * y + z * z < WORTHWHILE * WORTHWHILE) {
+            return false;
+        }
         step = new Step(x / STEPS, y / STEPS, z / STEPS);
         unsent = STEPS;
         unconfirmed = 0;
         taken.clear();
+        return true;
     }
 
     Step next() {

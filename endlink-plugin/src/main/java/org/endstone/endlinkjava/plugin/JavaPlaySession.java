@@ -1091,6 +1091,7 @@ final class JavaPlaySession {
     private int correctionsEased;
     private final EasedCorrection easing = new EasedCorrection();
     private boolean easedEchoDue;
+    private volatile GearAttributes gearSent = GearAttributes.NONE;
     private int correctionsMidLaunch;
     private int correctionsUnmatched;
     private double correctionWorstApart;
@@ -3304,6 +3305,7 @@ final class JavaPlaySession {
             wasHoldingDirection = holding;
             report = noteInputTick();
         }
+        writeGear();
         easeTowardsBackend();
         if (report != null) {
             safeLog(report);
@@ -3312,6 +3314,26 @@ final class JavaPlaySession {
             stopTheFlightGlide();
         }
         keepChunkCentre();
+    }
+
+    private void writeGear() {
+        GearAttributes worn;
+        synchronized (bedrockLock) {
+            worn = GearAttributes.of(
+                    inventory.rawItem(BedrockInventory.JAVA_ARMOUR_START),
+                    inventory.rawItem(BedrockInventory.JAVA_ARMOUR_START + 2),
+                    inventory.rawItem(BedrockInventory.JAVA_ARMOUR_START + 3),
+                    inventory.rawHotbarItem(inventory.heldHotbarSlot()));
+        }
+        if (worn.equals(gearSent)) {
+            return;
+        }
+        try {
+            channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, worn.values()));
+            gearSent = worn;
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver what the player's enchantments change: " + exception);
+        }
     }
 
     private void easeTowardsBackend() {
@@ -3350,6 +3372,12 @@ final class JavaPlaySession {
                 safeLog("Could not ease the Java client towards the backend: " + exception);
             }
         }
+    }
+
+    private boolean stoodSince(long atTick, Vector3f reported) {
+        Vector3f before = handshake.reportedPositionAt(atTick - 1);
+        return onGround && before != null && before.getY() == reported.getY()
+                && Math.abs(y - BedrockFeet.fromEyes(reported.getY())) < 1.0E-3;
     }
 
     private boolean openBelow(double atX, double feetY, double atZ, double depth) {
@@ -7329,6 +7357,7 @@ final class JavaPlaySession {
         double newX = position == null ? x : position.getX();
         double newZ = position == null ? z : position.getZ();
 
+        gearSent = null;
         channel.write(encoder.respawn(
                 new SpawnInfo(
                         dimensionTypeId,
@@ -7419,6 +7448,7 @@ final class JavaPlaySession {
                 Vector3f.ZERO,
                 move.getMode() != MovePlayerPacket.Mode.NORMAL,
                 null,
+                false,
                 "teleport " + move.getMode());
     }
 
@@ -7459,6 +7489,7 @@ final class JavaPlaySession {
                 correction.getDelta(),
                 false,
                 correction.getTick(),
+                correction.isOnGround(),
                 "movement correction");
     }
 
@@ -7537,6 +7568,7 @@ final class JavaPlaySession {
             Vector3f delta,
             boolean unconditional,
             Long atTick,
+            boolean grounded,
             String why
     ) {
         double dx = delta == null ? 0 : clampVelocity(delta.getX());
@@ -7600,14 +7632,18 @@ final class JavaPlaySession {
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
                         + scalingSpeed(dx, dy, dz) * CORRECTION_DIVERGENCE_TICKS;
                 worstToleranceApplied = Math.max(worstToleranceApplied, tolerance);
-                if (apart <= tolerance) {
+                if (apart <= tolerance || reported != null && EasedCorrection.bearable(
+                        newX - reported.getX(), newY - BedrockFeet.fromEyes(reported.getY()),
+                        newZ - reported.getZ(), tolerance)) {
                     correctionsInsideTolerance++;
                     if (reported != null && EASE_CORRECTIONS && !beingLaunched()
                             && pendingTeleportId == NO_TELEPORT) {
-                        correctionsEased++;
-                        easing.begin(newX - reported.getX(),
-                                newY - BedrockFeet.fromEyes(reported.getY()),
-                                newZ - reported.getZ());
+                        if (easing.begin(newX - reported.getX(),
+                                grounded && stoodSince(atTick, reported)
+                                        ? newY - BedrockFeet.fromEyes(reported.getY()) : 0,
+                                newZ - reported.getZ())) {
+                            correctionsEased++;
+                        }
                     }
                     return;
                 }
@@ -11782,7 +11818,7 @@ final class JavaPlaySession {
         if (spot == null || riding.mounted()) {
             return;
         }
-        applyBackendPosition(spot.x(), spot.y(), spot.z(), null, null, Vector3f.ZERO, true, null,
+        applyBackendPosition(spot.x(), spot.y(), spot.z(), null, null, Vector3f.ZERO, true, null, false,
                 "the block they broke is still there");
     }
 
