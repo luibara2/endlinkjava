@@ -60,6 +60,7 @@ public final class Protocol776TestMain {
         test("generated catalog loads and numbers entries", this::generatedFacts);
         test("join game field order", this::joinGameVector);
         test("chunk data and light structure", this::chunkVector);
+        test("section fluid count", this::sectionFluidCount);
         test("chunk block entity entries", this::chunkBlockEntities);
         test("generated light table", this::lightTable);
         test("generated joining table", this::joiningTable);
@@ -720,6 +721,53 @@ public final class Protocol776TestMain {
         expectIllegalArgument(
                 () -> new JoinGame(1, false, List.of(), 1, 8, 8, false, true, false, spawn, true, true),
                 "secure chat enforcement is rejected");
+    }
+
+    private void sectionFluidCount() throws Exception {
+        Java776Fluids fluids = Java776Fluids.load();
+        Java776Facts facts = Java776Facts.load();
+        int water = facts.requireBlockStateId("minecraft:water");
+        int slab = -1;
+        for (int state = 1; slab < 0; state++) {
+            if (facts.blockStates().isWaterlogged(state)) {
+                slab = state;
+            }
+        }
+        equal(11_792, fluids.size(), "states the game gives a fluid");
+        check(fluids.holdsFluid(water) && fluids.holdsFluid(water + 15), "still and flowing water");
+        check(fluids.holdsFluid(water + 16) && fluids.holdsFluid(water + 31), "still and flowing lava");
+        check(!fluids.holdsFluid(water - 1) && !fluids.holdsFluid(water + 32), "the states around them");
+        check(fluids.holdsFluid(slab), "a waterlogged block");
+        check(!fluids.holdsFluid(facts.blockStates().dry(slab)), "the same block dry");
+
+        int[] states = new int[Java776Chunk.SECTION_BLOCKS];
+        states[0] = water;
+        states[1] = water + 16;
+        states[2] = slab;
+        states[3] = facts.blockStates().dry(slab);
+        states[4] = 1;
+        Java776ChunkEncoder encoder = new Java776ChunkEncoder(1 << 20, 0, 66, Java776Light.load());
+        equal(3, sectionFluid(encoder, new Java776Chunk.Dense(states, 4)), "a section with some fluid");
+        equal(4096, sectionFluid(encoder, new Java776Chunk.Uniform(water, 4)), "a section of water");
+        equal(0, sectionFluid(encoder, new Java776Chunk.Uniform(1, 4)), "a section of stone");
+        equal(0, sectionFluid(encoder, new Java776Chunk.Uniform(0, 4)), "a section of air");
+    }
+
+    private static int sectionFluid(Java776ChunkEncoder encoder, Java776Chunk.Section section) throws Exception {
+        JavaPacketReader input = new JavaPacketReader(encoder.levelChunkWithLight(
+                new Java776Chunk.Column(0, 0, 0, List.of(section))));
+        input.readVarInt();
+        input.readInt();
+        input.readInt();
+        for (int maps = input.readVarInt(); maps > 0; maps--) {
+            input.readVarInt();
+            for (int longs = input.readVarInt(); longs > 0; longs--) {
+                input.readLong();
+            }
+        }
+        JavaPacketReader sections = new JavaPacketReader(input.readByteArray(1 << 20));
+        sections.readShort();
+        return sections.readShort();
     }
 
     private void chunkVector() throws Exception {

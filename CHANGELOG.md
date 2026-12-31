@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- Swimming, sinking and wading in water, and moving in lava. Java players fell through any water that was there when the area loaded as if it was air, and the server pulled them back all the time.
+- Ladders. The server climbed ahead of a Java player and pulled them up about every second and a half.
+- A Java player who held the sprint key in shallow water before ever sprinting was pulled forward.
 - Dimensions registered by an add-on (custom dimensions). Java players saw an empty world or stayed on the loading screen.
 - A chest with a custom name shows that name as its window title. Before, Java players read "Large Chest" on server menus.
 - The always visible name of an entity drawn as a model hangs above it. Before, it was at its feet.

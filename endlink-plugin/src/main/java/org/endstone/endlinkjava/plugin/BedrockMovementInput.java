@@ -87,6 +87,7 @@ final class BedrockMovementInput {
     private boolean wasSneaking;
     private boolean wasJumping;
     private boolean handledTeleport;
+    private final LadderPace ladder = new LadderPace();
 
     /**
      * What the Java client says it is holding, straight off its own {@code player_input} packet.
@@ -115,6 +116,18 @@ final class BedrockMovementInput {
         /** Whether any of the four walking keys is held, which is what a glide outlives. */
         boolean anyDirection() {
             return forward || backward || left || right;
+        }
+
+        Keys lettingGo() {
+            return new Keys(false, false, false, false, false, sneak, sprint);
+        }
+
+        Keys holdingOn() {
+            return new Keys(forward, backward, left, right, jump, true, sprint);
+        }
+
+        Keys withoutJump() {
+            return new Keys(forward, backward, left, right, false, sneak, sprint);
         }
 
         static Keys of(int flags) {
@@ -161,6 +174,17 @@ final class BedrockMovementInput {
         lastOnGround = onGround;
         lastMillis = nowMillis;
 
+        boolean pushing = horizontalCollision && keys != null && keys.anyDirection();
+        LadderPace.Step climb =
+                ladder.next(deltaX * ticks, deltaY * ticks, deltaZ * ticks, onGround, pushing);
+        if (keys != null && climb == LadderPace.Step.LET_GO) {
+            keys = keys.lettingGo();
+            horizontalCollision = false;
+        } else if (keys != null && climb == LadderPace.Step.CLIMB && pushing) {
+            keys = keys.withoutJump();
+        } else if (keys != null && climb == LadderPace.Step.HOLD_ON) {
+            keys = keys.holdingOn();
+        }
         Vector2f move = keys == null
                 ? inferredMoveVector(deltaX, deltaZ, yaw)
                 : heldMoveVector(keys);

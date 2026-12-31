@@ -3283,12 +3283,11 @@ final class JavaPlaySession {
      *       faster than the client does and pulls them back.</li>
      * </ul>
      *
-     * <p>Null until the client has said, which is a client that has not sprinted yet and is
-     * therefore not sprinting; a client that never sends it at all keeps the key, because a
-     * non-vanilla client that only fills in {@code player_input} is better served by the key than by
-     * nothing.
+     * <p>False until the client has said, which is a client that has not sprinted yet. The key is no
+     * answer for it: held in shallow water it sprints nobody, and a backend told otherwise ran the
+     * player at twice the speed they were wading at.
      */
-    private Boolean javaSprinting;
+    private boolean javaSprinting;
 
     /**
      * The Java client saying something about itself that its keys do not carry.
@@ -3338,7 +3337,7 @@ final class JavaPlaySession {
     private void endGlide() {
         boolean sprinting;
         synchronized (positionLock) {
-            sprinting = Boolean.TRUE.equals(javaSprinting);
+            sprinting = javaSprinting;
         }
         try {
             channel.write(encoder.entityAppearance(JAVA_ENTITY_ID, sprinting ? 0x08 : 0,
@@ -3475,7 +3474,7 @@ final class JavaPlaySession {
      */
     private BedrockMovementInput.Keys reportedKeys() {
         BedrockMovementInput.Keys keys = heldKeys;
-        if (keys == null || javaSprinting == null || keys.sprint() == javaSprinting) {
+        if (keys == null || keys.sprint() == javaSprinting) {
             return keys;
         }
         return new BedrockMovementInput.Keys(
@@ -5014,7 +5013,7 @@ final class JavaPlaySession {
         List<Java776ClientboundEncoder.AttributeModifier> modifiers;
         boolean sprinting;
         synchronized (positionLock) {
-            sprinting = Boolean.TRUE.equals(javaSprinting);
+            sprinting = javaSprinting;
         }
         synchronized (bedrockLock) {
             modifiers = effects.movementModifiers(sprinting);

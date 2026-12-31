@@ -19,6 +19,49 @@ final class MovementTests {
         }
     }
 
+    static void climbing() {
+        check(ladder(BedrockMovementInput.Keys.FORWARD, true) < 0.4, "a backend climbs with the player");
+        check(ladder(BedrockMovementInput.Keys.FORWARD | BedrockMovementInput.Keys.JUMP, true) < 0.4,
+                "also while they hold jump against the ladder");
+        check(ladder(BedrockMovementInput.Keys.JUMP, false) < 0.4, "and while they only hold jump");
+        check(ladder(0, false) < 0.5, "and comes down with them");
+
+        LadderPace pace = new LadderPace();
+        for (int tick = 0; tick < 20; tick++) {
+            check(pace.next(0, tick % 2 == 0 ? 0.42 : 0.1291, 0, false, true) == LadderPace.Step.AS_HELD,
+                    "swimming up is not climbing");
+            check(pace.next(0.1, 0.1176, 0, false, true) == LadderPace.Step.AS_HELD,
+                    "nor is a climb along the wall held back");
+        }
+    }
+
+    private static double ladder(int held, boolean wall) {
+        BedrockMovementInput movement = new BedrockMovementInput();
+        double java = 64;
+        double bedrock = 64;
+        double velocity = 0;
+        double worst = 0;
+        for (int tick = 0; tick < 400; tick++) {
+            java.util.Set<org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData> input = movement.next(
+                    0, java, 0, 0F, tick == 0, wall, BedrockMovementInput.Keys.of(held), tick * 50L).input();
+            boolean jumps = input.contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.JUMPING);
+            boolean climbs = jumps
+                    || input.contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.UP);
+            if (jumps) {
+                velocity = 0.2;
+            } else if (input.contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.SNEAKING)) {
+                velocity = 0;
+            }
+            bedrock += velocity;
+            velocity = climbs && wall ? 0.2 : Math.max(-0.2, (velocity - 0.08) * 0.98);
+            if (tick > 10) {
+                worst = Math.max(worst, Math.abs(bedrock - java));
+            }
+            java += held == 0 ? -0.15 : 0.1176;
+        }
+        return worst;
+    }
+
     static void brokenGround() {
         long ms = 1_000_000L;
         BrokenGround.Spot top = new BrokenGround.Spot(4.5, 65, 4.5);

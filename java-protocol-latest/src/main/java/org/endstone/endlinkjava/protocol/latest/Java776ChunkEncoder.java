@@ -48,6 +48,7 @@ public final class Java776ChunkEncoder {
     private final int airStateId;
     private final int biomeRegistrySize;
     private final Java776Light light;
+    private final Java776Fluids fluids;
 
     /**
      * The release the connection this encodes for speaks. Terrain is built in 776's block states and
@@ -68,7 +69,7 @@ public final class Java776ChunkEncoder {
             int airStateId,
             int biomeRegistrySize,
             Java776Light light
-    ) {
+    ) throws JavaProtocolException {
         if (maxPacketBytes < 1) {
             throw new IllegalArgumentException("maxPacketBytes must be positive");
         }
@@ -82,6 +83,7 @@ public final class Java776ChunkEncoder {
         this.airStateId = airStateId;
         this.biomeRegistrySize = biomeRegistrySize;
         this.light = Objects.requireNonNull(light, "light");
+        this.fluids = Java776Fluids.load();
     }
 
     /** Speaks {@code version} from the next column on. */
@@ -178,14 +180,21 @@ public final class Java776ChunkEncoder {
     private void writeSection(JavaPacketWriter output, Section section, int[] values)
             throws JavaProtocolException {
         int nonAir;
+        int fluid;
         if (section instanceof Uniform uniform) {
             nonAir = uniform.blockStateId() == airStateId ? 0 : Java776Chunk.SECTION_BLOCKS;
+            fluid = fluids.holdsFluid(uniform.blockStateId()) ? Java776Chunk.SECTION_BLOCKS : 0;
         } else {
             Dense dense = (Dense) section;
             nonAir = 0;
+            fluid = 0;
             for (int index = 0; index < Java776Chunk.SECTION_BLOCKS; index++) {
-                if (dense.blockStateIdAt(index) != airStateId) {
+                int state = dense.blockStateIdAt(index);
+                if (state != airStateId) {
                     nonAir++;
+                    if (fluids.holdsFluid(state)) {
+                        fluid++;
+                    }
                 }
             }
         }
@@ -194,9 +203,7 @@ public final class Java776ChunkEncoder {
                     + " is outside the offered registry of " + biomeRegistrySize + " biomes");
         }
         output.writeShort(nonAir);
-        // Liquid count (CHUNK-004). Translated terrain carries no liquids yet; a wrong non-zero
-        // value would desynchronise client-side fluid ticking, so it stays exact at zero.
-        output.writeShort(0);
+        output.writeShort(fluid);
 
         if (section instanceof Uniform uniform) {
             writeSingleValuePalette(output, wire.blockState(uniform.blockStateId()));
