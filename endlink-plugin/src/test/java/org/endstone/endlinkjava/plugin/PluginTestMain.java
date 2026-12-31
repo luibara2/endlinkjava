@@ -480,6 +480,7 @@ public final class PluginTestMain {
         test("the locator bar follows other players", this::locatorBar);
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("a fishing bobber belongs to its angler and dips on a bite", this::fishingBobbers);
+        test("a refused pack ends the session and a failed one draws vanilla items", this::packAnswers);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
         test("movement from before a teleport does not undo it",
@@ -8758,6 +8759,33 @@ public final class PluginTestMain {
             client.send(teleportConfirm(1), FRAME_BYTES);
             readBite(client, own[0], false);
         });
+    }
+
+    private void packAnswers() throws Exception {
+        UUID pack = UUID.nameUUIDFromBytes("pack".getBytes(StandardCharsets.UTF_8));
+        try {
+            EndlinkJavaContent.publishShipped("http://127.0.0.1:1/own.zip", "0".repeat(40), true);
+            EndlinkJavaContent.publishServed(List.of(new EndlinkJavaContent.ServedPack(
+                    pack, "own.zip", "http://127.0.0.1:1/served.zip", "1".repeat(40))));
+            whileJoined((acceptor, client) -> {
+                client.send(packAnswer(pack, 2), FRAME_BYTES);
+                readUntil(client, 0x12);
+                client.send(packAnswer(pack, 0), FRAME_BYTES);
+                readUntil(client, 0x12);
+                client.send(packAnswer(pack, 1), FRAME_BYTES);
+                check(new String(readUntil(client, 0x20), StandardCharsets.UTF_8).contains("resource packs"),
+                        "the player is told why");
+            });
+        } finally {
+            EndlinkJavaContent.uninstall();
+        }
+    }
+
+    private static byte[] packAnswer(UUID pack, int action) throws Exception {
+        JavaPacketWriter answer = new JavaPacketWriter(32);
+        answer.writeVarInt(0x31).writeLong(pack.getMostSignificantBits())
+                .writeLong(pack.getLeastSignificantBits()).writeVarInt(action);
+        return answer.toByteArray();
     }
 
     private static void sendFishSign(RecordingAcceptor acceptor, long bobber,

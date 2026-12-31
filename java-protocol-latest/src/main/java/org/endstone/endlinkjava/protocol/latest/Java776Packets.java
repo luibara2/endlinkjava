@@ -425,6 +425,7 @@ public final class Java776Packets {
     public record ResourcePackStatus(UUID packId, int action) implements Serverbound {
         /** The pack is downloaded, applied and its fonts are live. Nothing else means that. */
         public static final int SUCCESSFULLY_LOADED = 0;
+        public static final int DECLINED = 1;
         /** The highest action the game declares, so a number past it is a client saying nonsense. */
         public static final int MAX_ACTION = 7;
 

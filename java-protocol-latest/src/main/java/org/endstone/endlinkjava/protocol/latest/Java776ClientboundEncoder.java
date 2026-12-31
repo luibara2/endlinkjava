@@ -90,6 +90,16 @@ public final class Java776ClientboundEncoder {
         wire = Objects.requireNonNull(version, "version");
     }
 
+    private volatile boolean packContent = true;
+
+    public void usePackContent(boolean available) {
+        packContent = available;
+    }
+
+    private boolean drawable(String identifier) {
+        return identifier != null && (packContent || identifier.startsWith("minecraft:"));
+    }
+
     /** The release this connection speaks. */
     public JavaWireVersion wire() {
         return wire;
@@ -3621,12 +3631,16 @@ public final class Java776ClientboundEncoder {
             return;
         }
         output.writeVarInt(item.count()).writeVarInt(wire.item(item.itemId()));
+        String model = drawable(item.itemModel()) ? item.itemModel() : null;
+        ItemExtra extra = item.extra() instanceof ItemExtra.Equippable worn
+                && !drawable(worn.asset() != null ? worn.asset() : item.itemModel() != null ? item.itemModel() : "minecraft:")
+                ? null : item.extra();
         int added = (item.customName() == null ? 0 : 1)
                 + (item.lore().isEmpty() ? 0 : 1)
-                + (item.itemModel() == null ? 0 : 1)
+                + (model == null ? 0 : 1)
                 + (item.enchantments().isEmpty() ? 0 : 1)
                 + (item.damage() == 0 ? 0 : 1)
-                + (item.extra() == null ? 0 : 1);
+                + (extra == null ? 0 : 1);
         if (added == 0) {
             output.writeVarInt(0).writeVarInt(0);
             return;
@@ -3638,9 +3652,9 @@ public final class Java776ClientboundEncoder {
             output.writeVarInt(component(CUSTOM_NAME_COMPONENT)).writeBytes(
                     item.uprightName() ? item.customName().toNbtUpright() : item.customName().toNbt());
         }
-        if (item.itemModel() != null) {
+        if (model != null) {
             output.writeVarInt(component(ITEM_MODEL_COMPONENT))
-                    .writeString(item.itemModel(), MAX_IDENTIFIER_CHARACTERS);
+                    .writeString(model, MAX_IDENTIFIER_CHARACTERS);
         }
         if (!item.lore().isEmpty()) {
             output.writeVarInt(component(LORE_COMPONENT)).writeVarInt(item.lore().size());
@@ -3651,8 +3665,8 @@ public final class Java776ClientboundEncoder {
         if (item.damage() != 0) {
             output.writeVarInt(component(DAMAGE_COMPONENT)).writeVarInt(item.damage());
         }
-        if (item.extra() != null) {
-            writeExtra(output, item.extra());
+        if (extra != null) {
+            writeExtra(output, extra);
         }
         if (!item.enchantments().isEmpty()) {
             output.writeVarInt(component(ENCHANTMENTS_COMPONENT)).writeVarInt(item.enchantments().size());

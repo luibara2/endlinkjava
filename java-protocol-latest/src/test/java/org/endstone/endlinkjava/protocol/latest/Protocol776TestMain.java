@@ -1890,6 +1890,28 @@ public final class Protocol776TestMain {
         check(worn.readBoolean(), "the equip sound is optional in 26.4");
         equal(0, worn.readVarInt(), "a sound by name");
 
+        Java776ClientboundEncoder.ItemStack plain = new Java776ClientboundEncoder.ItemStack(1, 1);
+        Java776ClientboundEncoder.ItemStack custom = new Java776ClientboundEncoder.ItemStack(
+                1, 1, null, List.of(), "survival:helmet", List.of(), 0,
+                new Java776ClientboundEncoder.ItemExtra.Equippable(4, "survival:helmet"));
+        Java776ClientboundEncoder.ItemStack vanilla = new Java776ClientboundEncoder.ItemStack(
+                1, 1, null, List.of(), "minecraft:stick", List.of(), 0,
+                new Java776ClientboundEncoder.ItemExtra.Equippable(4, null));
+        Java776ClientboundEncoder.ItemStack modelled = new Java776ClientboundEncoder.ItemStack(
+                1, 1, null, List.of(), "survival:helmet", List.of(), 0,
+                new Java776ClientboundEncoder.ItemExtra.Equippable(4, null));
+        byte[] drawn = wired.containerSetSlot(0, 1, 5, custom);
+        byte[] kept = wired.containerSetSlot(0, 1, 5, vanilla);
+        wired.usePackContent(false);
+        check(java.util.Arrays.equals(wired.containerSetSlot(0, 1, 5, plain), wired.containerSetSlot(0, 1, 5, custom)),
+                "without the packs a custom item is its plain vanilla carrier");
+        check(java.util.Arrays.equals(wired.containerSetSlot(0, 1, 5, plain), wired.containerSetSlot(0, 1, 5, modelled)),
+                "a helmet drawn by its own model is worn as the vanilla one again");
+        check(java.util.Arrays.equals(kept, wired.containerSetSlot(0, 1, 5, vanilla)),
+                "and vanilla models and hidden looks stay");
+        wired.usePackContent(true);
+        check(java.util.Arrays.equals(drawn, wired.containerSetSlot(0, 1, 5, custom)), "with them it is drawn again");
+
         equal(20, wire.registryId("minecraft:command_argument_type", "minecraft:greedy_string"), "greedy string");
         equal(42, wire.registryId("minecraft:command_argument_type", "minecraft:quoted_string"), "quoted string");
         equal(62, wire.map("minecraft:command_argument_type", 5), "a word");

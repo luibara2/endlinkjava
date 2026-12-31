@@ -765,6 +765,8 @@ final class JavaPlaySession {
     private final Set<UUID> servedPacksMissing = ConcurrentHashMap.newKeySet();
 
     private volatile boolean servedPackMissing;
+
+    private final Set<UUID> requiredPacks = ConcurrentHashMap.newKeySet();
     /**
      * Whether this client has said the operator's pack is loaded and its fonts are live.
      *
@@ -1337,7 +1339,12 @@ final class JavaPlaySession {
      * them. Every other answer - declined, failed, discarded - leaves this side drawing one line,
      * which is what it drew before any of this existed.
      */
-    private void onJavaResourcePackStatus(Java776Packets.ResourcePackStatus status) {
+    private void onJavaResourcePackStatus(Java776Packets.ResourcePackStatus status)
+            throws JavaProtocolException {
+        if (status.action() == Java776Packets.ResourcePackStatus.DECLINED
+                && requiredPacks.contains(status.packId())) {
+            throw new JavaProtocolException(PACKS_ARE_REQUIRED);
+        }
         UUID ours = shippedPackId;
         if (ours == null || !ours.equals(status.packId())) {
             // An answer about a pack of the operator's own. It may carry anything at all and it
@@ -1347,7 +1354,15 @@ final class JavaPlaySession {
             } else if (status.action() == 1 || status.action() == 2 || status.action() > 4) {
                 servedPacksMissing.add(status.packId());
             }
-            servedPackMissing = !servedPacksMissing.isEmpty();
+            boolean missing = !servedPacksMissing.isEmpty();
+            if (missing != servedPackMissing) {
+                servedPackMissing = missing;
+                encoder.usePackContent(!missing);
+                logOnce("served packs missing " + missing, missing
+                        ? "could not load a pack this proxy serves, so its items are drawn as vanilla ones"
+                        : "has every pack this proxy serves again");
+                redrawItems();
+            }
             return;
         }
         boolean loaded =
@@ -1370,6 +1385,24 @@ final class JavaPlaySession {
         }
     }
 
+    private static final String PACKS_ARE_REQUIRED =
+            "This server needs its resource packs. Set Server Resource Packs to Enabled"
+                    + " for this server and join again.";
+
+    private void redrawItems() {
+        sendOpenWindows();
+        for (BedrockEntityTracker.Tracked tracked : entities.all()) {
+            try {
+                if (tracked.itemDisplayModel() != null) {
+                    channel.write(entityItemDisplay(tracked, tracked.entityId(), tracked.itemDisplayModel()));
+                }
+                sendEquipment(tracked, allEquipmentSlots());
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not draw an entity's items again: " + exception);
+            }
+        }
+    }
+
     /**
      * Points the Java client at the pack the operator hosts, if there is one.
      *
@@ -1384,6 +1417,9 @@ final class JavaPlaySession {
         EndlinkJavaContent.ShippedPack shipped = EndlinkJavaContent.shipped();
         if (shipped != null && !shipped.url().equals(pushedShippedPackUrl)) {
             try {
+                if (shipped.required()) {
+                    requiredPacks.add(shipped.id());
+                }
                 channel.write(encoder.resourcePackPush(
                         shipped.id(),
                         shipped.url(),
@@ -1404,6 +1440,9 @@ final class JavaPlaySession {
                 continue;
             }
             try {
+                if (shipped != null && shipped.required()) {
+                    requiredPacks.add(served.id());
+                }
                 channel.write(encoder.resourcePackPush(
                         served.id(),
                         served.url(),
