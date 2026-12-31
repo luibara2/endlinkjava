@@ -453,7 +453,7 @@ final class BedrockClientHandshake {
      * be compared with a backend's answer without moving either of them.
      */
     Vector3f reportedPositionAt(long atTick) {
-        if (atTick <= 0 || atTick > tick || tick - atTick >= REPORTED_HISTORY) {
+        if (atTick <= settledTick || atTick > tick || tick - atTick >= REPORTED_HISTORY) {
             return null;
         }
         int slot = Math.floorMod(atTick, REPORTED_HISTORY);
@@ -507,11 +507,21 @@ final class BedrockClientHandshake {
         vehicleInput = decorator;
     }
 
+    private volatile long settledTick;
     private volatile java.util.function.Consumer<PlayerAuthInputPacket> vehicleInput = input -> {
     };
 
     void resettle(double x, double y, double z) {
+        settle();
         movement.resettle(x, y, z);
+    }
+
+    void settle() {
+        settledTick = tick;
+    }
+
+    void shift(double x, double y, double z) {
+        movement.shift(x, y, z);
     }
 
     /**

@@ -238,6 +238,12 @@ final class BedrockMovementInput {
         handledTeleport = true;
     }
 
+    void shift(double byX, double byY, double byZ) {
+        lastX += byX;
+        lastY += byY;
+        lastZ += byZ;
+    }
+
     void reseat(double x, double y, double z) {
         started = true;
         lastX = x;

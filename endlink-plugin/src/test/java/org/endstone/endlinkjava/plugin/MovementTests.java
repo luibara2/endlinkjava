@@ -123,6 +123,27 @@ final class MovementTests {
         check(beside.due(4000 * ms) == null, "a hole nobody entered moves nobody");
     }
 
+    static void easing() {
+        EasedCorrection easing = new EasedCorrection();
+        check(!easing.active() && easing.next() == null, "nothing to ease at first");
+        easing.begin(0.6, -0.3, 0.9);
+        double moved = 0;
+        double sunk = 0;
+        for (int id = 5; easing.next() != null; id++) {
+            easing.sent(id, id == 6 ? easing.next().level() : easing.next());
+        }
+        check(easing.active(), "it is not over before the client has answered");
+        check(easing.confirmed(4) == null, "an older teleport is not a step");
+        for (int id = 5; id < 5 + EasedCorrection.STEPS; id++) {
+            EasedCorrection.Step landed = easing.confirmed(id);
+            moved += landed.z();
+            sunk += landed.y();
+        }
+        check(Math.abs(moved - 0.9) < 1e-9, "the steps add up to the whole way");
+        check(Math.abs(sunk + 0.2) < 1e-9, "but not through a floor");
+        check(!easing.active() && easing.confirmed(5) == null, "and then it is over");
+    }
+
     static void crouching() {
         org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap data =
                 new org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap();

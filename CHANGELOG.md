@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- Movement corrections. Small differences between a Java player and the server are evened out at once in small steps that keep their speed, instead of growing until the player is pulled back by two blocks or more.
+- After a teleport a Java player could be thrown the same distance again.
 - Mining. A Java player who walked into a block they had just mined was sometimes pulled back to where they came from, although the server had broken the block.
 - A player whose resource packs could not be loaded sees the vanilla item behind every custom one, worn armour included, instead of purple and black cubes. A client that refuses required packs is always disconnected and told why.
 - Fishing. The bobber and its line are visible, for your own rod and other players', the trail of a fish swimming to the bobber can be seen, and the bobber dips with a splash when it bites.

@@ -327,6 +327,8 @@ final class JavaPlaySession {
      */
     private static final double MOVEMENT_CORRECTION_TOLERANCE =
             positiveProperty("endlinkjava.movementTolerance", 2.0);
+    private static final boolean EASE_CORRECTIONS =
+            !"false".equals(System.getProperty("endlinkjava.easeCorrections"));
     /**
      * How many ticks of the player's own speed are added to that tolerance.
      *
@@ -481,6 +483,8 @@ final class JavaPlaySession {
      * or launch reaches a Java client without also teleporting them.
      */
     private static final int RELATIVE_EXCEPT_DELTA = 0x1f;
+    private static final int RELATIVE_ENTIRELY = 0xff;
+    private static final int WATER_LEVELS = 16;
 
     /** The Java socket operations this session borrows from its owning connection. */
     interface Channel {
@@ -1084,6 +1088,9 @@ final class JavaPlaySession {
     private int correctionsObeyed;
     private int correctionsInsideTolerance;
     private int correctionsTooSoon;
+    private int correctionsEased;
+    private final EasedCorrection easing = new EasedCorrection();
+    private boolean easedEchoDue;
     private int correctionsMidLaunch;
     private int correctionsUnmatched;
     private double correctionWorstApart;
@@ -2992,9 +2999,18 @@ final class JavaPlaySession {
                 if (confirm.teleportId() == pendingTeleportId) {
                     pendingTeleportId = NO_TELEPORT;
                     teleportAcknowledged = true;
+                    handshake.settle();
                 } else if (confirm.teleportId() < SPAWN_TELEPORT_ID
                         || confirm.teleportId() > lastTeleportId) {
                     throw new JavaProtocolException("Java client confirmed an unknown teleport");
+                }
+                EasedCorrection.Step landed = easing.confirmed(confirm.teleportId());
+                if (landed != null) {
+                    easedEchoDue = true;
+                    handshake.shift(landed.x(), landed.y(), landed.z());
+                    if (!easing.active()) {
+                        handshake.settle();
+                    }
                 }
                 // Anything else is a confirm for a teleport already superseded by a later one, or
                 // for a reposition that only set the player's velocity. Both are answered by the
@@ -3015,8 +3031,16 @@ final class JavaPlaySession {
             keepAliveOutstanding = false;
             keepAliveSentAt = System.nanoTime();
         } else if (packet instanceof PositionRotation move) {
-            updatePosition(move.x(), move.y(), move.z(), move.yaw(), move.pitch(),
-                    move.onGround(), move.horizontalCollision());
+            boolean echo;
+            boolean ground;
+            boolean collided;
+            synchronized (positionLock) {
+                echo = easedEchoDue;
+                easedEchoDue = false;
+                ground = echo ? onGround : move.onGround();
+                collided = echo ? horizontalCollision : move.horizontalCollision();
+            }
+            updatePosition(move.x(), move.y(), move.z(), move.yaw(), move.pitch(), ground, collided);
         } else if (packet instanceof Position move) {
             updatePosition(move.x(), move.y(), move.z(), yaw, pitch,
                     move.onGround(), move.horizontalCollision());
@@ -3280,6 +3304,7 @@ final class JavaPlaySession {
             wasHoldingDirection = holding;
             report = noteInputTick();
         }
+        easeTowardsBackend();
         if (report != null) {
             safeLog(report);
         }
@@ -3287,6 +3312,58 @@ final class JavaPlaySession {
             stopTheFlightGlide();
         }
         keepChunkCentre();
+    }
+
+    private void easeTowardsBackend() {
+        EasedCorrection.Step step;
+        double fromX;
+        double fromY;
+        double fromZ;
+        synchronized (positionLock) {
+            step = easing.next();
+            fromX = x;
+            fromY = y;
+            fromZ = z;
+        }
+        if (step == null) {
+            return;
+        }
+        if (step.y() < 0 && !openBelow(fromX + step.x(), fromY, fromZ + step.z(),
+                2 * handshake.reportedSpeed() - step.y())) {
+            step = step.level();
+        }
+        synchronized (positionLock) {
+            if (easing.next() == null) {
+                return;
+            }
+            if (pendingTeleportId != NO_TELEPORT || riding.mounted()) {
+                easing.cancel();
+                return;
+            }
+            int teleportId = nextTeleportId();
+            try {
+                channel.write(encoder.positionAndLook(teleportId, step.x(), step.y(), step.z(),
+                        0, 0, 0, 0, 0, RELATIVE_ENTIRELY));
+                easing.sent(teleportId, step);
+            } catch (IOException | RuntimeException exception) {
+                easing.cancel();
+                safeLog("Could not ease the Java client towards the backend: " + exception);
+            }
+        }
+    }
+
+    private boolean openBelow(double atX, double feetY, double atZ, double depth) {
+        for (int blockX = (int) Math.floor(atX - 0.3); blockX <= (int) Math.floor(atX + 0.3); blockX++) {
+            for (int blockZ = (int) Math.floor(atZ - 0.3); blockZ <= (int) Math.floor(atZ + 0.3); blockZ++) {
+                for (int blockY = (int) Math.floor(feetY - depth); blockY <= (int) Math.floor(feetY); blockY++) {
+                    int state = javaStateAt(blockX, blockY, blockZ);
+                    if (state != airStateId && (state < waterStateId || state >= waterStateId + WATER_LEVELS)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private void reseatRider() {
@@ -3554,7 +3631,7 @@ final class JavaPlaySession {
         String line = String.format(
                 "EndlinkJava movement over %.1fs: %d input ticks (%.1f/s, a real Bedrock client sends"
                         + " 20.0), tick gap mean %.1fms worst %.1fms; corrections %d seen, %d obeyed,"
-                        + " %d inside tolerance (widest applied %.1f, now %.1f at %.2f blocks a"
+                        + " %d inside tolerance (%d eased, widest applied %.1f, now %.1f at %.2f blocks a"
                         + " tick), %d mid-launch, %d too soon, %d unmatched, worst %.2f blocks;"
                         + " %d launches",
                 elapsedMillis / 1000.0,
@@ -3565,6 +3642,7 @@ final class JavaPlaySession {
                 correctionsSeen,
                 correctionsObeyed,
                 correctionsInsideTolerance,
+                correctionsEased,
                 worstToleranceApplied,
                 MOVEMENT_CORRECTION_TOLERANCE
                         + countedSpeed() * CORRECTION_DIVERGENCE_TICKS,
@@ -3586,6 +3664,7 @@ final class JavaPlaySession {
         correctionsInsideTolerance = 0;
         correctionsMidLaunch = 0;
         correctionsTooSoon = 0;
+        correctionsEased = 0;
         correctionsUnmatched = 0;
         correctionWorstApart = 0;
         worstToleranceApplied = 0;
@@ -7513,12 +7592,23 @@ final class JavaPlaySession {
             }
             if (!unconditional) {
                 correctionsSeen++;
+                if (easing.active() && atTick != null) {
+                    correctionsTooSoon++;
+                    return;
+                }
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
                         + scalingSpeed(dx, dy, dz) * CORRECTION_DIVERGENCE_TICKS;
                 worstToleranceApplied = Math.max(worstToleranceApplied, tolerance);
                 if (apart <= tolerance) {
                     correctionsInsideTolerance++;
+                    if (reported != null && EASE_CORRECTIONS && !beingLaunched()
+                            && pendingTeleportId == NO_TELEPORT) {
+                        correctionsEased++;
+                        easing.begin(newX - reported.getX(),
+                                newY - BedrockFeet.fromEyes(reported.getY()),
+                                newZ - reported.getZ());
+                    }
                     return;
                 }
                 if (beingLaunched()) {
@@ -7544,6 +7634,7 @@ final class JavaPlaySession {
                     Math.sqrt(dx * dx + dy * dy + dz * dz) > 0 ? "the backend's" : "the client's",
                     replayX, replayY, replayZ);
             brokenGround.clear();
+            easing.cancel();
             x = newX + replayX;
             y = newY + replayY;
             z = newZ + replayZ;

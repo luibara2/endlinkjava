@@ -309,6 +309,7 @@ public final class PluginTestMain {
         test("a tag lowers the action bar and is hidden", MenuTests::actionBarTag);
         test("a panel behind the action bar takes no width", MenuTests::actionBarPanel);
         test("a refused break puts a player back on the ground", MovementTests::brokenGround);
+        test("small corrections are eased", MovementTests::easing);
         test("a crouching player is drawn crouching", MovementTests::crouching);
         test("a climb takes the backend along at its own speed", MovementTests::climbing);
         test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);
@@ -2008,6 +2009,8 @@ public final class PluginTestMain {
         equal(Vector3f.from(10.5F, 64F, -2.75F), handshake.reportedPositionAt(2L), "and the next");
         check(handshake.reportedPositionAt(0L) == null, "ticks run from one");
         check(handshake.reportedPositionAt(9_999L) == null, "a tick never sent is not invented");
+        handshake.settle();
+        check(handshake.reportedPositionAt(2L) == null, "a tick from before a teleport is not measured against");
         check(Math.abs(moved.getCameraOrientation().length() - 1F) < 1e-4F,
                 "and the camera orientation is a unit vector, not nothing");
         check(moved.getCameraOrientation().getX() < -0.9F,
