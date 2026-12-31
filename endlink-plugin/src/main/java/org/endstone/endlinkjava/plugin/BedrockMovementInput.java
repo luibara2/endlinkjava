@@ -316,6 +316,9 @@ final class BedrockMovementInput {
      * crouched, so {@code WANT_DOWN} and the raw sneak flags are symmetry rather than a reading. If
      * descending misbehaves, that is the first place to look.
      */
+    private static final EnumSet<PlayerAuthInputData> FORWARD = EnumSet.of(
+            PlayerAuthInputData.UP, PlayerAuthInputData.UP_LEFT, PlayerAuthInputData.UP_RIGHT);
+
     private void addHeldStates(EnumSet<PlayerAuthInputData> input, Keys keys, boolean wasOnGround) {
         if (keys.sprint()) {
             input.add(PlayerAuthInputData.SPRINTING);
@@ -325,6 +328,9 @@ final class BedrockMovementInput {
             input.add(keys.sprint()
                     ? PlayerAuthInputData.START_SPRINTING
                     : PlayerAuthInputData.STOP_SPRINTING);
+            if (!keys.sprint()) {
+                input.removeAll(FORWARD);
+            }
         }
         wasSprinting = keys.sprint();
 

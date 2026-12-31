@@ -10711,13 +10711,16 @@ public final class PluginTestMain {
                 && input.getInputData().contains(PlayerAuthInputData.IN_CLIENT_PREDICTED_IN_VEHICLE)
                 && input.getInputData().contains(PlayerAuthInputData.PADDLE_LEFT)
                 && !input.getInputData().contains(PlayerAuthInputData.PADDLE_RIGHT)
-                && input.getVehicleRotation().getY() == 180F, "the driven boat");
+                && input.getVehicleRotation().getY() == 180F
+                && input.getPosition().equals(Vector3f.from(6, 64.375F, 5)), "the driven boat");
         written.clear();
         CorrectPlayerMovePredictionPacket correction = new CorrectPlayerMovePredictionPacket();
         correction.setPosition(Vector3f.from(8, 64.375F, 5));
         correction.setTick(7);
+        correction.setVehicleRotation(org.cloudburstmc.math.vector.Vector2f.from(0, 200));
         riding.correct(correction);
-        check(written.size() == 1 && riding.seat()[0] == 8, "the backend moved the boat");
+        check(written.size() == 1 && riding.seat()[0] == 8 && Math.abs(drawn.yaw() - 110) < 1e-3,
+                "the backend moved and turned the boat");
         riding.sneak(true);
         check(toBackend.size() == 1
                 && ((InteractPacket) toBackend.get(0)).getAction() == InteractPacket.Action.LEAVE_VEHICLE,
@@ -11552,8 +11555,9 @@ public final class PluginTestMain {
                     "a held sprint key is not a sprint the client says it is not doing");
             check(walking.getInputData().contains(PlayerAuthInputData.STOP_SPRINTING),
                     "and the moment it stopped is named");
-            check(walking.getInputData().contains(PlayerAuthInputData.UP),
-                    "while the walking itself is untouched");
+            check(!walking.getInputData().contains(PlayerAuthInputData.UP)
+                            && walking.getMotion().getY() > 0,
+                    "without the forward key, which would keep the sprint, while they walk on");
 
             client.send(playerCommand(6), FRAME_BYTES);
             client.send(positionRotation(8.5, 64, 11.5, 0, 0, true), FRAME_BYTES);

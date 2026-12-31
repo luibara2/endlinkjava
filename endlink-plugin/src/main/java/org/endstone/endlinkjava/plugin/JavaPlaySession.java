@@ -8985,8 +8985,8 @@ final class JavaPlaySession {
      * sent, because the tick that carries it is the next one the movement relay produces.
      */
     private void onJavaUseItem(UseItem use) {
-        acknowledge(use.sequence());
         if (!frontend.isOpen() || use.hand() != Java776Packets.MAIN_HAND) {
+            acknowledge(use.sequence());
             return;
         }
         int slot;
@@ -8995,11 +8995,54 @@ final class JavaPlaySession {
             slot = inventory.heldHotbarSlot();
             held = inventory.rawHotbarItem(slot);
         }
+        if (useOnLiquid(use, slot, held)) {
+            return;
+        }
         frontend.sendToProxy(BedrockItemActions.useOnAir(slot, held, eyePosition()));
         openHeldBook(held);
         handshake.queueInputFlag(PlayerAuthInputData.START_USING_ITEM);
         // Using something can consume it, and the client has already decided that it did.
         notePredictedInventoryChange();
+    }
+
+    private boolean useOnLiquid(UseItem use, int slot, ItemData held) {
+        LiquidClick.Kind kind = LiquidClick.kind(held == null || held.getDefinition() == null
+                ? null : held.getDefinition().getIdentifier());
+        LiquidClick.Hit hit = null;
+        Vector3f eyes = eyePosition();
+        if (kind != LiquidClick.Kind.NONE) {
+            hit = LiquidClick.find(eyes, use.yaw(), use.pitch(), (blockX, blockY, blockZ) -> {
+                int seen = javaStateAt(blockX, blockY, blockZ);
+                if (seen == BedrockBlockMapping.UNMAPPED) {
+                    return LiquidClick.Cell.EMPTY;
+                }
+                int state = withLiquid(blockX, blockY, blockZ, seen);
+                if (state == airStateId) {
+                    return LiquidClick.Cell.EMPTY;
+                }
+                if (state == waterStateId || state == waterStateId + WATER_LEVELS || facts.blockStates().isWaterlogged(state)) {
+                    return LiquidClick.Cell.SOURCE;
+                }
+                return state > waterStateId && state < waterStateId + WATER_LEVELS
+                        ? LiquidClick.Cell.FLOWING : LiquidClick.Cell.SOLID;
+            }, kind);
+        }
+        if (hit == null) {
+            acknowledge(use.sequence());
+            return false;
+        }
+        Vector3i at = hit.block();
+        acknowledgeAfterTheBlockChanges(use.sequence(), at.getX(), at.getY(), at.getZ(),
+                at.getX(), at.getY() + 1, at.getZ());
+        int requestId;
+        synchronized (bedrockLock) {
+            legacyRequestId = BedrockItemActions.nextLegacyRequestId(legacyRequestId);
+            requestId = legacyRequestId;
+        }
+        frontend.sendToProxy(BedrockItemActions.useOnBlock(requestId, slot, held, eyes, at,
+                bedrockIdAt(at.getX(), at.getY(), at.getZ()), LiquidClick.TOP, hit.inBlock()));
+        notePredictedInventoryChange();
+        return true;
     }
 
     private final Map<Integer, org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData>

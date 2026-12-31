@@ -37,6 +37,7 @@ final class BrokenGround {
     private static final double HALF_WIDTH = 0.3;
     private static final double HEIGHT = 1.8;
     private static final double TOUCH = 1.0E-3;
+    private static final double LOWEST_FOOTING = 0.5;
 
     private final Map<Block, Hole> holes = new LinkedHashMap<>();
     private Spot now = new Spot(0, 0, 0);
@@ -134,10 +135,10 @@ final class BrokenGround {
     }
 
     private static boolean inside(Block block, Spot feet) {
-        return above(block, feet) && feet.y < block.y + 1 - TOUCH && feet.y + HEIGHT > block.y + TOUCH;
+        return above(block, feet) && feet.y < block.y + LOWEST_FOOTING - TOUCH && feet.y + HEIGHT > block.y + TOUCH;
     }
 
     private static boolean fellThrough(Block block, Spot from, Spot feet) {
-        return above(block, feet) && from.y >= block.y + 1 - TOUCH && feet.y < block.y + 1 - TOUCH;
+        return above(block, feet) && from.y >= block.y + 1 - TOUCH && feet.y < block.y + LOWEST_FOOTING - TOUCH;
     }
 }

@@ -35,6 +35,7 @@ final class BedrockRiding {
     private static final int HISTORY = 64;
     private static final double CORRECTION_TOLERANCE = 0.5;
     private static final double MOVE_TOLERANCE = 4.0;
+    private static final double TURN_TOLERANCE = 3.0;
 
     private final Object entityLock;
     private final BedrockEntityTracker entities;
@@ -52,6 +53,8 @@ final class BedrockRiding {
     private float drivenPitch;
     private float drivenYaw;
     private double[] drivenPosition;
+    private double drivenHeight;
+    private final float[] historyYaw = new float[HISTORY];
     private boolean paddleLeft;
     private boolean paddleRight;
     private boolean sneaking;
@@ -204,6 +207,7 @@ final class BedrockRiding {
             drivenPitch = pitch;
             drivenYaw = yaw + BedrockVehicles.yawOffset(vehicle.javaIdentifier());
             drivenPosition = new double[] {x, y, z};
+            drivenHeight = BedrockVehicles.heightOffset(vehicle.javaIdentifier());
         }
     }
 
@@ -220,6 +224,8 @@ final class BedrockRiding {
         input.getInputData().add(PlayerAuthInputData.IN_CLIENT_PREDICTED_IN_VEHICLE);
         input.setPredictedVehicle(drivenUniqueId);
         input.setVehicleRotation(Vector2f.from(drivenPitch, drivenYaw));
+        input.setPosition(Vector3f.from((float) drivenPosition[0],
+                (float) (drivenPosition[1] + drivenHeight), (float) drivenPosition[2]));
         if (paddleLeft) {
             input.getInputData().add(PlayerAuthInputData.PADDLE_LEFT);
         }
@@ -229,6 +235,7 @@ final class BedrockRiding {
         int slot = (int) Math.floorMod(input.getTick(), (long) HISTORY);
         historyTicks[slot] = input.getTick();
         history[slot] = drivenPosition;
+        historyYaw[slot] = drivenYaw;
     }
 
     void sneak(boolean held) {
@@ -291,9 +298,11 @@ final class BedrockRiding {
             return;
         }
         double[] then;
+        float yawThen;
         synchronized (this) {
             int slot = (int) Math.floorMod(correction.getTick(), (long) HISTORY);
             then = historyTicks[slot] == correction.getTick() ? history[slot] : null;
+            yawThen = historyYaw[slot];
         }
         if (then == null) {
             return;
@@ -302,8 +311,15 @@ final class BedrockRiding {
         double offY = position.getY() - BedrockVehicles.heightOffset(vehicle.javaIdentifier())
                 - then[1];
         double offZ = position.getZ() - then[2];
-        if (distance(offX, offY, offZ) <= CORRECTION_TOLERANCE) {
+        Vector2f rotation = correction.getVehicleRotation();
+        double turn = rotation == null || !BedrockVehicles.isBoat(vehicle.javaIdentifier())
+                ? 0 : Math.IEEEremainder(rotation.getY() - yawThen, 360);
+        if (distance(offX, offY, offZ) <= CORRECTION_TOLERANCE && Math.abs(turn) <= TURN_TOLERANCE) {
             return;
+        }
+        synchronized (entityLock) {
+            entities.move(vehicle, vehicle.x(), vehicle.y(), vehicle.z(),
+                    (float) (vehicle.yaw() + turn), null, null, vehicle.onGround());
         }
         synchronized (this) {
             Arrays.fill(historyTicks, 0);

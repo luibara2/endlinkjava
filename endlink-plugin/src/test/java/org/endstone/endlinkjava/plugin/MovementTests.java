@@ -123,6 +123,36 @@ final class MovementTests {
         beside.predicted(4, 64, 4, 7, new BrokenGround.Spot(4.5, 65, 6.5), ms);
         beside.moved(4.5, 65, 7.5);
         check(beside.due(4000 * ms) == null, "a hole nobody entered moves nobody");
+
+        BrokenGround chest = new BrokenGround();
+        chest.predicted(4, 64, 4, 7, new BrokenGround.Spot(4.5, 65, 6.5), ms);
+        chest.moved(4.5, 64.875, 4.8);
+        chest.backendSays(4, 64, 4, 7, 50 * ms);
+        check(chest.due(2000 * ms) == null, "standing on a low block is not standing in its hole");
+
+        LiquidClick.World pond = (blockX, blockY, blockZ) -> blockY > 63 ? LiquidClick.Cell.EMPTY
+                : blockY == 63 ? blockX == 0 ? LiquidClick.Cell.FLOWING : LiquidClick.Cell.SOURCE : LiquidClick.Cell.SOLID;
+        org.cloudburstmc.math.vector.Vector3f eyes = org.cloudburstmc.math.vector.Vector3f.from(0.5F, 65.62F, 0.5F);
+        LiquidClick.Hit water = LiquidClick.find(eyes, -90, 45, pond, LiquidClick.Kind.SOURCES);
+        check(water != null && water.block().getY() == 63 && water.block().getX() == 2,
+                "a bucket finds the water it points at: " + water);
+        check(LiquidClick.find(eyes, 0, 90, pond, LiquidClick.Kind.SOURCES) == null
+                && LiquidClick.find(eyes, 0, 90, pond, LiquidClick.Kind.ANY) != null, "only a boat takes flowing water");
+        check(LiquidClick.find(eyes, 0, -30, pond, LiquidClick.Kind.ANY) == null, "and the sky is no water");
+        check(LiquidClick.kind("minecraft:oak_chest_boat") == LiquidClick.Kind.ANY
+                && LiquidClick.kind("minecraft:water_bucket") == LiquidClick.Kind.NONE, "the items that look for water");
+
+        BedrockMovementInput running = new BedrockMovementInput();
+        BedrockMovementInput.Keys sprint = BedrockMovementInput.Keys.of(0x01 | 0x04 | 0x40);
+        BedrockMovementInput.Keys walk = BedrockMovementInput.Keys.of(0x01 | 0x04);
+        running.next(0, 65, 0, 0, true, false, sprint, 0);
+        BedrockMovementInput.Tick stopped = running.next(0, 65, 0.2, 0, true, true, walk, 50);
+        check(stopped.input().contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.STOP_SPRINTING)
+                && !stopped.input().contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.UP)
+                && !stopped.input().contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.UP_LEFT)
+                && stopped.move().getY() > 0, "a sprint only ends on a tick without forward: " + stopped);
+        check(running.next(0, 65, 0.4, 0, true, true, walk, 100).input()
+                .contains(org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData.UP), "and forward is back on the next");
     }
 
     static void easing() {
