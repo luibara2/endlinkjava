@@ -130,6 +130,18 @@ final class MovementTests {
         chest.backendSays(4, 64, 4, 7, 50 * ms);
         check(chest.due(2000 * ms) == null, "standing on a low block is not standing in its hole");
 
+        BoatSteering steering = new BoatSteering();
+        steering.steer(1, 0, true);
+        int used = 0;
+        for (int tick = 2; tick < 60; tick++) {
+            int side = steering.steer(tick, 60, true);
+            check(side >= 0, "it does not steer past where it is going");
+            used += side;
+        }
+        check(used > 8 && Math.abs(steering.yaw() - 60) < 3, "it comes round to the heading: " + steering.yaw());
+        steering.corrected(59, 40, 0.0);
+        check(Math.abs(steering.yaw() - 40) < 1e-6 && steering.steer(60, 60, true) == 1, "and believes the backend");
+
         LiquidClick.World pond = (blockX, blockY, blockZ) -> blockY > 63 ? LiquidClick.Cell.EMPTY
                 : blockY == 63 ? blockX == 0 ? LiquidClick.Cell.FLOWING : LiquidClick.Cell.SOURCE : LiquidClick.Cell.SOLID;
         org.cloudburstmc.math.vector.Vector3f eyes = org.cloudburstmc.math.vector.Vector3f.from(0.5F, 65.62F, 0.5F);

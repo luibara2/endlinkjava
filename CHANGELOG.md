@@ -7,7 +7,7 @@
 - Eating and drinking with the button held. The client chewed the first bite forever, because it was never told that the server had finished it.
 - Brushing a wall in a sprint. The Java client stops sprinting there and the server did not, because it ignores the end of a sprint while forward is held, so every jump afterwards was corrected.
 - Boats, empty buckets, glass bottles and lily pads used on water. The click was sent as one into the air and the server ignored it.
-- Driving a boat. The boat's place was reported at the height of the player's eyes, so the server corrected it several times a second, and the way the server's boat faced was ignored.
+- Driving a boat. The boat's place was reported at the height of the player's eyes, so the server corrected it several times a second, and every correction pulled the boat back by the length of the ping. The server's boat is now steered after the player's, and the player's is pushed gently instead of being put back.
 - Mining while standing on a chest or another block lower than a full one. The player was put back to where they had started mining.
 - Jumping past the corner of a block. A Java client loses its speed there where a Bedrock server does not, and fell further behind with every jump. It now gets that speed back.
 - A player who was moved before they pressed their first key was walked away by the server.

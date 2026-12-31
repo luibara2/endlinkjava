@@ -10705,6 +10705,7 @@ public final class PluginTestMain {
         riding.drive(6, 64, 5, 90F, 0F, false);
         riding.paddle(true, false);
         PlayerAuthInputPacket input = new PlayerAuthInputPacket();
+        input.setMotion(org.cloudburstmc.math.vector.Vector2f.ZERO);
         input.setTick(7);
         riding.decorate(input);
         check(input.getPredictedVehicle() == 200
@@ -10719,8 +10720,27 @@ public final class PluginTestMain {
         correction.setTick(7);
         correction.setVehicleRotation(org.cloudburstmc.math.vector.Vector2f.from(0, 200));
         riding.correct(correction);
-        check(written.size() == 1 && riding.seat()[0] == 8 && Math.abs(drawn.yaw() - 110) < 1e-3,
-                "the backend moved and turned the boat");
+        check(written.size() == 1 && riding.seat()[0] == 8, "a boat with no way on it yet is put there");
+        written.clear();
+        for (int tick = 8; tick < 10; tick++) {
+            riding.drive(8 + (tick - 8) * 0.25, 64, 5, 90F, 0F, false);
+            input = new PlayerAuthInputPacket();
+            input.setMotion(org.cloudburstmc.math.vector.Vector2f.from(0, 1));
+            input.setTick(tick);
+            riding.decorate(input);
+        }
+        correction.setTick(9);
+        correction.setPosition(Vector3f.from(9.25F, 64.375F, 5));
+        riding.correct(correction);
+        check(written.size() == 1 && Arrays.equals(written.get(0),
+                encoder.entityMotion(drawn.entityId(), 0.3, 0, 0)) && riding.seat()[0] == 8.25,
+                "a moving boat is pushed along rather than put back");
+        input = new PlayerAuthInputPacket();
+        input.setMotion(org.cloudburstmc.math.vector.Vector2f.from(0, 1));
+        input.setTick(10);
+        riding.decorate(input);
+        check(input.getInputData().contains(PlayerAuthInputData.UP_LEFT) && input.getMotion().getX() > 0,
+                "and the backend's boat is steered back to this one's heading");
         riding.sneak(true);
         check(toBackend.size() == 1
                 && ((InteractPacket) toBackend.get(0)).getAction() == InteractPacket.Action.LEAVE_VEHICLE,
