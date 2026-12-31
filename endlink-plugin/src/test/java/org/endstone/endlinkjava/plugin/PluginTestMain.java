@@ -479,6 +479,7 @@ public final class PluginTestMain {
         test("blocks Java lacks are drawn as a relative", this::standIns);
         test("the locator bar follows other players", this::locatorBar);
         test("paintings hang where Bedrock hangs them", this::paintings);
+        test("a fishing bobber belongs to its angler and dips on a bite", this::fishingBobbers);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
         test("movement from before a teleport does not undo it",
@@ -8725,6 +8726,72 @@ public final class PluginTestMain {
         check(BedrockPaintings.hang(0, 0, 0, 0, "NoSuchPicture").isEmpty(), "an unknown picture is not drawn");
         check(BedrockPaintings.hang(0, 0, 0, 7, "Kebab").isEmpty(), "nor an unknown wall");
         equal(51, BedrockPaintings.count(), "every variant");
+    }
+
+    private void fishingBobbers() throws Exception {
+        whileJoined((acceptor, client) -> {
+            acceptor.transport.get().sendToFrontend(entityAt("minecraft:pig", 901L, null));
+            int pig = spawnedEntity(client)[0];
+            acceptor.transport.get().sendToFrontend(entityAt("minecraft:fishing_hook", 902L, 0L));
+            int[] own = spawnedEntity(client);
+            equal(1, own[1], "the player's own bobber names the player");
+            acceptor.transport.get().sendToFrontend(entityAt("minecraft:fishing_hook", 903L, 901L));
+            equal(pig, spawnedEntity(client)[1], "another angler's bobber names that angler");
+
+            EntityEventPacket bite = new EntityEventPacket();
+            bite.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.FISH_HOOK_TIME);
+            bite.setRuntimeEntityId(902L);
+            acceptor.transport.get().sendToFrontend(bite);
+            readBite(client, own[0], true);
+            JavaPacketReader splash = new JavaPacketReader(readUntil(client, 0x75));
+            splash.readVarInt();
+            equal("minecraft:entity.fishing_bobber.splash", splash.readString(256), "the bite is heard");
+            Thread.sleep(1600);
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            client.send(teleportConfirm(1), FRAME_BYTES);
+            readBite(client, own[0], false);
+        });
+    }
+
+    private static AddEntityPacket entityAt(String identifier, long id, Long owner) {
+        AddEntityPacket entity = new AddEntityPacket();
+        entity.setRuntimeEntityId(id);
+        entity.setUniqueEntityId(id);
+        entity.setIdentifier(identifier);
+        entity.setPosition(Vector3f.from(3.5F, 65F, 3.5F));
+        entity.setRotation(Vector2f.ZERO);
+        entity.setMotion(Vector3f.ZERO);
+        if (owner != null) {
+            entity.getMetadata().putType(
+                    org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.OWNER_EID, owner);
+        }
+        return entity;
+    }
+
+    private static int[] spawnedEntity(Client client) throws Exception {
+        JavaPacketReader spawn = new JavaPacketReader(readUntil(client, 0x01));
+        int entityId = spawn.readVarInt();
+        spawn.readUuid();
+        spawn.readVarInt();
+        spawn.readDouble();
+        spawn.readDouble();
+        spawn.readDouble();
+        spawn.readByte();
+        spawn.readByte();
+        spawn.readByte();
+        spawn.readByte();
+        return new int[] {entityId, spawn.readVarInt()};
+    }
+
+    private static void readBite(Client client, int bobber, boolean biting) throws Exception {
+        while (true) {
+            JavaPacketReader data = new JavaPacketReader(readUntil(client, 0x63));
+            if (data.readVarInt() == bobber && data.readByte() == 9) {
+                equal(8, data.readVarInt(), "a boolean");
+                equal(biting, data.readBoolean(), "whether a fish is on the hook");
+                return;
+            }
+        }
     }
 
     private void locksDialoguesAndToasts() throws Exception {

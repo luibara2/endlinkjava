@@ -2922,6 +2922,7 @@ final class JavaPlaySession {
             settleTimedBreak();
             worldEvents.tick();
             animateRigs();
+            settleFishBites();
             DecodedServerbound decoded = channel.read();
             handle(decoded);
         }
@@ -5543,6 +5544,11 @@ final class JavaPlaySession {
                 return;
             }
             tracked.updateAppearance(appearance);
+            if (FISHING_BOBBER.equals(javaIdentifier)) {
+                Long owner = packet.getMetadata() == null
+                        ? null : packet.getMetadata().get(EntityDataTypes.OWNER_EID);
+                entities.hook(tracked, owner == null ? -1L : owner);
+            }
             tracked.setTextDisplay(textDisplay);
             tracked.setItemDisplay(itemDisplayModel, itemDisplayScale);
             tracked.properties().putAll(
@@ -5882,6 +5888,66 @@ final class JavaPlaySession {
         sendSpawn(tracked);
     }
 
+    private static final String FISHING_BOBBER = "minecraft:fishing_bobber";
+    private static final long BITE_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
+
+    private int spawnData(BedrockEntityTracker.Tracked tracked) {
+        if (tracked.painting() != null) {
+            return tracked.painting().direction();
+        }
+        Long owner = tracked.hookOwner();
+        if (owner == null) {
+            return 0;
+        }
+        synchronized (bedrockLock) {
+            if (owner == bedrockUniqueEntityId) {
+                return JAVA_ENTITY_ID;
+            }
+            BedrockEntityTracker.Tracked angler = entities.byUniqueId(owner);
+            return angler == null ? 0 : angler.entityId();
+        }
+    }
+
+    private void onFishBite(EntityEventPacket packet) {
+        int entityId;
+        double atX;
+        double atY;
+        double atZ;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked hook = entities.byRuntimeId(packet.getRuntimeEntityId());
+            if (hook == null || hook.hookOwner() == null) {
+                return;
+            }
+            hook.bite(System.nanoTime() + BITE_NANOS);
+            entityId = hook.entityId();
+            atX = hook.x();
+            atY = hook.y();
+            atZ = hook.z();
+        }
+        try {
+            channel.write(encoder.fishingBite(entityId, true));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not deliver a fish bite: " + exception);
+        }
+        playSoundAt(new BedrockSounds.Sound("minecraft:entity.fishing_bobber.splash", BedrockSounds.NEUTRAL),
+                atX, atY, atZ, 0.25F, voicePitch());
+    }
+
+    private void settleFishBites() throws IOException {
+        List<Integer> ended = new ArrayList<>();
+        long now = System.nanoTime();
+        synchronized (bedrockLock) {
+            for (BedrockEntityTracker.Tracked hook : entities.hooks()) {
+                if (hook.biteEnded(now)) {
+                    ended.add(hook.entityId());
+                }
+            }
+        }
+        for (int entityId : ended) {
+            channel.write(encoder.fishingBite(entityId, false));
+        }
+    }
+
     private void sendSpawn(BedrockEntityTracker.Tracked tracked) {
         try {
             tracked.redraw();
@@ -5895,7 +5961,7 @@ final class JavaPlaySession {
                     tracked.yaw(),
                     tracked.pitch(),
                     tracked.headYaw(),
-                    tracked.painting() == null ? 0 : tracked.painting().direction()));
+                    spawnData(tracked)));
             if (tracked.painting() != null) {
                 channel.write(encoder.painting(tracked.entityId(), tracked.painting().direction(),
                         tracked.painting().variant()));
@@ -12158,6 +12224,10 @@ final class JavaPlaySession {
         // Named once each, because which of these a backend really sends is the whole question when
         // a mob is hit and makes no noise.
         logOnce("entity event " + type, "saw the backend's entity event " + type);
+        if (type == EntityEventType.FISH_HOOK_TIME) {
+            onFishBite(packet);
+            return;
+        }
         if (type != EntityEventType.HURT && type != EntityEventType.DEATH) {
             forwardEntityStatus(packet);
             return;

@@ -2386,6 +2386,17 @@ public final class Java776ClientboundEncoder {
                 .writeByte(END_OF_ENTITY_DATA));
     }
 
+    public byte[] fishingBite(int entityId, boolean biting) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(FISHING_BITING_INDEX)
+                .writeVarInt(BOOLEAN_SERIALIZER)
+                .writeBoolean(biting)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    private static final int FISHING_BITING_INDEX = 9;
     private static final int HANGING_DIRECTION_INDEX = 8;
     private static final int PAINTING_VARIANT_INDEX = 9;
     private static final int DIRECTION_SERIALIZER = 12;

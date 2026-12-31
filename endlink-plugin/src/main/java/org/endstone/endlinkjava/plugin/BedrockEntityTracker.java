@@ -4,9 +4,12 @@
  */
 package org.endstone.endlinkjava.plugin;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 
@@ -43,6 +46,7 @@ final class BedrockEntityTracker {
 
     private final Map<Long, Tracked> byRuntimeId = new HashMap<>();
     private final Map<Long, Tracked> byUniqueId = new HashMap<>();
+    private final Set<Tracked> hooks = new LinkedHashSet<>();
     private int nextEntityId;
 
     /** @param localEntityId the Java entity id of the player themself, which nothing else may be given */
@@ -86,6 +90,9 @@ final class BedrockEntityTracker {
         private int itemCount;
         private ItemStack droppedStack;
         private BedrockPaintings.Hung painting;
+        private Long hookOwner;
+        private long biteEndsAtNanos;
+        private boolean biting;
         private double x;
         private double y;
         private double z;
@@ -337,6 +344,23 @@ final class BedrockEntityTracker {
             painting = hung;
         }
 
+        Long hookOwner() {
+            return hookOwner;
+        }
+
+        void bite(long endsAtNanos) {
+            biting = true;
+            biteEndsAtNanos = endsAtNanos;
+        }
+
+        boolean biteEnded(long nowNanos) {
+            if (!biting || nowNanos - biteEndsAtNanos < 0) {
+                return false;
+            }
+            biting = false;
+            return true;
+        }
+
         String itemDisplayModel() {
             return itemDisplayModel;
         }
@@ -540,12 +564,25 @@ final class BedrockEntityTracker {
             return null;
         }
         byRuntimeId.remove(tracked.runtimeEntityId);
+        hooks.remove(tracked);
         return tracked;
+    }
+
+    void hook(Tracked tracked, long ownerUniqueId) {
+        tracked.hookOwner = ownerUniqueId;
+        hooks.add(tracked);
+    }
+
+    Set<Tracked> hooks() {
+        return hooks;
     }
 
     /** Everything being drawn, for a client that has only just joined and saw none of it arrive. */
     List<Tracked> all() {
-        return List.copyOf(byRuntimeId.values());
+        List<Tracked> ordered = new ArrayList<>(byRuntimeId.values());
+        ordered.removeAll(hooks);
+        ordered.addAll(hooks);
+        return List.copyOf(ordered);
     }
 
     /**
@@ -563,6 +600,7 @@ final class BedrockEntityTracker {
     void clear() {
         byRuntimeId.clear();
         byUniqueId.clear();
+        hooks.clear();
     }
 
     int size() {
