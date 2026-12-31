@@ -10,6 +10,7 @@ EndlinkJava is a beta. What a Java player does not get yet:
 - Education blocks. Some are drawn as an ordinary relative, the rest as air.
 - Camera shake, camera paths, fog and hiding parts of the HUD. Java has no packet for them.
 - Lectern pages turned by another player, and emotes.
+- Jumping on honey blocks. The editions move differently on them, and the server pulls a Java player along now and then.
 
 Only Java 26.2, 26.3, 26.4 and 26.4.1 can join. Older clients are refused with a message.
 

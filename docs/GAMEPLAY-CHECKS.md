@@ -32,6 +32,7 @@ no such tools. The setup is the one from the [setup guide](JAVA-PLAYERS-ON-BEDRO
 | Brewing | Java brewed an Awkward Potion from a water bottle, and the server confirmed it |
 | Fighting mobs | Java killed a zombie with a sword |
 | Fighting players | Java killed the Bedrock player. Hits from the Bedrock player took health from Java |
+| Water, lava and ladders | With the build after 0.2.1. Java and Bedrock did the same swims, jumps and climbs side by side on BDS 1.26.44 and 1.26.71, with Java 26.2 and 26.3. The server never had to move the Java player visibly |
 | Boat and horse | Java got in and on by clicking them. Steering was not checked |
 | Nether, End and Overworld | Java was moved there with a command, and the world loaded. Portals were not checked |
 | Switching servers | Java moved between BDS 1.26.44, 1.26.60 and 1.26.71 with `/server`, without reconnecting |
