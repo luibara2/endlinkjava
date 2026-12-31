@@ -46,9 +46,9 @@ import java.util.Set;
  * starts with. A layer's two float fields are read only when that layer says it decides them, so a
  * layer carrying a zero it never meant does not stop the player dead.
  *
- * <p>Not held here, because Java's Player Abilities has no field for it: whether the player may
- * build. The game holds a {@code mayBuild} and its packet does not write one, so an adventure-mode
- * restriction reaches a Java client as the game mode and as nothing else.
+ * <p><b>Whether the player may build reaches a Java client as the game mode.</b> Java's Player
+ * Abilities has no field for it, so a survival player whose backend takes away both building and
+ * mining is told adventure mode. The client then does not start on a block the backend refuses.
  */
 final class BedrockAbilities {
     /**
@@ -68,6 +68,7 @@ final class BedrockAbilities {
     private boolean flying;
     private boolean mayFly;
     private boolean instabuild;
+    private boolean handsOff;
     private float flyingSpeed = Java776Packets.DEFAULT_FLYING_SPEED;
     private float walkingSpeed = Java776Packets.DEFAULT_WALKING_SPEED;
 
@@ -120,6 +121,8 @@ final class BedrockAbilities {
         boolean newFlying = false;
         boolean newMayFly = false;
         boolean newInstabuild = false;
+        boolean mayBuild = true;
+        boolean mayMine = true;
         float newFlyingSpeed = Java776Packets.DEFAULT_FLYING_SPEED;
         float newWalkingSpeed = Java776Packets.DEFAULT_WALKING_SPEED;
         int read = 0;
@@ -144,6 +147,12 @@ final class BedrockAbilities {
             if (decided.contains(Ability.INSTABUILD)) {
                 newInstabuild = values.contains(Ability.INSTABUILD);
             }
+            if (decided.contains(Ability.BUILD)) {
+                mayBuild = values.contains(Ability.BUILD);
+            }
+            if (decided.contains(Ability.MINE)) {
+                mayMine = values.contains(Ability.MINE);
+            }
             if (decided.contains(Ability.FLY_SPEED)) {
                 newFlyingSpeed = usableSpeed(
                         layer.getFlySpeed(), Java776Packets.DEFAULT_FLYING_SPEED);
@@ -158,6 +167,7 @@ final class BedrockAbilities {
                 || newFlying != flying
                 || newMayFly != mayFly
                 || newInstabuild != instabuild
+                || (!mayBuild && !mayMine) != handsOff
                 || newFlyingSpeed != flyingSpeed
                 || newWalkingSpeed != walkingSpeed;
         abilitiesKnown = true;
@@ -165,6 +175,7 @@ final class BedrockAbilities {
         flying = newFlying;
         mayFly = newMayFly;
         instabuild = newInstabuild;
+        handsOff = !mayBuild && !mayMine;
         flyingSpeed = newFlyingSpeed;
         walkingSpeed = newWalkingSpeed;
         return changed;
@@ -186,6 +197,7 @@ final class BedrockAbilities {
         flying = false;
         mayFly = false;
         instabuild = false;
+        handsOff = false;
         flyingSpeed = Java776Packets.DEFAULT_FLYING_SPEED;
         walkingSpeed = Java776Packets.DEFAULT_WALKING_SPEED;
     }
@@ -207,7 +219,9 @@ final class BedrockAbilities {
 
     /** The Java game mode the player is in, which the join and every respawn carry. */
     int javaGameMode() {
-        return javaGameMode(gameType == GameType.DEFAULT ? levelGameType : gameType);
+        int mode = javaGameMode(gameType == GameType.DEFAULT ? levelGameType : gameType);
+        return handsOff && mode == Java776Packets.GAME_MODE_SURVIVAL
+                ? Java776Packets.GAME_MODE_ADVENTURE : mode;
     }
 
     /** Everything a Java client has to be told, as one reading. */

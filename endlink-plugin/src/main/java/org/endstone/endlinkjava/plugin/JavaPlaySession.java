@@ -4449,9 +4449,12 @@ final class JavaPlaySession {
         }
         boolean ready;
         boolean changed;
+        boolean modeChanged;
         int flags;
         synchronized (bedrockLock) {
+            int before = abilities.javaGameMode();
             changed = abilities.applyAbilities(packet);
+            modeChanged = abilities.javaGameMode() != before;
             ready = joined;
             flags = abilities.state().flags();
         }
@@ -4460,7 +4463,9 @@ final class JavaPlaySession {
         // is always the join, and the interesting one is whatever a /gamemode produces after it.
         logOnce("backend abilities " + flags,
                 "was sent abilities: " + BedrockAbilities.describe(packet));
-        if (ready && changed) {
+        if (ready && modeChanged) {
+            writeGameMode();
+        } else if (ready && changed) {
             writePlayerAbilities();
         }
     }

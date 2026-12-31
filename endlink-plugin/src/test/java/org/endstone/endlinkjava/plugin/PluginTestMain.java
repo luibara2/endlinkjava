@@ -10793,6 +10793,19 @@ public final class PluginTestMain {
         // itself from being relayed on every repeat.
         check(!abilities.applyAbilities(fast), "the same abilities again are not a change");
 
+        BedrockAbilities visitor = new BedrockAbilities();
+        Set<Ability> touch = Set.of(Ability.BUILD, Ability.MINE);
+        visitor.applyAbilities(abilitiesPacket(11L, baseLayer(touch, touch, 0.05f, 0.1f)));
+        equal(0, visitor.javaGameMode(), "a player who may build is in survival");
+        check(visitor.applyAbilities(abilitiesPacket(11L, baseLayer(touch, Set.of(), 0.05f, 0.1f))),
+                "losing both building and mining is a change");
+        equal(2, visitor.javaGameMode(), "and a Java client is told adventure");
+        visitor.applyAbilities(abilitiesPacket(11L, baseLayer(touch, Set.of(Ability.MINE), 0.05f, 0.1f)));
+        equal(0, visitor.javaGameMode(), "one of the two is enough to stay in survival");
+        visitor.applyAbilities(abilitiesPacket(11L, baseLayer(touch, Set.of(), 0.05f, 0.1f)));
+        visitor.applyGameType(GameType.CREATIVE);
+        equal(1, visitor.javaGameMode(), "creative stays creative");
+
         // What a mode allowed does not outlive the mode. This is the live bug: leaving creative for
         // survival, the backend said nothing further, and the instant building it had granted was
         // resent on top of the survival defaults the client had just derived.

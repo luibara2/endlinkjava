@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- A Java player whom the server allows neither to build nor to mine (visitors, protected areas) no longer sees blocks break and come back: the client is in adventure mode there.
 - Swimming, sinking and wading in water, and moving in lava. Java players fell through any water that was there when the area loaded as if it was air, and the server pulled them back all the time.
 - Ladders. The server climbed ahead of a Java player and pulled them up about every second and a half.
 - A Java player who held the sprint key in shallow water before ever sprinting was pulled forward.
