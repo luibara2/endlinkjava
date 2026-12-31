@@ -41,6 +41,13 @@ final class BrokenGround {
     private final Map<Block, Hole> holes = new LinkedHashMap<>();
     private Spot now = new Spot(0, 0, 0);
 
+    synchronized void predicted(int x, int y, int z, int backendId, boolean alreadyOpen, Spot feet, long nanos) {
+        if (alreadyOpen) {
+            return;
+        }
+        predicted(x, y, z, backendId, feet, nanos);
+    }
+
     synchronized void predicted(int x, int y, int z, int backendId, Spot feet, long nanos) {
         Spot from = feet;
         for (Hole hole : holes.values()) {

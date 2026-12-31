@@ -11637,6 +11637,7 @@ final class JavaPlaySession {
 
     private void rememberBrokenGround(int blockX, int blockY, int blockZ) {
         int backendId = bedrockIdAt(blockX, blockY, blockZ);
+        boolean alreadyOpen = blockMapping.javaState(backendId, handshake.blockNetworkIdsHashed()) == airStateId;
         BrokenGround.Spot feet;
         synchronized (positionLock) {
             if (!teleportAcknowledged || pendingTeleportId != NO_TELEPORT) {
@@ -11644,7 +11645,7 @@ final class JavaPlaySession {
             }
             feet = new BrokenGround.Spot(x, y, z);
         }
-        brokenGround.predicted(blockX, blockY, blockZ, backendId, feet, System.nanoTime());
+        brokenGround.predicted(blockX, blockY, blockZ, backendId, alreadyOpen, feet, System.nanoTime());
     }
 
     private void putBack(BrokenGround.Spot spot) {

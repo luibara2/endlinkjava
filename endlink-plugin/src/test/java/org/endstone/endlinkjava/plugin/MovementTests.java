@@ -103,6 +103,20 @@ final class MovementTests {
         deeper.backendSays(4, 63, 4, 8, 150 * ms);
         check(top.equals(deeper.due(450 * ms)), "digging on goes back to where it began");
 
+        BrokenGround sooner = new BrokenGround();
+        sooner.predicted(4, 64, 4, 7, top, ms);
+        sooner.backendSays(4, 64, 4, 0, 700 * ms);
+        sooner.predicted(4, 64, 4, 0, true, top, 701 * ms);
+        sooner.moved(4.5, 64, 4.5);
+        sooner.backendSays(4, 64, 4, 0, 715 * ms);
+        check(sooner.due(1000 * ms) == null && sooner.due(2500 * ms) == null,
+                "a block the backend broke first is not still there");
+        sooner.predicted(4, 64, 4, 9, false, top, 2600 * ms);
+        sooner.backendSays(4, 64, 4, 9, 2650 * ms);
+        check(sooner.due(2950 * ms) == null, "and one that grew back is judged anew");
+        sooner.moved(4.5, 64, 4.5);
+        check(top.equals(sooner.due(2960 * ms)), "so its refusal still counts");
+
         BrokenGround beside = new BrokenGround();
         beside.predicted(4, 64, 4, 7, new BrokenGround.Spot(4.5, 65, 6.5), ms);
         beside.moved(4.5, 65, 7.5);
