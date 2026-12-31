@@ -124,6 +124,7 @@ final class BedrockClientHandshake {
      */
     private final Vector3f[] reported = new Vector3f[REPORTED_HISTORY];
     private final long[] reportedTicks = new long[REPORTED_HISTORY];
+    private final Vector3f[] reportedDeltas = new Vector3f[REPORTED_HISTORY];
     /** How fast the last reported tick had the player going, in blocks per tick. */
     private volatile double reportedSpeed;
     /**
@@ -400,6 +401,7 @@ final class BedrockClientHandshake {
         reported[slot] = input.getPosition();
         reportedTicks[slot] = tick;
         Vector3f velocity = moved.delta();
+        reportedDeltas[slot] = velocity;
         reportedSpeed = Math.sqrt(velocity.getX() * velocity.getX()
                 + velocity.getY() * velocity.getY()
                 + velocity.getZ() * velocity.getZ());
@@ -458,6 +460,14 @@ final class BedrockClientHandshake {
         }
         int slot = Math.floorMod(atTick, REPORTED_HISTORY);
         return reportedTicks[slot] == atTick ? reported[slot] : null;
+    }
+
+    Vector3f reportedDeltaAt(long atTick) {
+        return reportedPositionAt(atTick) == null ? null : reportedDeltas[Math.floorMod(atTick, REPORTED_HISTORY)];
+    }
+
+    long ticksSince(long atTick) {
+        return tick - atTick;
     }
 
     /**

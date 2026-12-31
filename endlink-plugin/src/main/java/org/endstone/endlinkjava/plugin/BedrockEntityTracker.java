@@ -64,6 +64,7 @@ final class BedrockEntityTracker {
         private final String javaIdentifier;
         private long uniqueEntityId;
         private Body body = new Body();
+        private final BedState bed = new BedState();
         private BedrockEntityAppearance appearance = BedrockEntityAppearance.NOTHING;
         private String backendIdentifier;
         private boolean textDisplay;
@@ -186,6 +187,10 @@ final class BedrockEntityTracker {
 
         /** How this entity's text is read out of its properties, or null for one that has none. */
         private EndlinkJavaContent.TextSpec textSpec;
+
+        BedState bed() {
+            return bed;
+        }
 
         Map<String, Number> properties() {
             return properties;

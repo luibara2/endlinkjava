@@ -148,6 +148,13 @@ final class MovementTests {
         check(Math.abs(moved - 0.9) < 1e-9, "the steps add up to the whole way");
         check(Math.abs(sunk + 0.2) < 1e-9, "but not through a floor");
         check(!easing.active() && easing.confirmed(5) == null, "and then it is over");
+        EasedCorrection.Push lost = EasedCorrection.lostInTheAir(0, 0.2353, 0, 0.16, 1);
+        check(lost.x() == 0 && Math.abs(lost.z() - (0.2353 - 0.16 * 0.91) * 0.91) < 1e-9, "speed lost at a corner comes back");
+        check(EasedCorrection.lostInTheAir(0, 0.15, 0, 0.16, 0) == EasedCorrection.Push.NONE, "rounding is not lost speed");
+        check(EasedCorrection.lostInTheAir(0, 0.9, 0, 0.1, 0) == EasedCorrection.Push.NONE, "and a launch is not either");
+        easing.begin(1, 0, 0);
+        easing.pushing(lost);
+        check(easing.takePush() == lost && easing.takePush() == EasedCorrection.Push.NONE, "it is given once");
     }
 
     static void enchantedGear() {
@@ -176,6 +183,24 @@ final class MovementTests {
                 .tag(org.cloudburstmc.nbt.NbtMap.builder()
                         .putList("ench", org.cloudburstmc.nbt.NbtType.COMPOUND, List.of(entry)).build())
                 .build();
+    }
+
+    static void beds() {
+        org.cloudburstmc.protocol.bedrock.data.entity.EntityDataType<Byte> flags =
+                org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.PLAYER_FLAGS;
+        org.cloudburstmc.math.vector.Vector3i place = org.cloudburstmc.math.vector.Vector3i.from(673, 110, 1874);
+        org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap data =
+                new org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap();
+        BedState bed = new BedState();
+        check(bed.read(null) == BedState.Change.NONE && bed.read(data) == BedState.Change.NONE, "nothing said, nobody lies down");
+        data.put(org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.BED_POSITION, place);
+        check(bed.read(data) == BedState.Change.NONE && bed.lyingIn() == null, "a bed alone is not sleep");
+        data = new org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap();
+        data.put(flags, (byte) 2);
+        check(bed.read(data) == BedState.Change.LAY_DOWN && place.equals(bed.lyingIn()), "the flag lays them in it");
+        check(bed.read(data) == BedState.Change.NONE, "once");
+        data.put(flags, (byte) 4);
+        check(bed.read(data) == BedState.Change.GOT_UP && bed.lyingIn() == null, "and clearing it gets them up");
     }
 
     static void crouching() {

@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- Beds. A Java player who sleeps lies in the bed, sees the sleep screen and can leave it. Before, they stood beside the bed while the server had them asleep in it.
+- Eating and drinking with the button held. The client chewed the first bite forever, because it was never told that the server had finished it.
+- Jumping past the corner of a block. A Java client loses its speed there where a Bedrock server does not, and fell further behind with every jump. It now gets that speed back.
+- A player who was moved before they pressed their first key was walked away by the server.
 - Depth Strider, Efficiency, Aqua Affinity and Swift Sneak now work for Java players. The client never learned what they do, so it swam, mined and sneaked slower than the server expected and was corrected all the time.
 - Movement corrections. Small sideways differences between a Java player and the server are evened out at once in small steps that keep their speed, instead of growing until the player is pulled back by two blocks or more. Height is only evened out while both stand on the ground, so a jump is never disturbed.
 - After a teleport a Java player could be thrown the same distance again.

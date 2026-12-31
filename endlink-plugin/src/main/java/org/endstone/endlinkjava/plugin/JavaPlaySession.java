@@ -834,12 +834,13 @@ final class JavaPlaySession {
     private boolean onGround;
     private boolean horizontalCollision;
     /**
-     * What the client last said it is holding, or null while it has never said.
+     * What the client last said it is holding, which is nothing until it says otherwise.
      *
      * <p>A Java client sends {@code player_input} when its keys change and not otherwise, so this is
-     * a latch rather than a per-tick reading.
+     * a latch rather than a per-tick reading - and a player nudged before their first key press is
+     * not walking.
      */
-    private BedrockMovementInput.Keys heldKeys;
+    private BedrockMovementInput.Keys heldKeys = BedrockMovementInput.Keys.of(0);
     /**
      * The next item-stack request id, which counts down rather than up.
      *
@@ -3303,8 +3304,16 @@ final class JavaPlaySession {
                 horizontalCollision = false;
             }
             // Java Y is the feet position; Bedrock's player anchor sits at eye height (MOVE-011).
-            handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
-                    horizontalCollision, reportedKeys());
+            Vector3i in = bed.lyingIn();
+            if (in != null) {
+                double lyingY = in.getY() + BedState.ANCHOR_HEIGHT;
+                handshake.reseat(in.getX() + 0.5, lyingY, in.getZ() + 0.5);
+                handshake.sendInput(in.getX() + 0.5, lyingY, in.getZ() + 0.5, yaw, pitch, true,
+                        false, BedrockMovementInput.Keys.of(0));
+            } else {
+                handshake.sendInput(x, y + BEDROCK_EYE_HEIGHT, z, yaw, pitch, onGround,
+                        horizontalCollision, reportedKeys());
+            }
             boolean holding = heldKeys != null && heldKeys.anyDirection();
             letGo = javaFlying && wasHoldingDirection && !holding;
             wasHoldingDirection = holding;
@@ -3367,16 +3376,25 @@ final class JavaPlaySession {
                 easing.cancel();
                 return;
             }
+            EasedCorrection.Push push = onGround ? EasedCorrection.Push.NONE : easing.takePush();
             int teleportId = nextTeleportId();
             try {
                 channel.write(encoder.positionAndLook(teleportId, step.x(), step.y(), step.z(),
-                        0, 0, 0, 0, 0, RELATIVE_ENTIRELY));
+                        push.x(), 0, push.z(), 0, 0, RELATIVE_ENTIRELY));
                 easing.sent(teleportId, step);
             } catch (IOException | RuntimeException exception) {
                 easing.cancel();
                 safeLog("Could not ease the Java client towards the backend: " + exception);
             }
         }
+    }
+
+    private boolean mayRegainSpeed() {
+        if (onGround || javaFlying || glide.active()) {
+            return false;
+        }
+        int state = javaStateAt((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        return state < waterStateId || state >= waterStateId + WATER_LEVELS;
     }
 
     private boolean stoodSince(long atTick, Vector3f reported) {
@@ -3442,9 +3460,8 @@ final class JavaPlaySession {
     /**
      * The Java client saying something about itself that its keys do not carry.
      *
-     * <p>Sprint and an elytra launch are acted on. The rest of this packet is a horse's jump and
-     * leaving a bed, neither of which crosses yet - and each is named once rather than dropped in
-     * silence, so a session says which of them a real player actually sends.
+     * <p>Sprint, an elytra launch and leaving a bed are acted on. The rest of this packet is a
+     * horse's jump, which does not cross yet and is named once rather than dropped in silence.
      */
     private void onJavaPlayerCommand(EntityAction action) {
         switch (action.action()) {
@@ -3457,7 +3474,68 @@ final class JavaPlaySession {
             }
             case OPEN_HORSE_INVENTORY -> openVehicleInventory();
             case START_ELYTRA_FLIGHT -> startGlide();
+            case LEAVE_BED -> leaveBed();
             default -> logUnhandled("player command " + action.action());
+        }
+    }
+
+    private final BedState bed = new BedState();
+    private static final long STANDING_UP_NANOS = TimeUnit.SECONDS.toNanos(1);
+    private volatile long gotUpAt;
+
+    private void leaveBed() {
+        if (!frontend.isOpen()) {
+            return;
+        }
+        PlayerActionPacket leave = new PlayerActionPacket();
+        leave.setRuntimeEntityId(bedrockRuntimeEntityId);
+        leave.setAction(PlayerActionType.STOP_SLEEP);
+        leave.setBlockPosition(Vector3i.ZERO);
+        leave.setResultPosition(Vector3i.ZERO);
+        leave.setFace(0);
+        frontend.sendToProxy(leave);
+    }
+
+    private void onOwnBed(BedState.Change change) {
+        if (change == BedState.Change.NONE) {
+            return;
+        }
+        Vector3i in = bed.lyingIn();
+        synchronized (positionLock) {
+            easing.cancel();
+            if (in == null) {
+                gotUpAt = System.nanoTime();
+                handshake.reseat(x, y + BEDROCK_EYE_HEIGHT, z);
+            }
+        }
+        writeBed(JAVA_ENTITY_ID, in);
+    }
+
+    private void writeBed(int entityId, Vector3i in) {
+        try {
+            channel.write(in == null ? encoder.outOfBed(entityId)
+                    : encoder.sleepingIn(entityId, in.getX(), in.getY(), in.getZ()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not say who is in a bed: " + exception);
+        }
+    }
+
+    private boolean justGotUp() {
+        long at = gotUpAt;
+        return at != 0 && System.nanoTime() - at < STANDING_UP_NANOS;
+    }
+
+    private void onBackendFinishedUsing(
+            org.cloudburstmc.protocol.bedrock.packet.CompletedUsingItemPacket packet) {
+        if (packet.getType() != org.cloudburstmc.protocol.bedrock.data.inventory.ItemUseType.EAT
+                && packet.getType() != org.cloudburstmc.protocol.bedrock.data.inventory.ItemUseType.CONSUME) {
+            return;
+        }
+        try {
+            channel.write(encoder.entityEvent(
+                    JAVA_ENTITY_ID, Java776ClientboundEncoder.ENTITY_EVENT_FINISHED_USING_ITEM));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not finish the player's meal: " + exception);
         }
     }
 
@@ -3957,6 +4035,10 @@ final class JavaPlaySession {
         }
         if (packet instanceof ChangeDimensionPacket change) {
             onBackendDimensionChange(change);
+            return;
+        }
+        if (packet instanceof org.cloudburstmc.protocol.bedrock.packet.CompletedUsingItemPacket finished) {
+            onBackendFinishedUsing(finished);
             return;
         }
         if (packet instanceof CorrectPlayerMovePredictionPacket correction) {
@@ -5570,6 +5652,7 @@ final class JavaPlaySession {
             if (!spawnAppearance.isNothing()) {
                 tracked.updateAppearance(spawnAppearance);
             }
+            tracked.bed().read(packet.getMetadata());
             // A player spawns holding something, and this is the only time it is said until they
             // change it: sendSpawn draws it.
             tracked.equip(Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND, packet.getHand());
@@ -6229,6 +6312,10 @@ final class JavaPlaySession {
             // And what it holds and wears, which the backend said once and a new body has lost.
             sendEquipment(tracked, allEquipmentSlots());
             sendMovementAttributes(tracked);
+            Vector3i lyingIn = tracked.bed().lyingIn();
+            if (lyingIn != null) {
+                writeBed(tracked.entityId(), lyingIn);
+            }
             riding.spawned(tracked);
             if (tracked.entityType() == playerEntityType) {
                 channel.write(encoder.playerSkinParts(
@@ -6340,7 +6427,8 @@ final class JavaPlaySession {
             if (packet != null) {
                 channel.write(packet);
             }
-            if (tracked.entityType() == playerEntityType && appearance.mentionsPose()) {
+            if (tracked.entityType() == playerEntityType && appearance.mentionsPose()
+                    && tracked.bed().lyingIn() == null) {
                 channel.write(encoder.entityPose(tracked.entityId(), appearance.javaPose()));
             }
             int boxId = tracked.interactionEntityId();
@@ -6499,6 +6587,11 @@ final class JavaPlaySession {
      */
     private void onBackendEntityData(SetEntityDataPacket packet) {
         onFishMoved(packet.getRuntimeEntityId(), packet.getMetadata());
+        if (packet.getRuntimeEntityId() == bedrockRuntimeEntityId) {
+            onOwnBed(bed.read(packet.getMetadata()));
+        } else {
+            onOtherBed(packet);
+        }
         BedrockEntityAppearance update = BedrockEntityAppearance.read(packet.getMetadata());
         EntityProperties changed = packet.getProperties();
         boolean hasProperties = changed != null
@@ -6553,6 +6646,30 @@ final class JavaPlaySession {
         }
         if (!update.isNothing()) {
             sendAppearance(tracked, appearance);
+        }
+    }
+
+    private void onOtherBed(SetEntityDataPacket packet) {
+        int entityId;
+        Vector3i in;
+        BedrockEntityTracker.Tracked tracked;
+        synchronized (bedrockLock) {
+            tracked = entities.byRuntimeId(packet.getRuntimeEntityId());
+            if (tracked == null || tracked.entityType() != playerEntityType
+                    || tracked.bed().read(packet.getMetadata()) == BedState.Change.NONE || !joined) {
+                return;
+            }
+            entityId = tracked.entityId();
+            in = tracked.bed().lyingIn();
+        }
+        writeBed(entityId, in);
+        if (in == null) {
+            try {
+                channel.write(encoder.entityPositionSync(entityId, tracked.x(), tracked.y(), tracked.z(),
+                        tracked.yaw(), tracked.pitch(), tracked.headYaw(), tracked.onGround()));
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not stand a player beside their bed: " + exception);
+            }
         }
     }
 
@@ -7027,7 +7144,7 @@ final class JavaPlaySession {
             }
         }
         try {
-            if (moved) {
+            if (moved && tracked.bed().lyingIn() == null) {
                 channel.write(encoder.entityPositionSync(
                         tracked.entityId(),
                         tracked.x(),
@@ -7363,6 +7480,7 @@ final class JavaPlaySession {
         double newZ = position == null ? z : position.getZ();
 
         gearSent = null;
+        bed.forget();
         channel.write(encoder.respawn(
                 new SpawnInfo(
                         dimensionTypeId,
@@ -7482,7 +7600,13 @@ final class JavaPlaySession {
             return;
         }
         Vector3f position = correction.getPosition();
-        if (position == null) {
+        if (position == null || bed.lyingIn() != null) {
+            return;
+        }
+        if (justGotUp()) {
+            gotUpAt = 0;
+            applyBackendPosition(position.getX(), BedrockFeet.fromEyes(position.getY()), position.getZ(),
+                    null, null, null, true, null, correction.isOnGround(), "got out of bed");
             return;
         }
         applyBackendPosition(
@@ -7648,6 +7772,13 @@ final class JavaPlaySession {
                                         ? newY - BedrockFeet.fromEyes(reported.getY()) : 0,
                                 newZ - reported.getZ())) {
                             correctionsEased++;
+                            if (!grounded && mayRegainSpeed()) {
+                                Vector3f went = handshake.reportedDeltaAt(atTick);
+                                if (went != null) {
+                                    easing.pushing(EasedCorrection.lostInTheAir(dx, dz,
+                                            went.getX(), went.getZ(), handshake.ticksSince(atTick)));
+                                }
+                            }
                         }
                     }
                     return;

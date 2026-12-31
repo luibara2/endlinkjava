@@ -311,6 +311,7 @@ public final class PluginTestMain {
         test("a refused break puts a player back on the ground", MovementTests::brokenGround);
         test("small corrections are eased", MovementTests::easing);
         test("enchanted gear changes how a player moves and mines", MovementTests::enchantedGear);
+        test("a sleeping player lies in the bed the backend names", MovementTests::beds);
         test("a crouching player is drawn crouching", MovementTests::crouching);
         test("a climb takes the backend along at its own speed", MovementTests::climbing);
         test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);

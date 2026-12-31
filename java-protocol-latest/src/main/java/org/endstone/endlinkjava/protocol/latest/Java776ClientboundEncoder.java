@@ -2093,6 +2093,7 @@ public final class Java776ClientboundEncoder {
 
     /** {@code EntityEvent.DEATH}: the dying animation. The sound is sent separately. */
     public static final int ENTITY_EVENT_DEATH = 3;
+    public static final int ENTITY_EVENT_FINISHED_USING_ITEM = 9;
 
     /**
      * Take Item Entity {@code 0x7c}: a stack on the ground was picked up by somebody.
@@ -2549,8 +2550,39 @@ public final class Java776ClientboundEncoder {
     private static final int POSE_SERIALIZER = 20;
     public static final int POSE_STANDING = 0;
     public static final int POSE_GLIDING = 1;
+    public static final int POSE_SLEEPING = 2;
     public static final int POSE_SWIMMING = 3;
     public static final int POSE_CROUCHING = 5;
+
+    private static final int LIVING_SLEEPING_POSITION_INDEX = 14;
+    private static final int OPTIONAL_BLOCK_POSITION_SERIALIZER = 11;
+
+    public byte[] sleepingIn(int entityId, int x, int y, int z) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(ENTITY_POSE_INDEX)
+                .writeVarInt(POSE_SERIALIZER)
+                .writeVarInt(POSE_SLEEPING)
+                .writeByte(LIVING_SLEEPING_POSITION_INDEX)
+                .writeVarInt(OPTIONAL_BLOCK_POSITION_SERIALIZER)
+                .writeBoolean(true)
+                .writeLong(blockPosition(x, y, z))
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
+    public byte[] outOfBed(int entityId) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(ENTITY_POSE_INDEX)
+                .writeVarInt(POSE_SERIALIZER)
+                .writeVarInt(POSE_STANDING)
+                .writeByte(LIVING_SLEEPING_POSITION_INDEX)
+                .writeVarInt(OPTIONAL_BLOCK_POSITION_SERIALIZER)
+                .writeBoolean(false)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
 
     public byte[] entityPose(int entityId, int pose) throws JavaProtocolException {
         requireEntityId(entityId);
