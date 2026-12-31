@@ -258,6 +258,7 @@ final class EndlinkJavaContent {
         active = empty();
         shipped = null;
         served = List.of();
+        packsUnavailable = false;
     }
 
     /**
@@ -289,6 +290,16 @@ final class EndlinkJavaContent {
     }
 
     private static volatile List<ServedPack> served = List.of();
+
+    private static volatile boolean packsUnavailable;
+
+    static boolean packsUnavailable() {
+        return packsUnavailable;
+    }
+
+    static void publishUnavailable(boolean unavailable) {
+        packsUnavailable = unavailable;
+    }
 
     /** The operator's own packs this side is serving, in the order they are pushed. */
     static List<ServedPack> served() {

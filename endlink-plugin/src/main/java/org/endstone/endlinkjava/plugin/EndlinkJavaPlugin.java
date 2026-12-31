@@ -172,6 +172,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     config.resourcePackAddress(0, ""), built.sha1(), config.resourcePackRequired());
             return;
         }
+        EndlinkJavaContent.publishUnavailable(!operatorPacks.isEmpty());
         String shippedRoute = EndlinkJavaPackServer.routeFor(built.sha1());
         java.util.Map<String, byte[]> routes = new java.util.LinkedHashMap<>();
         routes.put(shippedRoute, built.bytes());
@@ -237,6 +238,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     + pack.sha1() + ", " + pack.bytes().length + " bytes)");
         }
         EndlinkJavaContent.publishServed(published);
+        EndlinkJavaContent.publishUnavailable(published.size() < packs.size());
     }
 
     @Override

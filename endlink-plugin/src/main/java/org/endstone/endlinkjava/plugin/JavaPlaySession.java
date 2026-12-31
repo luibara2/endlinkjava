@@ -1361,16 +1361,10 @@ final class JavaPlaySession {
                 servedPacksMissing.remove(status.packId());
             } else if (status.action() == 1 || status.action() == 2 || status.action() > 4) {
                 servedPacksMissing.add(status.packId());
+                logOnce("served packs missing",
+                        "could not load a pack this proxy serves, so its items are drawn as vanilla ones");
             }
-            boolean missing = !servedPacksMissing.isEmpty();
-            if (missing != servedPackMissing) {
-                servedPackMissing = missing;
-                encoder.usePackContent(!missing);
-                logOnce("served packs missing " + missing, missing
-                        ? "could not load a pack this proxy serves, so its items are drawn as vanilla ones"
-                        : "has every pack this proxy serves again");
-                redrawItems();
-            }
+            drawWithLoadedPacks();
             return;
         }
         boolean loaded =
@@ -1396,6 +1390,15 @@ final class JavaPlaySession {
     private static final String PACKS_ARE_REQUIRED =
             "This server needs its resource packs. Set Server Resource Packs to Enabled"
                     + " for this server and join again.";
+
+    private void drawWithLoadedPacks() {
+        boolean missing = EndlinkJavaContent.packsUnavailable() || !servedPacksMissing.isEmpty();
+        if (missing != servedPackMissing) {
+            servedPackMissing = missing;
+            encoder.usePackContent(!missing);
+            redrawItems();
+        }
+    }
 
     private void redrawItems() {
         sendOpenWindows();
@@ -1451,6 +1454,7 @@ final class JavaPlaySession {
                 if (shipped != null && shipped.required()) {
                     requiredPacks.add(served.id());
                 }
+                servedPacksMissing.add(served.id());
                 channel.write(encoder.resourcePackPush(
                         served.id(),
                         served.url(),
@@ -1463,6 +1467,7 @@ final class JavaPlaySession {
                 safeLog("Could not send " + served.fileName() + ": " + exception);
             }
         }
+        drawWithLoadedPacks();
         EndlinkJavaContent.ResourcePack pack = content.resourcePack().orElse(null);
         if (pack == null || pack.url().equals(pushedResourcePackUrl)) {
             return;

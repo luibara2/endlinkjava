@@ -8772,6 +8772,8 @@ public final class PluginTestMain {
             EndlinkJavaContent.publishServed(List.of(new EndlinkJavaContent.ServedPack(
                     pack, "own.zip", "http://127.0.0.1:1/served.zip", "1".repeat(40))));
             whileJoined((acceptor, client) -> {
+                client.send(packAnswer(pack, 0), FRAME_BYTES);
+                readUntil(client, 0x12);
                 client.send(packAnswer(pack, 2), FRAME_BYTES);
                 readUntil(client, 0x12);
                 client.send(packAnswer(pack, 0), FRAME_BYTES);
