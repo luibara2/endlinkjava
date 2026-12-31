@@ -5931,6 +5931,73 @@ final class JavaPlaySession {
         }
         playSoundAt(new BedrockSounds.Sound("minecraft:entity.fishing_bobber.splash", BedrockSounds.NEUTRAL),
                 atX, atY, atZ, 0.25F, voicePitch());
+        fishParticles("bubble", atX, atY + 0.5, atZ, 0.25F, 0F, 0.25F, 0.2F, 6);
+        fishParticles("fishing", atX, atY + 0.5, atZ, 0.25F, 0F, 0.25F, 0.2F, 6);
+    }
+
+    private void onFishSign(EntityEventPacket packet) {
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked hook = entities.byRuntimeId(packet.getRuntimeEntityId());
+            if (hook != null && hook.hookOwner() != null) {
+                hook.fishSign(packet.getType());
+            }
+        }
+    }
+
+    private void onFishMoved(long runtimeEntityId, EntityDataMap metadata) {
+        if (metadata == null) {
+            return;
+        }
+        Float movedX = metadata.get(EntityDataTypes.FISH_X);
+        Float movedZ = metadata.get(EntityDataTypes.FISH_Z);
+        Float turned = metadata.get(EntityDataTypes.FISH_ANGLE);
+        if (movedX == null && movedZ == null && turned == null) {
+            return;
+        }
+        EntityEventType sign;
+        double hookX;
+        double surface;
+        double hookZ;
+        float fishX;
+        float fishZ;
+        double angle;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked hook = entities.byRuntimeId(runtimeEntityId);
+            if (!joined || hook == null || hook.hookOwner() == null) {
+                return;
+            }
+            sign = hook.takeFishSign(movedX, movedZ, turned);
+            hookX = hook.x();
+            surface = Math.floor(hook.y()) + 1.0;
+            hookZ = hook.z();
+            fishX = hook.fishX();
+            fishZ = hook.fishZ();
+            angle = Math.toRadians(hook.fishAngle());
+        }
+        if (sign == EntityEventType.FISH_HOOK_TEASE) {
+            fishParticles("splash", fishX, surface, fishZ, 0.1F, 0F, 0.1F, 0F,
+                    2 + ThreadLocalRandom.current().nextInt(2));
+        } else if (sign == EntityEventType.FISH_HOOK_POSITION) {
+            double atX = hookX + fishX;
+            double atZ = hookZ + fishZ;
+            float alongX = (float) Math.sin(angle);
+            float alongZ = (float) Math.cos(angle);
+            if (ThreadLocalRandom.current().nextFloat() < 0.15F) {
+                fishParticles("bubble", atX, surface - 0.1, atZ, alongX, 0.1F, alongZ, 0F, 1);
+            }
+            fishParticles("fishing", atX, surface, atZ, alongZ * 0.04F, 0.01F, -alongX * 0.04F, 1F, 0);
+            fishParticles("fishing", atX, surface, atZ, -alongZ * 0.04F, 0.01F, alongX * 0.04F, 1F, 0);
+        }
+    }
+
+    private void fishParticles(String name, double x, double y, double z,
+            float spreadX, float spreadY, float spreadZ, float speed, int count) {
+        try {
+            channel.write(encoder.levelParticles(Java776ClientboundEncoder.Particle.of(name),
+                    x, y, z, spreadX, spreadY, spreadZ, speed, count));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw a fish: " + exception);
+        }
     }
 
     private void settleFishBites() throws IOException {
@@ -6280,6 +6347,7 @@ final class JavaPlaySession {
      * that turned every flag off. What is accumulated on the tracked entity is what is sent.
      */
     private void onBackendEntityData(SetEntityDataPacket packet) {
+        onFishMoved(packet.getRuntimeEntityId(), packet.getMetadata());
         BedrockEntityAppearance update = BedrockEntityAppearance.read(packet.getMetadata());
         EntityProperties changed = packet.getProperties();
         boolean hasProperties = changed != null
@@ -12226,6 +12294,10 @@ final class JavaPlaySession {
         logOnce("entity event " + type, "saw the backend's entity event " + type);
         if (type == EntityEventType.FISH_HOOK_TIME) {
             onFishBite(packet);
+            return;
+        }
+        if (type == EntityEventType.FISH_HOOK_POSITION || type == EntityEventType.FISH_HOOK_TEASE) {
+            onFishSign(packet);
             return;
         }
         if (type != EntityEventType.HURT && type != EntityEventType.DEATH) {

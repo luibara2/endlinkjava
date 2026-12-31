@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Fixed
-- Fishing. The bobber and its line are visible, for your own rod and other players', and the bobber dips with a splash when a fish bites.
+- Fishing. The bobber and its line are visible, for your own rod and other players', the trail of a fish swimming to the bobber can be seen, and the bobber dips with a splash when it bites.
 - A Java player whom the server allows neither to build nor to mine (visitors, protected areas) no longer sees blocks break and come back: the client is in adventure mode there.
 - Swimming, sinking and wading in water, and moving in lava. Java players fell through any water that was there when the area loaded as if it was air, and the server pulled them back all the time.
 - Ladders. The server climbed ahead of a Java player and pulled them up about every second and a half.

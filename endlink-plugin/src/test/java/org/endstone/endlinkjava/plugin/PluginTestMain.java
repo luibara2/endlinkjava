@@ -8738,6 +8738,13 @@ public final class PluginTestMain {
             acceptor.transport.get().sendToFrontend(entityAt("minecraft:fishing_hook", 903L, 901L));
             equal(pig, spawnedEntity(client)[1], "another angler's bobber names that angler");
 
+            sendFishSign(acceptor, 902L,
+                    org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.FISH_HOOK_TEASE, 7.5F, 9.5F, null);
+            checkFishParticles(client, 7.5, 9.5, "a splash stands where the backend put it");
+            sendFishSign(acceptor, 902L,
+                    org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.FISH_HOOK_POSITION, 1.5F, -0.5F, 90F);
+            checkFishParticles(client, 5.0, 3.0, "an approaching fish is counted from the bobber");
+
             EntityEventPacket bite = new EntityEventPacket();
             bite.setType(org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType.FISH_HOOK_TIME);
             bite.setRuntimeEntityId(902L);
@@ -8751,6 +8758,32 @@ public final class PluginTestMain {
             client.send(teleportConfirm(1), FRAME_BYTES);
             readBite(client, own[0], false);
         });
+    }
+
+    private static void sendFishSign(RecordingAcceptor acceptor, long bobber,
+            org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType sign, float x, float z, Float angle) {
+        EntityEventPacket event = new EntityEventPacket();
+        event.setType(sign);
+        event.setRuntimeEntityId(bobber);
+        acceptor.transport.get().sendToFrontend(event);
+        var data = new org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket();
+        data.setRuntimeEntityId(bobber);
+        data.getMetadata().putType(org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.FISH_X, x);
+        data.getMetadata().putType(org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.FISH_Z, z);
+        if (angle != null) {
+            data.getMetadata().putType(
+                    org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes.FISH_ANGLE, angle);
+        }
+        acceptor.transport.get().sendToFrontend(data);
+    }
+
+    private static void checkFishParticles(Client client, double x, double z, String detail) throws Exception {
+        JavaPacketReader particles = new JavaPacketReader(readUntil(client, 0x2f));
+        particles.readBoolean();
+        particles.readBoolean();
+        equal(x, particles.readDouble(), detail);
+        particles.readDouble();
+        equal(z, particles.readDouble(), detail);
     }
 
     private static AddEntityPacket entityAt(String identifier, long id, Long owner) {

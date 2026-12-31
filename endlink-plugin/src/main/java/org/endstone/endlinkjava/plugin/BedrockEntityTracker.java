@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityEventType;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemStack;
 
 /**
@@ -93,6 +94,10 @@ final class BedrockEntityTracker {
         private Long hookOwner;
         private long biteEndsAtNanos;
         private boolean biting;
+        private EntityEventType fishSign;
+        private float fishX;
+        private float fishZ;
+        private float fishAngle;
         private double x;
         private double y;
         private double z;
@@ -346,6 +351,31 @@ final class BedrockEntityTracker {
 
         Long hookOwner() {
             return hookOwner;
+        }
+
+        void fishSign(EntityEventType sign) {
+            fishSign = sign;
+        }
+
+        EntityEventType takeFishSign(Float x, Float z, Float angle) {
+            fishX = x == null ? fishX : x;
+            fishZ = z == null ? fishZ : z;
+            fishAngle = angle == null ? fishAngle : angle;
+            EntityEventType sign = fishSign;
+            fishSign = null;
+            return sign;
+        }
+
+        float fishX() {
+            return fishX;
+        }
+
+        float fishZ() {
+            return fishZ;
+        }
+
+        float fishAngle() {
+            return fishAngle;
         }
 
         void bite(long endsAtNanos) {
