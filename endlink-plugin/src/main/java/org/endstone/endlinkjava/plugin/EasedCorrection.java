@@ -29,6 +29,10 @@ final class EasedCorrection {
     static final int AIR_REST = 7;
     static final int WATER_REST = 10;
     static final double KNOCK = 1.0;
+    static final double CLIMBED = 0.9;
+    private static final double FLYING = 0.5;
+    private static final double STOPPED_SHARE = 0.25;
+    private static final double LEFT_BEHIND = 1.0;
     private static final double DEEP = 0.3;
     private static final double MOST_GLIDE = 0.3;
 
@@ -56,14 +60,23 @@ final class EasedCorrection {
     }
 
     static Push lostInTheAir(double backendX, double backendZ, double clientX, double clientZ, long ticksSince) {
-        double x = backendX - clientX * AIR_DRAG;
-        double z = backendZ - clientZ * AIR_DRAG;
+        double x = onward(backendX - clientX * AIR_DRAG, backendX);
+        double z = onward(backendZ - clientZ * AIR_DRAG, backendZ);
         double size = Math.hypot(x, z);
         if (size < LEAST_PUSH || size > MOST_PUSH) {
             return Push.NONE;
         }
         double kept = Math.pow(AIR_DRAG, Math.max(0, ticksSince));
         return new Push(x * kept, z * kept);
+    }
+
+    private static double onward(double change, double backend) {
+        return change * backend > 0 ? change : 0;
+    }
+
+    static boolean stopped(double off, double backend, double client) {
+        return Math.abs(client) > FLYING && Math.abs(backend) < Math.abs(client) * STOPPED_SHARE
+                && off * client < 0 && Math.abs(off) > LEFT_BEHIND;
     }
 
     Step agreed(double x, double z, long atTick, boolean inStep) {

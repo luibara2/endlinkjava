@@ -200,6 +200,13 @@ final class MovementTests {
         check(lost.x() == 0 && Math.abs(lost.z() - (0.2353 - 0.16 * 0.91) * 0.91) < 1e-9, "speed lost at a corner comes back");
         check(EasedCorrection.lostInTheAir(0, 0.15, 0, 0.16, 0) == EasedCorrection.Push.NONE, "rounding is not lost speed");
         check(EasedCorrection.lostInTheAir(0, 0.9, 0, 0.1, 0) == EasedCorrection.Push.NONE, "and a launch is not either");
+        check(EasedCorrection.lostInTheAir(0, 0.17, -0.33, 0.31, 1) == EasedCorrection.Push.NONE,
+                "a player who climbs a block is not pushed off it");
+        check(EasedCorrection.stopped(-1.88, 0, 1.17) && EasedCorrection.stopped(4.38, -0.1, -2.36),
+                "a throw that ended at a wall on the backend");
+        check(!EasedCorrection.stopped(-1.84, 0.68, 0.93) && !EasedCorrection.stopped(1.88, 0, 1.17)
+                && !EasedCorrection.stopped(-0.6, 0, 1.17) && !EasedCorrection.stopped(-1.88, 0, 0.28),
+                "but not one that flies on, is ahead, is close or is a walk");
         easing.begin(1, 0, 0);
         easing.pushing(lost);
         EasedCorrection glide = new EasedCorrection();

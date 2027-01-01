@@ -7831,7 +7831,21 @@ final class JavaPlaySession {
             if (!unconditional) {
                 correctionsSeen++;
                 matchLaunch(launchMatch.backendSays(dx, dy, dz, handshake.inputTick()));
-                if (atTick != null && (easing.active() || easing.resting(atTick))) {
+                boolean stoppedX = false;
+                boolean stoppedZ = false;
+                boolean above = false;
+                if (reported != null) {
+                    Vector3f went = handshake.reportedDeltaAt(atTick);
+                    if (went != null && !knockedOnly && beingLaunched()) {
+                        stoppedX = EasedCorrection.stopped(newX - reported.getX(), dx, went.getX());
+                        stoppedZ = EasedCorrection.stopped(newZ - reported.getZ(), dz, went.getZ());
+                    }
+                    above = grounded && stoodSince(atTick, reported)
+                            && newY - BedrockFeet.fromEyes(reported.getY()) > EasedCorrection.CLIMBED;
+                }
+                boolean stopped = stoppedX || stoppedZ;
+                if (atTick != null && !stopped
+                        && (easing.active() || easing.resting(atTick) && !above)) {
                     correctionsTooSoon++;
                     return;
                 }
@@ -7840,9 +7854,9 @@ final class JavaPlaySession {
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
                         + scalingSpeed(dx, dy, dz) * CORRECTION_DIVERGENCE_TICKS;
                 worstToleranceApplied = Math.max(worstToleranceApplied, tolerance);
-                if (apart <= tolerance || reported != null && EasedCorrection.bearable(
+                if (!stopped && (apart <= tolerance || reported != null && EasedCorrection.bearable(
                         newX - reported.getX(), newY - BedrockFeet.fromEyes(reported.getY()),
-                        newZ - reported.getZ(), tolerance)) {
+                        newZ - reported.getZ(), tolerance))) {
                     correctionsInsideTolerance++;
                     if (reported != null && EASE_CORRECTIONS && !beingLaunched()
                             && pendingTeleportId == NO_TELEPORT) {
@@ -7871,7 +7885,7 @@ final class JavaPlaySession {
                         return;
                     }
                 }
-                if (beingLaunched()) {
+                if (!stopped && beingLaunched()) {
                     // The plate threw them and the backend applied it first. See LAUNCH_SETTLE_MILLIS.
                     correctionsMidLaunch++;
                     return;
@@ -7882,6 +7896,12 @@ final class JavaPlaySession {
                     return;
                 }
                 correctionsObeyed++;
+                if (stoppedX) {
+                    replayX = 0;
+                }
+                if (stoppedZ) {
+                    replayZ = 0;
+                }
             }
             lastCorrectionAt = System.nanoTime();
             detail = String.format(

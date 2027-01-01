@@ -7,6 +7,8 @@
 - The Java server list shows the same player count and limit as the Bedrock one: everybody on the proxy, and Endlink's `maxPlayers`.
 
 ### Fixed
+- Launch plates in front of a wall. Where the server's player hit the wall and the Java player flew past it, they were only put back after the flight, about ten blocks later. Now they are put back at once.
+- Climbing a block. The speed a player gets back after a corner could push them off the block they were jumping onto, and being a block lower than the server was noticed late.
 - Standing still for good after changing servers. A server that holds its players in place, such as a waiting room, left the Java player unable to walk or jump on the next one until they rejoined.
 - Beds. A Java player who sleeps lies in the bed, sees the sleep screen and can leave it. Before, they stood beside the bed while the server had them asleep in it.
 - Eating and drinking with the button held. The client chewed the first bite forever, because it was never told that the server had finished it.
