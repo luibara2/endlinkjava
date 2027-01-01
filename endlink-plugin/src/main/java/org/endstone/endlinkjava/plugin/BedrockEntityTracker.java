@@ -461,6 +461,7 @@ final class BedrockEntityTracker {
         float scale = 1.0F;
         boolean baby;
         boolean saddled;
+        boolean flower;
         final Map<Integer, org.endstone.endlinkjava.protocol.latest.EntityField> looks = new HashMap<>();
         float speed = -1F;
         float jumpStrength = -1F;

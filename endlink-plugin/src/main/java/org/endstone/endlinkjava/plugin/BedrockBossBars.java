@@ -8,10 +8,13 @@ import org.cloudburstmc.protocol.bedrock.packet.BossEventPacket;
 import org.endstone.endlinkjava.protocol.latest.Java776Text;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The boss bars a backend has drawn, held as a Java client needs to be told them.
@@ -62,6 +65,9 @@ final class BedrockBossBars {
      */
     static final int MAX_BARS = 32;
 
+    private static final Pattern MOB_NAME = Pattern.compile("%?entity\\.([a-z_]+)\\.name");
+    private static final String RAID = "%raid.name";
+
     /** What one backend boss-bar packet asks the Java client to do. */
     interface Change {
     }
@@ -87,6 +93,7 @@ final class BedrockBossBars {
     }
 
     private final Map<Long, Bar> bars = new LinkedHashMap<>();
+    private final Map<Long, String> titles = new HashMap<>();
 
     /**
      * Reads one backend packet and says what the Java client should be told.
@@ -126,6 +133,13 @@ final class BedrockBossBars {
                 javaColour(packet.getColor()),
                 javaOverlay(packet.getOverlay()));
         bars.put(id, bar);
+        String title = String.valueOf(packet.getTitle());
+        boolean renamed = !title.equals(titles.put(id, title));
+        if (existing != null && !renamed && existing.colour() == bar.colour()
+                && existing.overlay() == bar.overlay()) {
+            return existing.progress() == bar.progress() ? List.of()
+                    : List.of(new BarProgress(barId, bar.progress()));
+        }
         List<Change> changes = new ArrayList<>(2);
         if (existing != null) {
             // Java keeps a bar it has already been shown and ignores a second add for it, so the
@@ -137,7 +151,8 @@ final class BedrockBossBars {
         return changes;
     }
 
-    private List<Change> remove(long id) {
+    List<Change> remove(long id) {
+        titles.remove(id);
         Bar bar = bars.remove(id);
         return bar == null ? List.of() : List.of(new BarRemoved(bar.barId()));
     }
@@ -157,6 +172,7 @@ final class BedrockBossBars {
         if (bar == null) {
             return List.of();
         }
+        titles.put(id, String.valueOf(title));
         Java776Text name = titleOf(title);
         bars.put(id, new Bar(bar.barId(), name, bar.progress(), bar.colour(), bar.overlay()));
         return List.of(new BarName(bar.barId(), name));
@@ -195,6 +211,7 @@ final class BedrockBossBars {
             changes.add(new BarRemoved(bar.barId()));
         }
         bars.clear();
+        titles.clear();
         return changes;
     }
 
@@ -234,6 +251,17 @@ final class BedrockBossBars {
     }
 
     private static Java776Text titleOf(String title) {
-        return BedrockChatText.convert(title == null ? "" : title, "");
+        String text = title == null ? "" : title;
+        Matcher mob = MOB_NAME.matcher(text);
+        if (mob.matches()) {
+            String type = BedrockEntityTypes.javaIdentifier("minecraft:" + mob.group(1));
+            if (type != null) {
+                return Java776Text.translatable("entity." + type.replace(':', '.'), List.of());
+            }
+        }
+        if (RAID.equals(text)) {
+            return Java776Text.translatable("event.minecraft.raid", List.of());
+        }
+        return BedrockChatText.convert(text, "");
     }
 }

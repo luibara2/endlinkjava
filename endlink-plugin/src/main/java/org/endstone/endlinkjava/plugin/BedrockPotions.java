@@ -27,13 +27,15 @@ final class BedrockPotions {
             0xffc700, 0xffc700, 0xffc700, 0x484d48, 0x484d48, 0x59c106, 0xf3cfb9, 0xf3cfb9,
             0xbdc9ff, 0x78695a, 0x99ffa3, 0x8c9b8c};
 
+    private static final int OPAQUE = 0xff000000;
+
     private BedrockPotions() {
     }
 
     static int arrowColour(int display) {
         int variant = display - 1;
         return variant >= 0 && variant < JAVA_POTIONS.length && JAVA_POTIONS[variant] >= 0
-                ? COLOURS[JAVA_POTIONS[variant]] : -1;
+                ? OPAQUE | COLOURS[JAVA_POTIONS[variant]] : -1;
     }
 
     static ItemExtra extra(String identifier, int damage) {

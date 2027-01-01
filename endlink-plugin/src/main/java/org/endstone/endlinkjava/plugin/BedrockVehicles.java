@@ -12,7 +12,7 @@ import java.util.Set;
 
 final class BedrockVehicles {
     private static final List<String> BOAT_WOODS = List.of("oak", "spruce", "birch", "jungle",
-            "acacia", "dark_oak", "mangrove", "bamboo", "cherry", "pale_oak");
+            "acacia", "dark_oak", "mangrove", "bamboo", "cherry", "pale_oak", "poplar");
     private static final double BOAT_HEIGHT_OFFSET = 0.375;
     private static final double MINECART_HEIGHT_OFFSET = 0.35;
     private static final float BOAT_YAW_OFFSET = 90F;
@@ -51,6 +51,29 @@ final class BedrockVehicles {
         String wood = BOAT_WOODS.get(index);
         String kind = "bamboo".equals(wood) ? "raft" : "boat";
         return "minecraft:" + wood + (chest ? "_chest_" : "_") + kind;
+    }
+
+    static double exitLift(BedrockEntityTracker.Tracked vehicle) {
+        if (BedrockRiding.CUSHION.equals(vehicle.backendIdentifier())
+                || BedrockRiding.CUSHION.equals(vehicle.javaIdentifier())) {
+            return 0.3;
+        }
+        if (isBoat(vehicle.javaIdentifier())) {
+            return 0.7;
+        }
+        if (vehicle.backendIdentifier() != null) {
+            return 0.6;
+        }
+        return "minecraft:happy_ghast".equals(vehicle.javaIdentifier()) ? 4.1 : 0.1;
+    }
+
+    static boolean movesRiderOut(BedrockEntityTracker.Tracked vehicle) {
+        return vehicle.backendIdentifier() == null || isBoat(vehicle.javaIdentifier())
+                || BedrockRiding.CUSHION.equals(vehicle.backendIdentifier());
+    }
+
+    static String olderBoat(String javaIdentifier) {
+        return javaIdentifier.replace(":poplar_", ":birch_");
     }
 
     static boolean isBoat(String javaIdentifier) {

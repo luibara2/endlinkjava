@@ -18,7 +18,9 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntUnaryOperator;
+import java.util.function.LongToIntFunction;
 
 final class BedrockMobLooks {
     private static final List<EntityDataType<? extends Number>> NUMBERS = List.of(
@@ -26,15 +28,35 @@ final class BedrockMobLooks {
             EntityDataTypes.COLOR_2, EntityDataTypes.TRADE_TIER, EntityDataTypes.GOAT_HORN_COUNT,
             EntityDataTypes.SHULKER_ATTACH_FACE, EntityDataTypes.SHULKER_PEEK_AMOUNT,
             EntityDataTypes.WITHER_INVULNERABLE_TICKS, EntityDataTypes.AUX_VALUE_DATA,
-            EntityDataTypes.CUSTOM_DISPLAY);
+            EntityDataTypes.CUSTOM_DISPLAY, EntityDataTypes.TARGET_EID,
+            EntityDataTypes.EVOKER_SPELL_CASTING_COLOR);
     private static final List<EntityFlag> FLAGS = List.of(
             EntityFlag.SHEARED, EntityFlag.TAMED, EntityFlag.SITTING, EntityFlag.ANGRY,
             EntityFlag.POWERED, EntityFlag.IGNITED, EntityFlag.SHAKING, EntityFlag.CHESTED,
             EntityFlag.RESTING, EntityFlag.CHARGING, EntityFlag.CHARGED, EntityFlag.SLEEPING,
-            EntityFlag.PLAYING_DEAD, EntityFlag.ON_FIRE);
+            EntityFlag.PLAYING_DEAD, EntityFlag.ON_FIRE, EntityFlag.DANCING, EntityFlag.CELEBRATING,
+            EntityFlag.CELEBRATING_SPECIAL, EntityFlag.USING_ITEM, EntityFlag.STANDING,
+            EntityFlag.MOVING, EntityFlag.CASTING);
+    @SuppressWarnings("deprecation")
+    private static final List<EntityFlag> SNIFFER_STATES = List.of(EntityFlag.FEELING_HAPPY,
+            EntityFlag.SCENTING, EntityFlag.SNIFFING, EntityFlag.SEARCHING, EntityFlag.DIGGING,
+            EntityFlag.RISING);
+    private static final Set<String> ARMED = Set.of("minecraft:zombie", "minecraft:husk",
+            "minecraft:drowned", "minecraft:zombie_villager", "minecraft:zombified_piglin",
+            "minecraft:skeleton", "minecraft:stray", "minecraft:bogged", "minecraft:parched",
+            "minecraft:wither_skeleton", "minecraft:vindicator", "minecraft:illusioner",
+            "minecraft:piglin", "minecraft:piglin_brute");
+    private static final int AGGRESSIVE = 0x04;
+    private static final Map<Integer, Integer> SPELLS = Map.of(
+            0xFFB3B3CC, 1, 0xFF664D59, 2, 0xFFB38033, 3);
+    private static final int FANGS = 2;
+    private static final String[] DYES = {"black", "red", "green", "brown", "blue", "purple", "cyan",
+            "light_gray", "gray", "pink", "lime", "yellow", "light_blue", "magenta", "orange", "white"};
 
     @SuppressWarnings("deprecation")
     private static final EntityDataType<BlockDefinition> CARRIED = EntityDataTypes.CARRY_BLOCK_STATE;
+
+    private Integer held;
 
     private static final int SHEARED = 0x10;
     private static final int PUMPKIN = 0x10;
@@ -63,7 +85,7 @@ final class BedrockMobLooks {
     private static final String[] CLIMATES = {"temperate", "warm", "cold"};
     private static final String[] NAUTILUSES = {"temperate", "warm"};
 
-    private final Map<EntityDataType<?>, Integer> numbers = new HashMap<>();
+    private final Map<EntityDataType<?>, Long> numbers = new HashMap<>();
     private final Map<EntityFlag, Boolean> flags = new EnumMap<>(EntityFlag.class);
 
     boolean absorb(EntityDataMap metadata) {
@@ -74,15 +96,27 @@ final class BedrockMobLooks {
         for (EntityDataType<? extends Number> type : NUMBERS) {
             Number value = metadata.get(type);
             if (value != null) {
-                changed |= !Integer.valueOf(value.intValue()).equals(numbers.put(type, value.intValue()));
+                changed |= !Long.valueOf(value.longValue()).equals(numbers.put(type, value.longValue()));
             }
         }
         BlockDefinition carried = metadata.get(CARRIED);
         if (carried != null) {
-            changed |= !Integer.valueOf(carried.getRuntimeId()).equals(
-                    numbers.put(CARRIED, carried.getRuntimeId()));
+            changed |= !Long.valueOf(carried.getRuntimeId()).equals(
+                    numbers.put(CARRIED, (long) carried.getRuntimeId()));
         }
-        for (EntityFlag flag : FLAGS) {
+        changed |= absorb(FLAGS, metadata);
+        return absorb(SNIFFER_STATES, metadata) || changed;
+    }
+
+    boolean hold(Integer block) {
+        boolean changed = !java.util.Objects.equals(held, block);
+        held = block;
+        return changed;
+    }
+
+    private boolean absorb(List<EntityFlag> wanted, EntityDataMap metadata) {
+        boolean changed = false;
+        for (EntityFlag flag : wanted) {
             if (metadata.isFlagPresent(flag)) {
                 Boolean value = metadata.getFlag(flag);
                 changed |= !value.equals(flags.put(flag, value));
@@ -92,7 +126,17 @@ final class BedrockMobLooks {
     }
 
     int number(EntityDataType<?> type, int otherwise) {
+        return (int) target(type, otherwise);
+    }
+
+    private long target(EntityDataType<?> type, long otherwise) {
         return numbers.getOrDefault(type, otherwise);
+    }
+
+    static String cushionWool(EntityDataMap metadata) {
+        Integer variant = metadata == null ? null : metadata.get(EntityDataTypes.VARIANT);
+        return "minecraft:" + DYES[within(variant == null ? DYES.length - 1 : variant,
+                DYES.length - 1)] + "_wool";
     }
 
     private int number(EntityDataType<?> type) {
@@ -104,8 +148,13 @@ final class BedrockMobLooks {
     }
 
     List<EntityField> fields(String type, String bedrockType, Map<String, Number> properties,
-            Java776ConfigurationCatalog catalog, boolean laterZombies, IntUnaryOperator javaBlock) {
+            Java776ConfigurationCatalog catalog, boolean laterZombies, IntUnaryOperator javaBlock,
+            LongToIntFunction javaEntity) {
         List<EntityField> fields = new ArrayList<>(5);
+        long enemy = target(EntityDataTypes.TARGET_EID, 0);
+        if (ARMED.contains(type)) {
+            bits(fields, 15, enemy != 0 || flag(EntityFlag.ANGRY) ? AGGRESSIVE : 0);
+        }
         int variant = number(EntityDataTypes.VARIANT);
         switch (type) {
             case "minecraft:sheep" -> bits(fields, 18, number(EntityDataTypes.COLOR) & 0x0f
@@ -202,12 +251,48 @@ final class BedrockMobLooks {
             }
             case "minecraft:bogged" -> fields.add(EntityField.of(16, flag(EntityFlag.SHEARED)));
             case "minecraft:snow_golem" -> bits(fields, 16, flag(EntityFlag.SHEARED) ? 0 : PUMPKIN);
-            case "minecraft:copper_golem" -> fields.add(new EntityField(16,
-                    Kind.WEATHERING_COPPER_STATE,
-                    within(property(properties, "minecraft:oxidation_level"), 3)));
+            case "minecraft:copper_golem" -> {
+                fields.add(new EntityField(16, Kind.WEATHERING_COPPER_STATE,
+                        within(property(properties, "minecraft:oxidation_level"), 3)));
+                fields.add(new EntityField(17, Kind.COPPER_GOLEM_STATE,
+                        within(property(properties, "minecraft:chest_interaction"), 4)));
+            }
+            case "minecraft:piglin" -> {
+                fields.add(EntityField.of(18, flag(EntityFlag.USING_ITEM)));
+                fields.add(EntityField.of(19, flag(EntityFlag.DANCING)
+                        || flag(EntityFlag.CELEBRATING_SPECIAL)));
+            }
+            case "minecraft:pillager" -> {
+                fields.add(EntityField.of(16, flag(EntityFlag.CELEBRATING)));
+                fields.add(EntityField.of(17, flag(EntityFlag.USING_ITEM)));
+            }
+            case "minecraft:vindicator" -> fields.add(EntityField.of(16, flag(EntityFlag.CELEBRATING)));
+            case "minecraft:evoker", "minecraft:illusioner" -> {
+                fields.add(EntityField.of(16, flag(EntityFlag.CELEBRATING)));
+                bits(fields, 17, flag(EntityFlag.CASTING) ? SPELLS.getOrDefault(
+                        number(EntityDataTypes.EVOKER_SPELL_CASTING_COLOR), FANGS) : 0);
+            }
+            case "minecraft:witch" -> fields.add(EntityField.of(17, flag(EntityFlag.USING_ITEM)));
+            case "minecraft:guardian", "minecraft:elder_guardian" -> {
+                fields.add(EntityField.of(16, flag(EntityFlag.MOVING)));
+                integer(fields, 17, enemy == 0 ? 0 : javaEntity.applyAsInt(enemy));
+            }
+            case "minecraft:polar_bear" -> fields.add(EntityField.of(18, flag(EntityFlag.STANDING)));
+            case "minecraft:ghast" -> fields.add(EntityField.of(16, flag(EntityFlag.CHARGED)
+                    || flag(EntityFlag.CHARGING)));
+            case "minecraft:allay" -> fields.add(EntityField.of(16, flag(EntityFlag.DANCING)));
+            case "minecraft:sniffer" -> {
+                int state = 0;
+                for (int index = 0; index < SNIFFER_STATES.size(); index++) {
+                    if (flag(SNIFFER_STATES.get(index))) {
+                        state = index + 1;
+                    }
+                }
+                fields.add(new EntityField(18, Kind.SNIFFER_STATE, state));
+            }
             case "minecraft:enderman" -> {
-                int state = numbers.containsKey(CARRIED)
-                        ? javaBlock.applyAsInt(number(CARRIED)) : 0;
+                int state = held != null ? javaBlock.applyAsInt(held)
+                        : numbers.containsKey(CARRIED) ? javaBlock.applyAsInt(number(CARRIED)) : 0;
                 fields.add(new EntityField(16, Kind.OPTIONAL_BLOCK_STATE, Math.max(0, state)));
                 fields.add(EntityField.of(17, flag(EntityFlag.ANGRY)));
             }

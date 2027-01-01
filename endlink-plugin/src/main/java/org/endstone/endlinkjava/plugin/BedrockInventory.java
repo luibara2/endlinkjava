@@ -510,6 +510,9 @@ final class BedrockInventory implements JavaWindow {
         if (laterItems.test(identifier)) {
             return identifier;
         }
+        if (identifier.equals("minecraft:poplar_boat") || identifier.equals("minecraft:poplar_chest_boat")) {
+            return identifier.replace("poplar", "birch");
+        }
         return identifier.startsWith("minecraft:") && identifier.endsWith(CUSHION)
                 ? identifier.substring(0, identifier.length() - CUSHION.length()) + "_carpet" : null;
     }

@@ -320,6 +320,7 @@ public final class PluginTestMain {
         test("cats, rabbits and babies keep their Java size", MobLooksTests::sizes);
         test("dyed and trimmed armour keeps its colours", MobLooksTests::armour);
         test("items newer than the oldest client are drawn by those that have them", MobLooksTests::laterItems);
+        test("mobs dance, aim, cast and stand up, and bosses have a name", MobLooksTests::states);
         test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
@@ -10870,12 +10871,35 @@ public final class PluginTestMain {
         riding.decorate(input);
         check(input.getInputData().contains(PlayerAuthInputData.UP_LEFT) && input.getMotion().getX() > 0,
                 "and the backend's boat is steered back to this one's heading");
+        drawn.setBackendIdentifier("minecraft:boat");
+        riding.space((x, y, z) -> y < 66 || x > 9);
         riding.sneak(true);
+        check(((InteractPacket) toBackend.get(0)).getMousePosition().distance(
+                Vector3f.from(riding.seat()[0] + 1.3, riding.seat()[1] + 0.01 + 1.62, 5)) < 0.01,
+                "under a ceiling the player gets out beside the boat");
+        toBackend.clear();
+        riding.sneak(false);
+        riding.space((x, y, z) -> true);
+        riding.sneak(true);
+        check(((InteractPacket) toBackend.get(0)).getMousePosition().distance(
+                Vector3f.from(riding.seat()[0], riding.seat()[1] + 0.7 + 1.62, 5)) < 0.01,
+                "the backend is told where the player's eyes end up");
+        riding.drive(8.5, 64, 5, 90F, 0F, false);
+        input = new PlayerAuthInputPacket();
+        riding.decorate(input);
+        check(!input.getInputData().contains(PlayerAuthInputData.IN_CLIENT_PREDICTED_IN_VEHICLE),
+                "who is getting out drives no more");
         check(toBackend.size() == 1
                 && ((InteractPacket) toBackend.get(0)).getAction() == InteractPacket.Action.LEAVE_VEHICLE,
                 "sneaking leaves the boat");
         check(riding.link(List.of(link(200, 100, EntityLinkData.Type.REMOVE))) && !riding.mounted(),
                 "dismounted");
+        check(riding.takeExit()[1] > 64.5 && riding.takeExit() == null, "on top of the boat, once");
+        riding.link(List.of(link(200, 100, EntityLinkData.Type.RIDER)));
+        riding.sneak(false);
+        riding.sneak(true);
+        riding.clear();
+        check(riding.takeExit() == null && !riding.mounted(), "a server switch forgets the way out");
 
         org.endstone.endlinkjava.protocol.latest.Java776Facts facts =
                 org.endstone.endlinkjava.protocol.latest.Java776Facts.load();

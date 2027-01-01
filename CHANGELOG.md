@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
+
+**Mobs have their real colours, moving matches the server, and beds, fishing and boats work.**
 
 ### Added
 - Web addresses in chat and in menus open when a Java player clicks them.
@@ -11,7 +13,12 @@
 - What mobs show about themselves: sheared sheep, bogged and snow golems, charged and swelling creepers, angry wolves and bees, pollen, sitting pets, horns, puffed pufferfish, rolled up armadillos, cold striders, chests on donkeys and llamas, blocks carried by endermen, shulkers opening, and the size of slimes and magma cubes.
 - Falling sand, gravel, concrete powder and anvils were invisible while they fell.
 - Dyed leather armour, armour trims, tipped arrows and thrown potions had no colour.
-- Cushions were armour stands. Clients from 26.3 on, which have cushions, now draw them in their colour. In the hand and in menus, cushions and other items newer than 26.2 were sheets of paper.
+- Cushions were armour stands. They now have their colour, and players can sit on them and break them. Java 26.2, which has no cushions, shows a flat block of wool. In the hand and in menus, cushions and other items newer than 26.2 were sheets of paper.
+- What mobs do: piglins and allays dance, guardians aim their beam, pillagers load their crossbow, illagers and evokers raise their arms, polar bears stand up, and sniffers sniff and dig.
+- The block a sulfur cube swallowed, the one an enderman carries and the flower on a copper golem were missing.
+- Poplar boats were oak boats. Java 26.2, which has no poplar, shows birch.
+- The wither's boss bar showed `entity.wither.name`, started again every second and stayed on the screen after the wither was gone.
+- Standing up from a cushion, or leaving a boat or a minecart on land, left the player one block deep in the ground. After a boat the server even had them deeper, and they suffocated there.
 - Cats, rabbits, pufferfish, tropical fish and many baby animals were drawn in the wrong size.
 - Launch plates in front of a wall. Where the server's player hit the wall and the Java player flew past it, they were only put back after the flight, about ten blocks later. Now they are put back at once.
 - Ladders and vines while moving sideways. The server climbed almost twice as fast as the Java player and pulled them up by three blocks every two seconds.

@@ -22,7 +22,9 @@ public record EntityField(int index, Kind kind, long... values) {
         PIG_VARIANT(28, "minecraft:pig_variant"),
         CHICKEN_VARIANT(30, "minecraft:chicken_variant"),
         ZOMBIE_NAUTILUS_VARIANT(32, "minecraft:zombie_nautilus_variant"),
+        SNIFFER_STATE(35, null),
         ARMADILLO_STATE(36, null),
+        COPPER_GOLEM_STATE(37, null),
         WEATHERING_COPPER_STATE(38, null),
         DYE_COLOR(43, null);
 

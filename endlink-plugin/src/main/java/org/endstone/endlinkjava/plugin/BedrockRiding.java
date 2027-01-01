@@ -31,6 +31,7 @@ final class BedrockRiding {
         void write(byte[] packet) throws IOException;
     }
 
+    static final String CUSHION = "minecraft:cushion";
     private static final int DRIVING_TIMEOUT_TICKS = 5;
     private static final int HISTORY = 64;
     private static final double CORRECTION_TOLERANCE = 0.5;
@@ -86,6 +87,68 @@ final class BedrockRiding {
         this.logger = logger;
     }
 
+    interface Space {
+        boolean free(int x, int y, int z);
+    }
+
+    private static final double HALF_WIDTH = 0.3;
+    private static final double HEIGHT = 1.8;
+    private static final double[][] BESIDE = {{1.3, 0}, {-1.3, 0}, {0, 1.3}, {0, -1.3}};
+    private Space space = (x, y, z) -> true;
+    private double[] chosenExit;
+    private double[] exit;
+    private static final long LEAVING_NANOS = 1_000_000_000L;
+    private volatile long leftAt = System.nanoTime() - LEAVING_NANOS;
+
+    void space(Space space) {
+        this.space = space;
+    }
+
+    double[] takeExit() {
+        synchronized (entityLock) {
+            double[] taken = exit;
+            exit = null;
+            return taken;
+        }
+    }
+
+    private double[] findExit(BedrockEntityTracker.Tracked vehicle) {
+        double lift = BedrockVehicles.exitLift(vehicle);
+        double x = vehicle.x();
+        double y = vehicle.y();
+        double z = vehicle.z();
+        if (!BedrockVehicles.isBoat(vehicle.javaIdentifier())
+                || roomy(x, z, (int) Math.floor(y) + 1, y + lift + HEIGHT)) {
+            return new double[] {x, y + lift, z};
+        }
+        for (double[] side : BESIDE) {
+            if (roomy(x + side[0], z + side[1], (int) Math.floor(y + 0.01), y + HEIGHT)) {
+                return new double[] {x + side[0], y + 0.01, z + side[1]};
+            }
+        }
+        return new double[] {x, y + 0.1, z};
+    }
+
+    private boolean roomy(double x, double z, int from, double top) {
+        for (int blockX = (int) Math.floor(x - HALF_WIDTH); blockX <= (int) Math.floor(x + HALF_WIDTH); blockX++) {
+            for (int blockZ = (int) Math.floor(z - HALF_WIDTH); blockZ <= (int) Math.floor(z + HALF_WIDTH); blockZ++) {
+                for (int blockY = from; blockY <= (int) Math.floor(top); blockY++) {
+                    if (!space.free(blockX, blockY, blockZ)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private void left(BedrockEntityTracker.Tracked vehicle) {
+        double[] chosen = System.nanoTime() - leftAt < LEAVING_NANOS ? chosenExit : null;
+        chosenExit = null;
+        exit = vehicle == null || vehicle() != null || !BedrockVehicles.movesRiderOut(vehicle) ? null
+                : chosen != null ? chosen : findExit(vehicle);
+    }
+
     boolean link(List<EntityLinkData> changes) {
         if (changes == null || changes.isEmpty()) {
             return false;
@@ -94,6 +157,7 @@ final class BedrockRiding {
         boolean seatChanged;
         synchronized (entityLock) {
             long before = links.vehicleOf(localUniqueId.getAsLong());
+            BedrockEntityTracker.Tracked ridden = vehicle();
             List<Long> changed = new ArrayList<>();
             for (EntityLinkData change : changes) {
                 if (change != null) {
@@ -104,8 +168,12 @@ final class BedrockRiding {
                 addPassengers(vehicle, packets);
             }
             seatChanged = before != links.vehicleOf(localUniqueId.getAsLong());
+            if (seatChanged) {
+                left(ridden);
+            }
         }
         if (seatChanged) {
+            leftAt = System.nanoTime() - LEAVING_NANOS;
             stopDriving();
         }
         send(packets);
@@ -159,6 +227,7 @@ final class BedrockRiding {
         boolean seatChanged;
         synchronized (entityLock) {
             long before = links.vehicleOf(localUniqueId.getAsLong());
+            BedrockEntityTracker.Tracked ridden = vehicle();
             List<Long> leashed = links.leashedTo(uniqueEntityId);
             for (long vehicle : links.remove(uniqueEntityId)) {
                 addPassengers(vehicle, packets);
@@ -167,8 +236,12 @@ final class BedrockRiding {
                 addLeash(one, packets);
             }
             seatChanged = before != links.vehicleOf(localUniqueId.getAsLong());
+            if (seatChanged) {
+                left(ridden);
+            }
         }
         if (seatChanged) {
+            leftAt = System.nanoTime() - LEAVING_NANOS;
             stopDriving();
         }
         send(packets);
@@ -176,7 +249,10 @@ final class BedrockRiding {
     }
 
     void clear() {
+        leftAt = System.nanoTime() - LEAVING_NANOS;
         synchronized (entityLock) {
+            chosenExit = null;
+            exit = null;
             links.clear();
         }
         stopDriving();
@@ -203,6 +279,9 @@ final class BedrockRiding {
     }
 
     void drive(double x, double y, double z, float yaw, float pitch, boolean onGround) {
+        if (System.nanoTime() - leftAt < LEAVING_NANOS) {
+            return;
+        }
         BedrockEntityTracker.Tracked vehicle;
         synchronized (entityLock) {
             vehicle = vehicle();
@@ -290,10 +369,12 @@ final class BedrockRiding {
             leave = new InteractPacket();
             leave.setAction(InteractPacket.Action.LEAVE_VEHICLE);
             leave.setRuntimeEntityId(vehicle.runtimeEntityId());
-            leave.setMousePosition(Vector3f.from((float) vehicle.x(),
-                    (float) (vehicle.y() + BedrockVehicles.heightOffset(vehicle.javaIdentifier())),
-                    (float) vehicle.z()));
+            chosenExit = findExit(vehicle);
+            leave.setMousePosition(Vector3f.from((float) chosenExit[0],
+                    (float) (chosenExit[1] + BedrockFeet.EYE_HEIGHT), (float) chosenExit[2]));
         }
+        stopDriving();
+        leftAt = System.nanoTime();
         backend.accept(leave);
     }
 
@@ -445,8 +526,14 @@ final class BedrockRiding {
         return tracked == null ? -1 : tracked.entityId();
     }
 
+    private int seatId(long vehicle) {
+        BedrockEntityTracker.Tracked tracked = entities.byUniqueId(vehicle);
+        return tracked != null && CUSHION.equals(tracked.backendIdentifier())
+                && tracked.interactionEntityId() >= 0 ? tracked.interactionEntityId() : javaId(vehicle);
+    }
+
     private void addPassengers(long vehicle, List<byte[]> packets) {
-        int vehicleId = javaId(vehicle);
+        int vehicleId = seatId(vehicle);
         if (vehicleId < 0 || !joined.getAsBoolean()) {
             return;
         }

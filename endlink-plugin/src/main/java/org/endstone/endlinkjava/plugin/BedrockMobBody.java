@@ -5,6 +5,8 @@
 package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
+import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
+import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.endstone.endlinkjava.protocol.latest.EntityField;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
 import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
@@ -17,9 +19,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.function.IntUnaryOperator;
+import java.util.function.LongToIntFunction;
 
 final class BedrockMobBody {
     private static final int SADDLE_SLOT = 7;
+    private static final String ENDERMAN = "minecraft:enderman";
     private static final float BABY_SCALE = 0.5F;
     private static final float SAME_SCALE = 0.001F;
     private static final Map<String, Float> ADULT_SCALES = Map.of(
@@ -86,7 +90,7 @@ final class BedrockMobBody {
     }
 
     static byte[] looks(Java776ClientboundEncoder encoder, BedrockEntityTracker.Tracked tracked,
-            Java776ConfigurationCatalog catalog, IntUnaryOperator javaBlock)
+            Java776ConfigurationCatalog catalog, IntUnaryOperator javaBlock, LongToIntFunction javaEntity)
             throws JavaProtocolException {
         if (tracked.backendIdentifier() != null) {
             return null;
@@ -94,12 +98,49 @@ final class BedrockMobBody {
         List<EntityField> changed = new ArrayList<>();
         for (EntityField field : tracked.looks().fields(tracked.javaIdentifier(), tracked.bedrockType(),
                 tracked.properties(), catalog,
-                encoder.wire().atLeast(JavaWireVersion.PROTOCOL_778), javaBlock)) {
+                encoder.wire().atLeast(JavaWireVersion.PROTOCOL_778), javaBlock, javaEntity)) {
             if (!field.equals(tracked.body().looks.put(field.index(), field))) {
                 changed.add(field);
             }
         }
         return changed.isEmpty() ? null : encoder.entityFields(tracked.entityId(), changed);
+    }
+
+    static boolean carries(BedrockEntityTracker.Tracked tracked) {
+        if (tracked.backendIdentifier() != null || !ENDERMAN.equals(tracked.javaIdentifier())) {
+            return false;
+        }
+        ItemData item = tracked.equipment(Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND);
+        BlockDefinition block = item == null || item.getCount() <= 0 ? null : item.getBlockDefinition();
+        return tracked.looks().hold(block == null ? null : block.getRuntimeId());
+    }
+
+    static int shownSlot(String type, int slot) {
+        if (ENDERMAN.equals(type)) {
+            return slot == Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND ? -1 : slot;
+        }
+        if (!"minecraft:sulfur_cube".equals(type)) {
+            return slot;
+        }
+        return slot == Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND
+                ? Java776ClientboundEncoder.EQUIPMENT_BODY : -1;
+    }
+
+    static byte[] flower(Java776ClientboundEncoder encoder, BedrockEntityTracker.Tracked tracked,
+            OptionalInt poppy) throws JavaProtocolException {
+        if (tracked.backendIdentifier() != null || poppy.isEmpty()
+                || !"minecraft:copper_golem".equals(tracked.javaIdentifier())) {
+            return null;
+        }
+        Number worn = tracked.properties().get("minecraft:has_flower");
+        boolean flower = worn != null && worn.intValue() != 0;
+        if (flower == tracked.body().flower) {
+            return null;
+        }
+        tracked.body().flower = flower;
+        return encoder.setEquipment(tracked.entityId(), List.of(
+                new Java776ClientboundEncoder.Equipment(SADDLE_SLOT, flower
+                        ? new Java776ClientboundEncoder.ItemStack(poppy.getAsInt(), 1) : null)));
     }
 
     static boolean remember(BedrockEntityTracker.Tracked tracked, List<AttributeData> attributes) {

@@ -1185,6 +1185,7 @@ final class JavaPlaySession {
         this.inventory = new BedrockInventory(facts, content, this::safeLog);
         if (!encoder.wire().isNative()) {
             Java776Facts own = Java776Facts.forWire(encoder.wire());
+            this.ownEntities = own::entityTypeId;
             this.inventory.knowsLaterItems(identifier -> own.itemId(identifier).isPresent());
         }
         this.clocks = new BedrockWorldClocks(facts.catalog());
@@ -1192,6 +1193,7 @@ final class JavaPlaySession {
                 () -> bedrockUniqueEntityId, () -> joined, channel::write,
                 frontend::sendToProxy, this::safeLog);
         handshake.vehicleInput(riding::decorate);
+        riding.space((blockX, blockY, blockZ) -> openBelow(blockX + 0.5, blockY, blockZ + 0.5, 0));
         this.itemFrames = new BedrockItemFrames(blockMapping, encoder,
                 facts.requireEntityTypeId("minecraft:item_frame"),
                 facts.requireEntityTypeId("minecraft:glow_item_frame"),
@@ -3483,7 +3485,25 @@ final class JavaPlaySession {
             }
             handshake.reseat(x, y + BEDROCK_EYE_HEIGHT, z);
         }
+        MovePlayerPacket early = seatedTeleport;
+        seatedTeleport = null;
+        double[] exit = riding.takeExit();
+        if (seat == null && early != null && System.nanoTime() - seatedTeleportAt < STALE_SEAT_NANOS) {
+            ignoredWhileSeated = true;
+            try {
+                onBackendTeleport(early);
+            } finally {
+                ignoredWhileSeated = false;
+            }
+        } else if (seat == null && exit != null) {
+            applyBackendPosition(exit[0], exit[1], exit[2], null, null, null, true, null, false, "left the vehicle");
+        }
     }
+
+    private static final long STALE_SEAT_NANOS = TimeUnit.SECONDS.toNanos(1);
+    private MovePlayerPacket seatedTeleport;
+    private long seatedTeleportAt;
+    private volatile boolean ignoredWhileSeated;
 
     /**
      * The Java client stating whether it is sprinting, which is not the same thing as its sprint key.
@@ -4972,6 +4992,7 @@ final class JavaPlaySession {
         BedrockEntityTracker.Tracked tracked;
         List<Integer> changed = new ArrayList<>(slots.size());
         boolean ready;
+        boolean carried;
         synchronized (bedrockLock) {
             tracked = entities.byRuntimeId(runtimeEntityId);
             if (tracked == null) {
@@ -4982,10 +5003,14 @@ final class JavaPlaySession {
                     changed.add(slot.getKey());
                 }
             }
+            carried = BedrockMobBody.carries(tracked);
             ready = joined;
         }
         if (ready && !changed.isEmpty()) {
             try {
+                if (carried) {
+                    sendLooks(tracked);
+                }
                 sendEquipment(tracked, changed);
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not deliver an entity's equipment: " + exception);
@@ -5010,6 +5035,10 @@ final class JavaPlaySession {
         List<Java776ClientboundEncoder.Equipment> equipment = new ArrayList<>(slots.size());
         synchronized (bedrockLock) {
             for (int slot : slots) {
+                int shown = BedrockMobBody.shownSlot(tracked.javaIdentifier(), slot);
+                if (shown < 0) {
+                    continue;
+                }
                 ItemData item = tracked.equipment(slot);
                 if (item == null && spawn) {
                     continue;
@@ -5018,7 +5047,7 @@ final class JavaPlaySession {
                 if (item != null && stack == null) {
                     noteUntranslatedItem(item);
                 }
-                equipment.add(new Java776ClientboundEncoder.Equipment(slot, stack));
+                equipment.add(new Java776ClientboundEncoder.Equipment(shown, stack));
             }
         }
         if (!equipment.isEmpty()) {
@@ -5796,11 +5825,21 @@ final class JavaPlaySession {
         OptionalInt entityType = javaIdentifier == null
                 ? OptionalInt.empty()
                 : facts.entityTypeId(javaIdentifier);
-        if ("minecraft:cushion".equals(javaIdentifier) && encoder.wire().hasCushions()) {
-            entityType = OptionalInt.of(JavaWireVersion.CUSHION_ENTITY);
-        }
         boolean textDisplay = false;
         String itemDisplayModel = null;
+        if (entityType.isEmpty() && javaIdentifier != null) {
+            OptionalInt own = ownEntities.apply(javaIdentifier);
+            if (own.isPresent()) {
+                entityType = OptionalInt.of(JavaWireVersion.OWN_ENTITY + own.getAsInt());
+            } else if (BedrockVehicles.isBoat(javaIdentifier)) {
+                javaIdentifier = BedrockVehicles.olderBoat(javaIdentifier);
+                entityType = facts.entityTypeId(javaIdentifier);
+            } else if (BedrockRiding.CUSHION.equals(javaIdentifier) && content.entity(javaIdentifier) == null) {
+                entityType = facts.entityTypeId("minecraft:item_display");
+                javaIdentifier = "minecraft:item_display";
+                itemDisplayModel = BedrockMobLooks.cushionWool(packet.getMetadata());
+            }
+        }
         float itemDisplayScale = 1.0F;
         if (entityType.isEmpty()) {
             // Everything a server defined for itself lands here. It is drawn as a stand-in rather
@@ -5956,7 +5995,10 @@ final class JavaPlaySession {
         float[] box = content.entityHitbox(backendIdentifier);
         float width;
         float height;
-        if (box != null) {
+        if (box == null && BedrockRiding.CUSHION.equals(backendIdentifier)) {
+            width = 1F;
+            height = CUSHION_HEIGHT;
+        } else if (box != null) {
             width = box[0];
             height = box[1];
         } else {
@@ -5973,6 +6015,10 @@ final class JavaPlaySession {
         tracked.setInteraction(boxId, Math.min(width, MAX_INTERACTION_SIZE),
                 Math.min(height, MAX_INTERACTION_SIZE));
     }
+
+    private java.util.function.Function<String, OptionalInt> ownEntities = name -> OptionalInt.empty();
+    private static final float CUSHION_HEIGHT = 0.25F;
+    private static final float FIXED_BLOCK = 1.99F;
 
     /** The stand-in that is a box a player can tap and nothing else. */
     private static final String BOX_ONLY_ENTITY = "minecraft:interaction";
@@ -6875,6 +6921,11 @@ final class JavaPlaySession {
         String identifier = tracked.backendIdentifier();
         EndlinkJavaContent.Rig rig = content.rigOf(identifier);
         EndlinkJavaContent.EntityTransform transform = content.entityTransform(identifier);
+        if (BedrockRiding.CUSHION.equals(identifier) && content.entity(identifier) == null) {
+            return encoder.itemDisplay(entityId, displayCarrierItemId(), model,
+                    new float[] {0F, CUSHION_HEIGHT / 2, 0F}, new float[] {0F, 0F, 0F, 1F},
+                    new float[] {FIXED_BLOCK, FIXED_BLOCK * CUSHION_HEIGHT, FIXED_BLOCK}, 0);
+        }
         if (rig == null && transform == null) {
             return encoder.itemDisplay(entityId, displayCarrierItemId(), model, factor);
         }
@@ -7298,17 +7349,31 @@ final class JavaPlaySession {
 
     private void sendLooks(BedrockEntityTracker.Tracked tracked) throws IOException {
         byte[] packet;
+        byte[] flower;
         ItemStack bottle;
         synchronized (bedrockLock) {
-            packet = BedrockMobBody.looks(encoder, tracked, facts.catalog(), this::carriedBlockState);
+            packet = BedrockMobBody.looks(encoder, tracked, facts.catalog(), this::carriedBlockState,
+                    this::javaEntityId);
+            flower = BedrockMobBody.flower(encoder, tracked, facts.itemId("minecraft:poppy"));
             bottle = thrownBottle(tracked);
         }
         if (packet != null) {
             channel.write(packet);
         }
+        if (flower != null) {
+            channel.write(flower);
+        }
         if (bottle != null) {
             channel.write(encoder.entityItem(tracked.entityId(), bottle));
         }
+    }
+
+    private int javaEntityId(long uniqueEntityId) {
+        if (uniqueEntityId == bedrockUniqueEntityId) {
+            return JAVA_ENTITY_ID;
+        }
+        BedrockEntityTracker.Tracked tracked = entities.byUniqueId(uniqueEntityId);
+        return tracked == null ? 0 : tracked.entityId();
     }
 
     private ItemStack thrownBottle(BedrockEntityTracker.Tracked tracked) {
@@ -7363,16 +7428,21 @@ final class JavaPlaySession {
             reseatRider();
         }
         List<Integer> drawn;
+        List<BedrockBossBars.Change> bars;
         synchronized (bedrockLock) {
             BedrockEntityTracker.Tracked tracked = entities.remove(packet.getUniqueEntityId());
+            bars = bossBars.remove(packet.getUniqueEntityId());
             profileNames.remove(packet.getUniqueEntityId());
-            if (tracked == null || !joined) {
+            if (!joined) {
                 return;
             }
-            drawn = drawnEntityIds(tracked);
+            drawn = tracked == null ? List.of() : drawnEntityIds(tracked);
         }
         try {
-            channel.write(encoder.removeEntities(drawn));
+            if (!drawn.isEmpty()) {
+                channel.write(encoder.removeEntities(drawn));
+            }
+            writeBossBars(bars);
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not remove an entity: " + exception);
         }
@@ -7701,6 +7771,10 @@ final class JavaPlaySession {
                 || move.getMode() == MovePlayerPacket.Mode.NORMAL && riding.mounted()) {
             return;
         }
+        if (riding.mounted()) {
+            seatedTeleport = move;
+            seatedTeleportAt = System.nanoTime();
+        }
         Vector3f rotation = move.getRotation();
         applyBackendPosition(
                 position.getX(),
@@ -7890,7 +7964,7 @@ final class JavaPlaySession {
             boolean turns = unconditional
                     && ((yawDegrees != null && angleApart(yawDegrees, yaw) > 0.5f)
                     || (pitchDegrees != null && Math.abs(pitchDegrees - pitch) > 0.5f));
-            if (apart < REPOSITION_DEADBAND && !turns) {
+            if (apart < REPOSITION_DEADBAND && !turns && !ignoredWhileSeated) {
                 return;
             }
             if (!unconditional) {

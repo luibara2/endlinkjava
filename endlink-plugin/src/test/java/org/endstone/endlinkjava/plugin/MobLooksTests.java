@@ -49,7 +49,7 @@ final class MobLooksTests {
             776 sulfur_cube 16:8 17:8 18:1 19:1 20:8
             776 shulker 16:12 17:0 18:0
             776 creeper 16:1 17:8 18:8
-            776 bogged 16:8
+            776 bogged 15:0 16:8
             776 snow_golem 16:0
             776 copper_golem 16:38 17:37
             776 enderman 16:15 17:8 18:8
@@ -57,14 +57,32 @@ final class MobLooksTests {
             776 vex 16:0
             776 bat 16:0
             776 blaze 16:0
-            776 zombie 16:8 17:1 18:8
-            778 zombie 16:8 17:1 18:8 19:8
-            776 husk 16:8 17:1 18:8
-            778 husk 16:8 17:1 18:8 19:8
-            776 skeleton 16:8
+            776 zombie 15:0 16:8 17:1 18:8
+            778 zombie 15:0 16:8 17:1 18:8 19:8
+            776 husk 15:0 16:8 17:1 18:8
+            778 husk 15:0 16:8 17:1 18:8 19:8
+            776 skeleton 15:0 16:8
             776 villager 16:8 17:8 18:1 19:18 20:8
-            776 zombie_villager 16:8 17:1 18:8 19:8 20:18 21:8
-            778 zombie_villager 16:8 17:1 18:8 19:8 20:8 21:18 22:8
+            776 zombie_villager 15:0 16:8 17:1 18:8 19:8 20:18 21:8
+            778 zombie_villager 15:0 16:8 17:1 18:8 19:8 20:8 21:18 22:8
+            776 drowned 15:0 16:8 17:1 18:8
+            776 zombified_piglin 15:0 16:8 17:1 18:8
+            776 stray 15:0
+            776 parched 15:0
+            776 wither_skeleton 15:0
+            776 piglin_brute 15:0 16:8
+            776 piglin 15:0 16:8 17:8 18:8 19:8
+            776 pillager 15:0 16:8 17:8
+            776 vindicator 15:0 16:8
+            776 evoker 15:0 16:8 17:0
+            776 illusioner 15:0 16:8 17:0
+            776 witch 15:0 16:8 17:8
+            776 guardian 15:0 16:8 17:1
+            776 elder_guardian 15:0 16:8 17:1
+            776 polar_bear 15:0 16:8 17:8 18:8
+            776 ghast 15:0 16:8
+            776 allay 15:0 16:8 17:8
+            776 sniffer 15:0 16:8 17:8 18:35 19:1
             776 arrow 8:0 9:0 10:8 11:1
             777 cushion 8:43
             """;
@@ -78,7 +96,7 @@ final class MobLooksTests {
             int mobs = 0;
             for (Map.Entry<String, Map<Integer, Integer>> layout : layoutsOf(protocol).entrySet()) {
                 List<EntityField> fields = new BedrockMobLooks().fields("minecraft:" + layout.getKey(),
-                        "minecraft:" + layout.getKey(), Map.of(), catalog, protocol >= 778, id -> 1);
+                        "minecraft:" + layout.getKey(), Map.of(), catalog, protocol >= 778, id -> 1, id -> 7);
                 check(!fields.isEmpty(), layout.getKey() + " has looks");
                 for (EntityField field : fields) {
                     Integer serializer = layout.getValue().get(field.index());
@@ -118,7 +136,7 @@ final class MobLooksTests {
         check(field("creeper", new EntityDataMap(), 16) == -1, "a calm creeper");
         check(field("slime", new EntityDataMap(), 18) == 1, "a slime is never nothing at all");
         check(field("arrow", data(EntityDataTypes.CUSTOM_DISPLAY, (byte) 0), 11) == -1, "a plain arrow");
-        check(field("arrow", data(EntityDataTypes.CUSTOM_DISPLAY, (byte) 26), 11) == 0x87a363,
+        check(field("arrow", data(EntityDataTypes.CUSTOM_DISPLAY, (byte) 26), 11) == 0xff87a363,
                 "an arrow of poison");
         EntityDataMap horse = data(EntityDataTypes.VARIANT, 4);
         horse.putType(EntityDataTypes.MARK_VARIANT, 2);
@@ -146,20 +164,20 @@ final class MobLooksTests {
         Java776ConfigurationCatalog catalog = Java776Facts.load().catalog();
         BedrockEntityTracker.Tracked wolf = new BedrockEntityTracker(1).spawn(
                 30, 300, UUID.randomUUID(), 5, 64, 5, 0F, 0F, 0F, 1, "minecraft:wolf");
-        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0) != null, "a new wolf is drawn");
-        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0) == null, "nothing is said twice");
+        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0, id -> 7) != null, "a new wolf is drawn");
+        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0, id -> 7) == null, "nothing is said twice");
         EntityDataMap tamed = data(EntityDataTypes.COLOR, (byte) 11);
         tamed.setFlag(EntityFlag.TAMED, true);
         check(wolf.looks().absorb(tamed) && !wolf.looks().absorb(tamed), "only news counts");
-        check(Arrays.equals(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0),
+        check(Arrays.equals(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0, id -> 7),
                 encoder.entityFields(wolf.entityId(), List.of(
                         new EntityField(18, EntityField.Kind.BYTE, 4),
                         new EntityField(21, EntityField.Kind.INT, 11)))), "a tamed wolf gets its collar");
         wolf.redraw();
-        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0) != null, "a redrawn wolf is told again");
+        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0, id -> 7) != null, "a redrawn wolf is told again");
         wolf.setBackendIdentifier("server:guard");
         wolf.redraw();
-        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0) == null, "a stand-in has no looks");
+        check(BedrockMobBody.looks(encoder, wolf, catalog, id -> 0, id -> 7) == null, "a stand-in has no looks");
     }
 
     static void sizes() {
@@ -184,6 +202,63 @@ final class MobLooksTests {
         check(new Java776ClientboundEncoder.ItemExtra.Armour(0x112233,
                 new Java776ClientboundEncoder.TrimIds(gold.orElseThrow(), sentry.orElseThrow()))
                 .equals(extra) && extra.components() == 2, "dyed and trimmed");
+    }
+
+    static void states() throws Exception {
+        EntityDataMap target = data(EntityDataTypes.TARGET_EID, -4294967289L);
+        check(field("guardian", target, 17) == 7, "a guardian aims at the entity the backend names");
+        check(field("guardian", new EntityDataMap(), 17) == 0, "a calm guardian aims at nothing");
+        check(field("skeleton", target, 15) == 4, "a skeleton with a target raises its bow");
+        check(field("sniffer", flag(EntityFlag.DIGGING), 18) == 5, "a digging sniffer digs");
+        check(field("polar_bear", flag(EntityFlag.STANDING), 18) == 1, "a polar bear stands up");
+        check(field("pillager", flag(EntityFlag.USING_ITEM), 17) == 1, "a pillager loads its crossbow");
+        check(field("piglin", flag(EntityFlag.DANCING), 19) == 1, "a piglin dances");
+        EntityDataMap vex = flag(EntityFlag.CASTING);
+        vex.putType(EntityDataTypes.EVOKER_SPELL_CASTING_COLOR, -5000244);
+        check(field("evoker", vex, 17) == 1, "an evoker summoning vexes casts that spell");
+        check("minecraft:red_wool".equals(BedrockMobLooks.cushionWool(data(EntityDataTypes.VARIANT, 1))),
+                "a cushion keeps its colour on a client without cushions");
+        check("minecraft:poplar_boat".equals(BedrockVehicles.javaBoat("minecraft:boat",
+                data(EntityDataTypes.VARIANT, 10))), "the eleventh boat is poplar");
+        check("minecraft:birch_chest_boat".equals(BedrockVehicles.olderBoat("minecraft:poplar_chest_boat")),
+                "an older client sees birch");
+        org.cloudburstmc.protocol.bedrock.packet.BossEventPacket bar =
+                new org.cloudburstmc.protocol.bedrock.packet.BossEventPacket();
+        bar.setAction(org.cloudburstmc.protocol.bedrock.packet.BossEventPacket.Action.CREATE);
+        bar.setTitle("entity.wither.name");
+        BedrockBossBars.BarAdded added = (BedrockBossBars.BarAdded) new BedrockBossBars().apply(bar).get(0);
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
+        check(Arrays.equals(encoder.bossBarName(added.barId(), added.name()),
+                        encoder.bossBarName(added.barId(), org.endstone.endlinkjava.protocol.latest.Java776Text
+                                .translatable("entity.minecraft.wither", List.of()))),
+                "a boss is named in the player's own language");
+        check(BedrockMobBody.shownSlot("minecraft:sulfur_cube", Java776ClientboundEncoder.EQUIPMENT_MAIN_HAND)
+                == Java776ClientboundEncoder.EQUIPMENT_BODY, "a cube wears what it holds");
+        check(BedrockMobBody.shownSlot("minecraft:fox", 0) == 0, "a fox keeps it in its mouth");
+        BedrockEntityTracker.Tracked enderman = new BedrockEntityTracker(1).spawn(
+                31, 301, UUID.randomUUID(), 5, 64, 5, 0F, 0F, 0F, 1, "minecraft:enderman");
+        enderman.equip(0, org.cloudburstmc.protocol.bedrock.data.inventory.ItemData.builder()
+                .definition(new org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition(
+                        "minecraft:tnt", 46, false)).count(1).blockDefinition(() -> 77).build());
+        check(BedrockMobBody.carries(enderman) && !BedrockMobBody.carries(enderman), "it lifts one block once");
+        check(enderman.looks().fields("minecraft:enderman", "minecraft:enderman", Map.of(), null, false,
+                id -> id == 77 ? 5 : 0, id -> 0).contains(
+                new EntityField(16, EntityField.Kind.OPTIONAL_BLOCK_STATE, 5)), "the block is in its arms");
+        enderman.equip(0, null);
+        check(BedrockMobBody.carries(enderman), "and puts it down");
+        check(BedrockPotions.arrowColour(26) >>> 24 == 0xff && BedrockPotions.arrowColour(0) == -1,
+                "the trail of a tipped arrow can be seen");
+        BedrockBossBars bars = new BedrockBossBars();
+        check(bars.apply(bar).size() == 1 && bars.apply(bar).isEmpty(), "a repeated bar is not drawn again");
+        bar.setHealthPercentage(0.5F);
+        check(bars.apply(bar).get(0) instanceof BedrockBossBars.BarProgress, "only its health moves");
+        check(bars.remove(bar.getBossUniqueEntityId()).size() == 1, "the bar goes with the boss");
+    }
+
+    private static EntityDataMap flag(EntityFlag flag) {
+        EntityDataMap data = new EntityDataMap();
+        data.setFlag(flag, true);
+        return data;
     }
 
     static void laterItems() throws Exception {
@@ -222,7 +297,7 @@ final class MobLooksTests {
         BedrockMobLooks looks = new BedrockMobLooks();
         looks.absorb(data);
         return looks.fields("minecraft:" + type, bedrockType, properties,
-                Java776Facts.load().catalog(), false, id -> 1);
+                Java776Facts.load().catalog(), false, id -> 1, id -> 7);
     }
 
     private static void check(boolean holds, String what) {
