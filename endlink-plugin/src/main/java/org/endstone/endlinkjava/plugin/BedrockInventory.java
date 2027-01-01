@@ -500,6 +500,33 @@ final class BedrockInventory implements JavaWindow {
                 extra(backendIdentifier, item)));
     }
 
+    private java.util.function.Predicate<String> laterItems = identifier -> false;
+
+    void knowsLaterItems(java.util.function.Predicate<String> known) {
+        laterItems = known;
+    }
+
+    private String laterModel(String identifier) {
+        if (laterItems.test(identifier)) {
+            return identifier;
+        }
+        return identifier.startsWith("minecraft:") && identifier.endsWith(CUSHION)
+                ? identifier.substring(0, identifier.length() - CUSHION.length()) + "_carpet" : null;
+    }
+
+    private static Java776Text plainName(String identifier) {
+        StringBuilder name = new StringBuilder();
+        for (String word : identifier.substring(identifier.indexOf(':') + 1).split("_")) {
+            if (!word.isEmpty()) {
+                name.append(name.isEmpty() ? "" : " ").append(Character.toUpperCase(word.charAt(0)))
+                        .append(word, 1, word.length());
+            }
+        }
+        return Java776Text.literal(name.toString());
+    }
+
+    private static final String CUSHION = "_cushion";
+
     private final BedrockMaps maps = new BedrockMaps();
 
     BedrockMaps maps() {
@@ -515,6 +542,11 @@ final class BedrockInventory implements JavaWindow {
         }
         if ("minecraft:banner".equals(identifier)) {
             return BedrockBlockEntities.bannerExtra(item.getTag(), facts);
+        }
+        org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemExtra armour =
+                BedrockArmour.extra(item.getTag(), facts.catalog());
+        if (armour != null) {
+            return armour;
         }
         return BedrockMaps.FILLED_MAP.equals(identifier)
                 ? maps.extra(identifier, item)
@@ -624,6 +656,14 @@ final class BedrockInventory implements JavaWindow {
             name = BedrockItemText.styled(content.itemName(backendIdentifier));
             upright = true;
         }
+        String model = content.itemModel(backendIdentifier);
+        if (model == null && EndlinkJavaContent.DEFAULT_ITEM.equals(drawnAs)) {
+            model = laterModel(backendIdentifier);
+            if (model != null && name == null) {
+                name = plainName(backendIdentifier);
+                upright = true;
+            }
+        }
         List<org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemEnchantment> enchanted =
                 enchantments(item);
         return Optional.of(new ItemStack(
@@ -634,7 +674,7 @@ final class BedrockInventory implements JavaWindow {
                 // needs to see to write a mapping line for it.
                 name != null ? name : Java776Text.literal(backendIdentifier),
                 BedrockItemText.lore(item),
-                content.itemModel(backendIdentifier),
+                model,
                 enchanted,
                 wear(item),
                 extraOf(backendIdentifier),

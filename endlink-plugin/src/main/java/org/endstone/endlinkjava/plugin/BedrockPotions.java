@@ -19,7 +19,21 @@ final class BedrockPotions {
             33, 34, 35, 36, 37, 38, -1, 19, 20, 21,
             40, 41, 18, 42, 43, 44, 45};
 
+    private static final int[] COLOURS = {
+            -1, -1, -1, -1, 0xc2ff66, 0xc2ff66, 0xf6f6f6, 0xf6f6f6, 0xfdff84, 0xfdff84,
+            0xfdff84, 0xff9900, 0xff9900, 0x33ebff, 0x33ebff, 0x33ebff, 0x8bafe0, 0x8bafe0,
+            0x8bafe0, 0x8e7be8, 0x8e7be8, 0x8e7be8, 0x98dac0, 0x98dac0, 0xf82423, 0xf82423,
+            0xa9656a, 0xa9656a, 0x87a363, 0x87a363, 0x87a363, 0xcd5cab, 0xcd5cab, 0xcd5cab,
+            0xffc700, 0xffc700, 0xffc700, 0x484d48, 0x484d48, 0x59c106, 0xf3cfb9, 0xf3cfb9,
+            0xbdc9ff, 0x78695a, 0x99ffa3, 0x8c9b8c};
+
     private BedrockPotions() {
+    }
+
+    static int arrowColour(int display) {
+        int variant = display - 1;
+        return variant >= 0 && variant < JAVA_POTIONS.length && JAVA_POTIONS[variant] >= 0
+                ? COLOURS[JAVA_POTIONS[variant]] : -1;
     }
 
     static ItemExtra extra(String identifier, int damage) {

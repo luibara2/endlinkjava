@@ -5,18 +5,30 @@
 package org.endstone.endlinkjava.plugin;
 
 import org.cloudburstmc.protocol.bedrock.data.AttributeData;
+import org.endstone.endlinkjava.protocol.latest.EntityField;
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder;
+import org.endstone.endlinkjava.protocol.latest.Java776ConfigurationCatalog;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
+import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
 import org.endstone.endlinkjava.transport.JavaProtocolException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalInt;
+import java.util.function.IntUnaryOperator;
 
 final class BedrockMobBody {
     private static final int SADDLE_SLOT = 7;
-    private static final int SHEARED = 0x10;
     private static final float BABY_SCALE = 0.5F;
+    private static final float SAME_SCALE = 0.001F;
+    private static final Map<String, Float> ADULT_SCALES = Map.of(
+            "minecraft:cat", 0.8F, "minecraft:rabbit", 0.6F, "minecraft:pufferfish", 1.2F,
+            "minecraft:tropical_fish", 1.3F, "minecraft:wither_skeleton", 1.2F);
+    private static final Map<String, Float> BABY_SCALES = Map.of(
+            "minecraft:armadillo", 0.6F, "minecraft:camel", 0.45F, "minecraft:cat", 0.4F,
+            "minecraft:dolphin", 0.65F, "minecraft:happy_ghast", 0.2375F, "minecraft:panda", 0.4F,
+            "minecraft:rabbit", 0.4F, "minecraft:sniffer", 0.45F, "minecraft:turtle", 0.16F);
     private static final float MIN_SCALE = 0.0625F;
     private static final float MAX_SCALE = 16F;
 
@@ -39,18 +51,9 @@ final class BedrockMobBody {
             body.baby = baby;
             packets.add(encoder.entityBaby(tracked.entityId(), babyIndex, baby));
         }
-        if ("minecraft:sheep".equals(type)) {
-            int wool = (appearance.color() == null ? 0 : appearance.color() & 0x0F)
-                    | (Boolean.TRUE.equals(appearance.sheared()) ? SHEARED : 0);
-            if (wool != body.wool) {
-                body.wool = wool;
-                packets.add(encoder.sheepWool(tracked.entityId(), wool));
-            }
-        }
         Float scale = appearance.scale();
         if (scale != null) {
-            float drawn = baby && babyIndex >= 0 && scale <= BABY_SCALE + 0.001F
-                    ? scale / BABY_SCALE : scale;
+            float drawn = scale(type, baby && babyIndex >= 0, scale);
             drawn = Math.max(MIN_SCALE, Math.min(MAX_SCALE, drawn));
             if (drawn != body.scale) {
                 body.scale = drawn;
@@ -69,6 +72,34 @@ final class BedrockMobBody {
                             : null))));
         }
         return packets;
+    }
+
+    static float scale(String type, boolean baby, float scale) {
+        if (!baby) {
+            return scale / ADULT_SCALES.getOrDefault(type, 1F);
+        }
+        float usual = BABY_SCALES.getOrDefault(type, BABY_SCALE);
+        if (Math.abs(scale - usual) <= SAME_SCALE) {
+            return 1F;
+        }
+        return scale <= BABY_SCALE + SAME_SCALE ? scale / BABY_SCALE : scale;
+    }
+
+    static byte[] looks(Java776ClientboundEncoder encoder, BedrockEntityTracker.Tracked tracked,
+            Java776ConfigurationCatalog catalog, IntUnaryOperator javaBlock)
+            throws JavaProtocolException {
+        if (tracked.backendIdentifier() != null) {
+            return null;
+        }
+        List<EntityField> changed = new ArrayList<>();
+        for (EntityField field : tracked.looks().fields(tracked.javaIdentifier(), tracked.bedrockType(),
+                tracked.properties(), catalog,
+                encoder.wire().atLeast(JavaWireVersion.PROTOCOL_778), javaBlock)) {
+            if (!field.equals(tracked.body().looks.put(field.index(), field))) {
+                changed.add(field);
+            }
+        }
+        return changed.isEmpty() ? null : encoder.entityFields(tracked.entityId(), changed);
     }
 
     static boolean remember(BedrockEntityTracker.Tracked tracked, List<AttributeData> attributes) {

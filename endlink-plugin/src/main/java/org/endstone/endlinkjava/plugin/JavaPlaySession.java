@@ -140,6 +140,7 @@ import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.ItemSt
 import org.endstone.endlinkjava.protocol.latest.Java776ClientboundEncoder.WorldClock;
 import org.endstone.endlinkjava.protocol.latest.Java776Connections;
 import org.endstone.endlinkjava.protocol.latest.Java776Facts;
+import org.endstone.endlinkjava.protocol.latest.JavaWireVersion;
 import org.endstone.endlinkjava.protocol.latest.Java776Light;
 import org.endstone.endlinkjava.protocol.latest.Java776Shapes;
 import org.endstone.endlinkjava.protocol.latest.Java776Packets;
@@ -1182,6 +1183,10 @@ final class JavaPlaySession {
         this.interactionEntityType = facts.entityTypeId("minecraft:interaction");
         this.itemDisplayEntityType = facts.entityTypeId("minecraft:item_display");
         this.inventory = new BedrockInventory(facts, content, this::safeLog);
+        if (!encoder.wire().isNative()) {
+            Java776Facts own = Java776Facts.forWire(encoder.wire());
+            this.inventory.knowsLaterItems(identifier -> own.itemId(identifier).isPresent());
+        }
         this.clocks = new BedrockWorldClocks(facts.catalog());
         this.riding = new BedrockRiding(bedrockLock, entities, encoder, JAVA_ENTITY_ID,
                 () -> bedrockUniqueEntityId, () -> joined, channel::write,
@@ -5791,6 +5796,9 @@ final class JavaPlaySession {
         OptionalInt entityType = javaIdentifier == null
                 ? OptionalInt.empty()
                 : facts.entityTypeId(javaIdentifier);
+        if ("minecraft:cushion".equals(javaIdentifier) && encoder.wire().hasCushions()) {
+            entityType = OptionalInt.of(JavaWireVersion.CUSHION_ENTITY);
+        }
         boolean textDisplay = false;
         String itemDisplayModel = null;
         float itemDisplayScale = 1.0F;
@@ -5855,6 +5863,8 @@ final class JavaPlaySession {
                 return;
             }
             tracked.updateAppearance(appearance);
+            tracked.setBedrockType(backendIdentifier);
+            tracked.looks().absorb(packet.getMetadata());
             if (FISHING_BOBBER.equals(javaIdentifier)) {
                 Long owner = packet.getMetadata() == null
                         ? null : packet.getMetadata().get(EntityDataTypes.OWNER_EID);
@@ -6206,6 +6216,12 @@ final class JavaPlaySession {
         if (tracked.painting() != null) {
             return tracked.painting().direction();
         }
+        if ("minecraft:falling_block".equals(tracked.javaIdentifier())) {
+            synchronized (bedrockLock) {
+                return encoder.wire().blockState(carriedBlockState(
+                        tracked.looks().number(EntityDataTypes.VARIANT, 0)));
+            }
+        }
         Long owner = tracked.hookOwner();
         if (owner == null) {
             return 0;
@@ -6386,6 +6402,7 @@ final class JavaPlaySession {
             // For the same reason: a name tag, a hologram's words and a mob's flags are what the
             // thing looks like, and a rejoin has to draw them again along with the body.
             sendAppearance(tracked, tracked.appearance());
+            sendLooks(tracked);
             // And what it holds and wears, which the backend said once and a new body has lost.
             sendEquipment(tracked, allEquipmentSlots());
             sendMovementAttributes(tracked);
@@ -6673,7 +6690,12 @@ final class JavaPlaySession {
         EntityProperties changed = packet.getProperties();
         boolean hasProperties = changed != null
                 && (!changed.getIntProperties().isEmpty() || !changed.getFloatProperties().isEmpty());
-        if (update.isNothing() && !hasProperties) {
+        boolean looks;
+        synchronized (bedrockLock) {
+            BedrockEntityTracker.Tracked seen = entities.byRuntimeId(packet.getRuntimeEntityId());
+            looks = seen != null && seen.looks().absorb(packet.getMetadata());
+        }
+        if (update.isNothing() && !hasProperties && !looks) {
             return;
         }
         BedrockEntityTracker.Tracked tracked;
@@ -6703,7 +6725,7 @@ final class JavaPlaySession {
                     : null;
             if (hasProperties) {
                 tracked.properties().putAll(
-                        entityProperties.read(tracked.backendIdentifier(), changed));
+                        entityProperties.read(tracked.bedrockType(), changed));
             }
             if (!joined) {
                 return;
@@ -6720,6 +6742,13 @@ final class JavaPlaySession {
             sendParts(tracked, false);
             sendDisplayTransforms(tracked);
             sendGlyphText(tracked);
+        }
+        if (looks || hasProperties) {
+            try {
+                sendLooks(tracked);
+            } catch (IOException | RuntimeException exception) {
+                safeLog("Could not deliver an entity's colours: " + exception);
+            }
         }
         if (!update.isNothing()) {
             sendAppearance(tracked, appearance);
@@ -7265,6 +7294,42 @@ final class JavaPlaySession {
         for (byte[] packet : packets) {
             channel.write(packet);
         }
+    }
+
+    private void sendLooks(BedrockEntityTracker.Tracked tracked) throws IOException {
+        byte[] packet;
+        ItemStack bottle;
+        synchronized (bedrockLock) {
+            packet = BedrockMobBody.looks(encoder, tracked, facts.catalog(), this::carriedBlockState);
+            bottle = thrownBottle(tracked);
+        }
+        if (packet != null) {
+            channel.write(packet);
+        }
+        if (bottle != null) {
+            channel.write(encoder.entityItem(tracked.entityId(), bottle));
+        }
+    }
+
+    private ItemStack thrownBottle(BedrockEntityTracker.Tracked tracked) {
+        String type = tracked.javaIdentifier();
+        if (tracked.backendIdentifier() != null || !"minecraft:splash_potion".equals(type)
+                && !"minecraft:lingering_potion".equals(type)) {
+            return null;
+        }
+        OptionalInt item = facts.itemId(type);
+        Java776ClientboundEncoder.ItemExtra potion = BedrockPotions.extra(
+                type, tracked.looks().number(EntityDataTypes.AUX_VALUE_DATA, 0));
+        return item.isEmpty() || potion == null ? null
+                : new ItemStack(item.getAsInt(), 1, null, List.of(), null, List.of(), 0, potion);
+    }
+
+    private int carriedBlockState(int runtimeId) {
+        int state = blockMapping.javaState(runtimeId, handshake.blockNetworkIdsHashed());
+        if (state == BedrockBlockMapping.UNMAPPED) {
+            state = javaStateForCustomBlock(runtimeId);
+        }
+        return state == BedrockBlockMapping.UNMAPPED ? 0 : state;
     }
 
     private void sendMovementAttributes(BedrockEntityTracker.Tracked tracked) throws IOException {

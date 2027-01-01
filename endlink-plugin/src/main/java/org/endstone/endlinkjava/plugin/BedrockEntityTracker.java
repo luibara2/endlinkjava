@@ -67,6 +67,8 @@ final class BedrockEntityTracker {
         private final BedState bed = new BedState();
         private BedrockEntityAppearance appearance = BedrockEntityAppearance.NOTHING;
         private String backendIdentifier;
+        private String bedrockType;
+        private final BedrockMobLooks looks = new BedrockMobLooks();
         private boolean textDisplay;
         private String itemDisplayModel;
         private float itemDisplayScale = 1.0F;
@@ -127,6 +129,18 @@ final class BedrockEntityTracker {
 
         int entityId() {
             return entityId;
+        }
+
+        String bedrockType() {
+            return bedrockType;
+        }
+
+        void setBedrockType(String type) {
+            bedrockType = type;
+        }
+
+        BedrockMobLooks looks() {
+            return looks;
         }
 
         long uniqueEntityId() {
@@ -447,7 +461,7 @@ final class BedrockEntityTracker {
         float scale = 1.0F;
         boolean baby;
         boolean saddled;
-        int wool;
+        final Map<Integer, org.endstone.endlinkjava.protocol.latest.EntityField> looks = new HashMap<>();
         float speed = -1F;
         float jumpStrength = -1F;
     }

@@ -1587,14 +1587,29 @@ public final class Java776ClientboundEncoder {
         });
     }
 
-    public byte[] sheepWool(int entityId, int wool) throws JavaProtocolException {
+    public byte[] entityFields(int entityId, List<EntityField> fields) throws JavaProtocolException {
         requireEntityId(entityId);
-        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
-                .writeVarInt(entityId)
-                .writeByte(SHEEP_WOOL_INDEX)
-                .writeVarInt(BYTE_SERIALIZER)
-                .writeByte(wool)
-                .writeByte(END_OF_ENTITY_DATA));
+        List<EntityField> copy = List.copyOf(fields);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> {
+            output.writeVarInt(entityId);
+            for (EntityField field : copy) {
+                output.writeByte(field.index()).writeVarInt(field.kind().serializer());
+                switch (field.kind()) {
+                    case BYTE, BOOLEAN -> output.writeByte(field.number() & 0xff);
+                    case LONG -> output.writeVarLong(field.values()[0]);
+                    case OPTIONAL_BLOCK_STATE ->
+                            output.writeVarInt(field.number() == 0 ? 0 : wire.blockState(field.number()));
+                    case VILLAGER_DATA -> {
+                        for (long value : field.values()) {
+                            output.writeVarInt((int) value);
+                        }
+                    }
+                    default -> output.writeVarInt(field.kind().registry() == null
+                            ? field.number() : wire.map(field.kind().registry(), field.number()));
+                }
+            }
+            output.writeByte(END_OF_ENTITY_DATA);
+        });
     }
 
     public byte[] rotateHead(int entityId, float headYaw) throws JavaProtocolException {
@@ -2536,7 +2551,6 @@ public final class Java776ClientboundEncoder {
 
     /** {@code EntityDataSerializers.BYTE}, the first registered. */
     private static final int BYTE_SERIALIZER = 0;
-    private static final int SHEEP_WOOL_INDEX = 18;
     /** {@code EntityDataSerializers.COMPONENT}, the sixth registered. */
     private static final int COMPONENT_SERIALIZER = 5;
     /** {@code EntityDataSerializers.OPTIONAL_COMPONENT}, the seventh registered. */
@@ -3683,7 +3697,7 @@ public final class Java776ClientboundEncoder {
                 + (model == null ? 0 : 1)
                 + (item.enchantments().isEmpty() ? 0 : 1)
                 + (item.damage() == 0 ? 0 : 1)
-                + (extra == null ? 0 : 1);
+                + (extra == null ? 0 : extra.components());
         if (added == 0) {
             output.writeVarInt(0).writeVarInt(0);
             return;
@@ -3725,6 +3739,23 @@ public final class Java776ClientboundEncoder {
     private static final int WRITTEN_BOOK_COMPONENT = 55;
 
     public sealed interface ItemExtra {
+        default int components() {
+            return 1;
+        }
+
+        record Armour(Integer dye, TrimIds trim) implements ItemExtra {
+            public Armour {
+                if (dye == null && trim == null) {
+                    throw new IllegalArgumentException("armour with neither a dye nor a trim");
+                }
+            }
+
+            @Override
+            public int components() {
+                return (dye == null ? 0 : 1) + (trim == null ? 0 : 1);
+            }
+        }
+
         record Map(int id) implements ItemExtra {
         }
 
@@ -3760,6 +3791,12 @@ public final class Java776ClientboundEncoder {
     public record BannerLayer(int pattern, int dye) {
     }
 
+    public record TrimIds(int material, int pattern) {
+    }
+
+    private static final int DYED_COLOR_COMPONENT = 44;
+    private static final int TRIM_COMPONENT = 56;
+
     private static final int BANNER_PATTERNS_COMPONENT = 72;
     private static final int GLINT_COMPONENT = 21;
     private static final int EQUIPPABLE_COMPONENT = 32;
@@ -3778,6 +3815,15 @@ public final class Java776ClientboundEncoder {
     private void writeExtra(JavaPacketWriter output, ItemExtra extra) throws JavaProtocolException {
         if (extra instanceof ItemExtra.Map map) {
             output.writeVarInt(component(MAP_ID_COMPONENT)).writeVarInt(map.id());
+        } else if (extra instanceof ItemExtra.Armour armour) {
+            if (armour.dye() != null) {
+                output.writeVarInt(component(DYED_COLOR_COMPONENT)).writeInt(armour.dye());
+            }
+            if (armour.trim() != null) {
+                output.writeVarInt(component(TRIM_COMPONENT))
+                        .writeVarInt(wire.map("minecraft:trim_material", armour.trim().material()) + 1)
+                        .writeVarInt(wire.map("minecraft:trim_pattern", armour.trim().pattern()) + 1);
+            }
         } else if (extra instanceof ItemExtra.Equippable worn) {
             output.writeVarInt(component(EQUIPPABLE_COMPONENT)).writeVarInt(worn.slot());
             writeWornSound(output, "minecraft:item.armor.equip_generic");

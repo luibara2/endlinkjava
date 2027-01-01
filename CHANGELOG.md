@@ -7,7 +7,12 @@
 - The Java server list shows the same player count and limit as the Bedrock one: everybody on the proxy, and Endlink's `maxPlayers`.
 
 ### Fixed
-- Sheep. Every sheep was white and had its wool on, whatever its colour and even when it was sheared.
+- The colours and kinds of mobs. Every sheep was white, every shulker purple, every horse white and every villager without a job, and the same went for cats, dogs and their collars, parrots, rabbits, axolotls, foxes, frogs, llamas, pandas, tropical fish, cows, pigs, chickens, mooshrooms, zombie villagers and copper golems.
+- What mobs show about themselves: sheared sheep, bogged and snow golems, charged and swelling creepers, angry wolves and bees, pollen, sitting pets, horns, puffed pufferfish, rolled up armadillos, cold striders, chests on donkeys and llamas, blocks carried by endermen, shulkers opening, and the size of slimes and magma cubes.
+- Falling sand, gravel, concrete powder and anvils were invisible while they fell.
+- Dyed leather armour, armour trims, tipped arrows and thrown potions had no colour.
+- Cushions were armour stands. Clients from 26.3 on, which have cushions, now draw them in their colour. In the hand and in menus, cushions and other items newer than 26.2 were sheets of paper.
+- Cats, rabbits, pufferfish, tropical fish and many baby animals were drawn in the wrong size.
 - Launch plates in front of a wall. Where the server's player hit the wall and the Java player flew past it, they were only put back after the flight, about ten blocks later. Now they are put back at once.
 - Ladders and vines while moving sideways. The server climbed almost twice as fast as the Java player and pulled them up by three blocks every two seconds.
 - Climbing a block. The speed a player gets back after a corner could push them off the block they were jumping onto, and being a block lower than the server was noticed late.

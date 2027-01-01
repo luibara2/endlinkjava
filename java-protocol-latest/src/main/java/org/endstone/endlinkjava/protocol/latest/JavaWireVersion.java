@@ -217,7 +217,17 @@ public final class JavaWireVersion {
         return remap == null ? id : remap.inverse("minecraft:item", id);
     }
 
+    public static final int CUSHION_ENTITY = 1 << 20;
+    private static final int CUSHION_ENTITY_777 = 33;
+
+    public boolean hasCushions() {
+        return atLeast(PROTOCOL_777);
+    }
+
     public int entityType(int id) {
+        if (id == CUSHION_ENTITY && hasCushions()) {
+            return CUSHION_ENTITY_777;
+        }
         return map("minecraft:entity_type", id);
     }
 

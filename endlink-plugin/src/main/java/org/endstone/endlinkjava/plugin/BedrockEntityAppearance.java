@@ -45,16 +45,14 @@ record BedrockEntityAppearance(
         Boolean sprinting,
         Boolean swimming,
         Boolean saddled,
-        Boolean gliding,
-        Byte color,
-        Boolean sheared) {
+        Boolean gliding) {
 
     static final int FLAG_GLIDING = 0x80;
 
     /** Nothing was said about anything. */
     static final BedrockEntityAppearance NOTHING = new BedrockEntityAppearance(
             null, false, null, null, null, null, null, null, null, null, null, null, null, null,
-            null, null, null, null, null);
+            null, null, null);
 
     /** How long a name tag may be before it is cut, which is well past anything meant to be read. */
     private static final int MAX_NAME_LENGTH = 512;
@@ -102,9 +100,7 @@ record BedrockEntityAppearance(
                 flag(metadata, EntityFlag.SPRINTING),
                 flag(metadata, EntityFlag.SWIMMING),
                 flag(metadata, EntityFlag.SADDLED),
-                flag(metadata, EntityFlag.GLIDING),
-                metadata.get(EntityDataTypes.COLOR),
-                flag(metadata, EntityFlag.SHEARED));
+                flag(metadata, EntityFlag.GLIDING));
     }
 
     /** A flag's value, or null when this packet said nothing about it. */
@@ -122,8 +118,7 @@ record BedrockEntityAppearance(
         return !nameSet && scale == null && width == null && height == null && canShowName == null
                 && alwaysShowName == null && invisible == null && hasGravity == null
                 && onFire == null && baby == null && silent == null && sneaking == null
-                && sprinting == null && swimming == null && saddled == null && gliding == null
-                && color == null && sheared == null;
+                && sprinting == null && swimming == null && saddled == null && gliding == null;
     }
 
     /** This, with everything the newer packet mentioned written over it. */
@@ -148,9 +143,7 @@ record BedrockEntityAppearance(
                 newer.sprinting != null ? newer.sprinting : sprinting,
                 newer.swimming != null ? newer.swimming : swimming,
                 newer.saddled != null ? newer.saddled : saddled,
-                newer.gliding != null ? newer.gliding : gliding,
-                newer.color != null ? newer.color : color,
-                newer.sheared != null ? newer.sheared : sheared);
+                newer.gliding != null ? newer.gliding : gliding);
     }
 
     /** Whether there is a name tag worth drawing. */

@@ -314,6 +314,12 @@ public final class PluginTestMain {
         test("a sleeping player lies in the bed the backend names", MovementTests::beds);
         test("a crouching player is drawn crouching", MovementTests::crouching);
         test("a climb takes the backend along at its own speed", MovementTests::climbing);
+        test("every mob colour lands on the field the client reads", MobLooksTests::layouts);
+        test("mobs are drawn in the colour the backend gave them", MobLooksTests::colours);
+        test("a mob that changes is redrawn, one that does not is left alone", MobLooksTests::changes);
+        test("cats, rabbits and babies keep their Java size", MobLooksTests::sizes);
+        test("dyed and trimmed armour keeps its colours", MobLooksTests::armour);
+        test("items newer than the oldest client are drawn by those that have them", MobLooksTests::laterItems);
         test("a player stands on a floor and never a hair below it", MovementTests::feetOnTheFloor);
         test("redstone wire joins and climbs", BlockShapesTests::redstoneWire);
         test("a placed wire reshapes its neighbours", BlockShapesTests::liveRedstone);
@@ -10787,26 +10793,6 @@ public final class PluginTestMain {
         }
     }
 
-    private static void sheepWool() throws Exception {
-        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
-        BedrockEntityTracker.Tracked sheep = new BedrockEntityTracker(1).spawn(
-                30, 300, UUID.randomUUID(), 5, 64, 5, 0F, 0F, 0F, 1, "minecraft:sheep");
-        EntityDataMap black = new EntityDataMap();
-        black.putType(EntityDataTypes.COLOR, (byte) 15);
-        sheep.updateAppearance(BedrockEntityAppearance.read(black));
-        List<byte[]> drawn = BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty());
-        check(drawn.size() == 1 && Arrays.equals(drawn.get(0), encoder.sheepWool(sheep.entityId(), 15)),
-                "a black sheep is black");
-        EntityDataMap shorn = new EntityDataMap();
-        shorn.setFlag(org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag.SHEARED, true);
-        sheep.updateAppearance(BedrockEntityAppearance.read(shorn));
-        drawn = BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty());
-        check(drawn.size() == 1 && Arrays.equals(drawn.get(0), encoder.sheepWool(sheep.entityId(), 31)),
-                "a shorn sheep keeps its colour");
-        check(BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty()).isEmpty(),
-                "nothing is said twice");
-    }
-
     private void ridingAndEntityLinks() throws Exception {
         BedrockEntityLinks links = new BedrockEntityLinks();
         check(links.apply(link(10, 1, EntityLinkData.Type.PASSENGER)).equals(List.of(10L)), "mount");
@@ -10828,7 +10814,6 @@ public final class PluginTestMain {
         check(BedrockVehicles.babyIndex("minecraft:piglin") == 17
                 && BedrockVehicles.babyIndex("minecraft:cow") == 16
                 && BedrockVehicles.babyIndex("minecraft:skeleton") == -1, "baby fields");
-        sheepWool();
         check(!BedrockVehicles.isLiving("minecraft:minecart")
                 && !BedrockVehicles.isLiving("minecraft:oak_boat"), "no attributes on vehicles");
 
