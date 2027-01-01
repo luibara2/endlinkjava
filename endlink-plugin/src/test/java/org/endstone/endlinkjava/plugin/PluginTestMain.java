@@ -484,6 +484,7 @@ public final class PluginTestMain {
         test("paintings hang where Bedrock hangs them", this::paintings);
         test("a fishing bobber belongs to its angler and dips on a bite", this::fishingBobbers);
         test("a refused pack ends the session and a failed one draws vanilla items", this::packAnswers);
+        test("blocks drawn before the packs are there are drawn again", this::blocksAreDrawnAgainWithThePacks);
         test("locks, NPC words and toasts", this::locksDialoguesAndToasts);
         test("a teleport replaces one the client has not confirmed", this::teleportReplacesAnUnconfirmedOne);
         test("movement from before a teleport does not undo it",
@@ -8783,6 +8784,65 @@ public final class PluginTestMain {
                 check(new String(readUntil(client, 0x20), StandardCharsets.UTF_8).contains("resource packs"),
                         "the player is told why");
             });
+        } finally {
+            EndlinkJavaContent.uninstall();
+        }
+    }
+
+    private void blocksAreDrawnAgainWithThePacks() throws Exception {
+        UUID pack = UUID.nameUUIDFromBytes("pack".getBytes(StandardCharsets.UTF_8));
+        Path root = Files.createTempDirectory("endlinkjava-packs");
+        try {
+            Files.createDirectories(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY));
+            Files.writeString(root.resolve(EndlinkJavaContent.MAPPINGS_DIRECTORY).resolve("a.properties"),
+                    "block-model.example:machine = example:machine");
+            EndlinkJavaContent.install(root);
+            EndlinkJavaContent.publishServed(List.of(new EndlinkJavaContent.ServedPack(
+                    pack, "own.zip", "http://127.0.0.1:1/served.zip", "1".repeat(40))));
+            RecordingAcceptor acceptor = new RecordingAcceptor();
+            try (JavaTcpListener listener = listener(acceptor, canonicalVerifier());
+                    Client client = Client.connect(listener.localAddress())) {
+                completeAuthenticatedConfiguration(client, listener.localAddress().getPort());
+                client.send(new byte[] {0x03}, FRAME_BYTES);
+                StartGamePacket start = new StartGamePacket();
+                start.setRuntimeEntityId(42L);
+                start.setBlockNetworkIdsHashed(true);
+                start.setPlayerPosition(Vector3f.from(8.5F, 65.62F, 8.5F));
+                start.setRotation(Vector2f.ZERO);
+                start.getBlockProperties().add(new BlockPropertyData("example:machine", NbtMap.EMPTY));
+                acceptor.transport.get().sendToFrontend(start);
+                readJoinSequence(client);
+                awaitPacket(acceptor, RequestChunkRadiusPacket.class, "chunk radius request");
+                PlayStatusPacket spawn = new PlayStatusPacket();
+                spawn.setStatus(PlayStatusPacket.Status.PLAYER_SPAWN);
+                acceptor.transport.get().sendToFrontend(spawn);
+                awaitPacket(acceptor, SetLocalPlayerAsInitializedPacket.class, "player initialization");
+                Thread.sleep(50);
+                client.send(teleportConfirm(1), FRAME_BYTES);
+
+                LevelChunkPacket column = new LevelChunkPacket();
+                column.setSubChunksLength(8);
+                column.setData(Unpooled.wrappedBuffer(solidSections(8)));
+                acceptor.transport.get().sendToFrontend(column);
+                readUntil(client, 0x2d);
+                UpdateSubChunkBlocksPacket placed = new UpdateSubChunkBlocksPacket();
+                placed.setPosition(Vector3i.ZERO);
+                placed.getStandardBlocks().add(new BlockChangeEntry(Vector3i.from(1, 2, 1),
+                        bedrockBlock(BedrockBlockHash.of("example:machine", Map.of())), 0, 0,
+                        BlockChangeEntry.MessageType.NONE));
+                acceptor.transport.get().sendToFrontend(placed);
+                int block = new JavaPacketReader(readUntil(client, 0x01)).readVarInt();
+                byte[] early = readUntil(client, 0x63);
+                equal(block, new JavaPacketReader(early).readVarInt(), "the block's own display");
+                check(!new String(early, StandardCharsets.ISO_8859_1).contains("example:machine"),
+                        "no model is named before the client has it");
+
+                client.send(packAnswer(pack, 0), FRAME_BYTES);
+                byte[] late = readUntil(client, 0x63);
+                equal(block, new JavaPacketReader(late).readVarInt(), "the same display is drawn again");
+                check(new String(late, StandardCharsets.ISO_8859_1).contains("example:machine"),
+                        "with its model once the client has the pack");
+            }
         } finally {
             EndlinkJavaContent.uninstall();
         }

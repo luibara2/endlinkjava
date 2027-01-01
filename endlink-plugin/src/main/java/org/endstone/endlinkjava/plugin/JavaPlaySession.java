@@ -545,7 +545,7 @@ final class JavaPlaySession {
      * <p>Keyed the same way {@link #bedrockColumns} is and emptied beside it, so the two cannot
      * disagree about which columns this side is holding.
      */
-    private final java.util.HashMap<Long, java.util.HashMap<Long, Integer>> blockDisplays =
+    private final java.util.HashMap<Long, java.util.HashMap<Long, DrawnBlock>> blockDisplays =
             new java.util.HashMap<>();
     /**
      * What each of the backend's block ids is drawn as, or null for one that is drawn as a state.
@@ -558,6 +558,9 @@ final class JavaPlaySession {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /** A model to hang on a display where one of the backend's blocks stands, and its turn. */
+    private record DrawnBlock(int entityId, BlockDisplay display) {
+    }
+
     private record BlockDisplay(String model, int yaw) {
     }
 
@@ -1408,10 +1411,30 @@ final class JavaPlaySession {
                 if (tracked.itemDisplayModel() != null) {
                     channel.write(entityItemDisplay(tracked, tracked.entityId(), tracked.itemDisplayModel()));
                 }
+                int[] parts = tracked.partIds();
+                String[] models = tracked.partModels();
+                for (int index = 0; index < parts.length && index < models.length; index++) {
+                    if (parts[index] >= 0) {
+                        channel.write(entityItemDisplay(tracked, parts[index], models[index]));
+                    }
+                }
                 sendEquipment(tracked, allEquipmentSlots());
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not draw an entity's items again: " + exception);
             }
+        }
+        List<DrawnBlock> blocks = new ArrayList<>();
+        synchronized (blockDisplays) {
+            blockDisplays.values().forEach(column -> blocks.addAll(column.values()));
+        }
+        try {
+            int carrier = blocks.isEmpty() ? 0 : displayCarrierItemId();
+            for (DrawnBlock block : blocks) {
+                channel.write(encoder.itemDisplay(block.entityId(), carrier, block.display().model(), 1.0F,
+                        blockDisplayTurn(block.display().yaw())));
+            }
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not draw the backend's blocks again: " + exception);
         }
     }
 
@@ -13338,7 +13361,7 @@ final class JavaPlaySession {
             return;
         }
         forgetColumnBlockDisplays(key);
-        java.util.HashMap<Long, Integer> drawn = new java.util.HashMap<>();
+        java.util.HashMap<Long, DrawnBlock> drawn = new java.util.HashMap<>();
         int carrier = displayCarrierItemId();
         for (int index = 0; index < sections.length; index++) {
             int[] blocks = sections[index];
@@ -13368,7 +13391,7 @@ final class JavaPlaySession {
                 if (entityId == null) {
                     break;
                 }
-                drawn.put(blockDisplayKey(x, y, z), entityId);
+                drawn.put(blockDisplayKey(x, y, z), new DrawnBlock(entityId, display));
                 logOnce("first block display " + display.model(),
                         "first drew block model " + display.model() + " at "
                                 + x + " " + y + " " + z);
@@ -13416,9 +13439,9 @@ final class JavaPlaySession {
         }
         long column = columnKey(chunkOf(x), chunkOf(z));
         long at = blockDisplayKey(x, y, z);
-        Integer previous;
+        DrawnBlock previous;
         synchronized (blockDisplays) {
-            java.util.HashMap<Long, Integer> drawn = blockDisplays.get(column);
+            java.util.HashMap<Long, DrawnBlock> drawn = blockDisplays.get(column);
             previous = drawn == null ? null : drawn.remove(at);
         }
         BlockDisplay display = blockDisplayFor(runtimeId);
@@ -13427,12 +13450,12 @@ final class JavaPlaySession {
             if (entityId != null) {
                 synchronized (blockDisplays) {
                     blockDisplays.computeIfAbsent(column, ignored -> new java.util.HashMap<>())
-                            .put(at, entityId);
+                            .put(at, new DrawnBlock(entityId, display));
                 }
             }
         }
         if (previous != null) {
-            removeBlockDisplays(List.of(previous));
+            removeBlockDisplays(List.of(previous.entityId()));
         }
     }
 
@@ -13457,12 +13480,12 @@ final class JavaPlaySession {
 
     /** Takes one column's displays away, which is owed whenever the column itself goes. */
     private void forgetColumnBlockDisplays(long key) {
-        java.util.HashMap<Long, Integer> drawn;
+        java.util.HashMap<Long, DrawnBlock> drawn;
         synchronized (blockDisplays) {
             drawn = blockDisplays.remove(key);
         }
         if (drawn != null && !drawn.isEmpty()) {
-            removeBlockDisplays(List.copyOf(drawn.values()));
+            removeBlockDisplays(drawn.values().stream().map(DrawnBlock::entityId).toList());
         }
     }
 
