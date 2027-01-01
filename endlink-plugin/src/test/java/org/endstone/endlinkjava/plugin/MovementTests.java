@@ -224,6 +224,35 @@ final class MovementTests {
                 "a height in water counts once two corrections agree, and bobbing does not");
         check(deep.glide(0, -1.2, 0), "a swimmer is pushed down as well");
         check(Math.abs(deep.takeSwimmingPush().y() + 0.24) < 1e-9, "by what the water leaves of it");
+        for (int delay : new int[] {1, 3, 6}) {
+            LaunchMatch match = new LaunchMatch();
+            match.thrown(0, 0.85, -2.7, 9, 100);
+            check(match.backendSays(0, 0.755, -1.474, 100) == EasedCorrection.Push.NONE, "the client has not answered yet");
+            EasedCorrection.Push slowed = match.confirmed(9, false, 100 + delay);
+            double speed = -2.7;
+            double client = 0;
+            for (int tick = 0; tick < 22; tick++) {
+                if (tick == delay) {
+                    speed += slowed.z();
+                }
+                client += speed;
+                speed *= 0.91;
+            }
+            double backend = -2.7;
+            speed = -1.474;
+            for (int tick = 1; tick < 22; tick++) {
+                backend += speed;
+                speed *= 0.91;
+            }
+            check(Math.abs(client - backend) < 0.5, "both land in one place after " + delay + " ticks: " + client + " " + backend);
+        }
+        LaunchMatch both = new LaunchMatch();
+        both.thrown(0, 0.85, -2.7, 9, 100);
+        both.backendSays(0, 0.755, -1.474, 100);
+        check(both.confirmed(9, true, 104) == EasedCorrection.Push.NONE, "thrown from the ground on both sides");
+        both.thrown(0, 0.85, -2.7, 9, 100);
+        both.backendSays(0, 0.755, -2.457, 100);
+        check(both.confirmed(9, false, 104) == EasedCorrection.Push.NONE, "thrown out of the air on both sides");
         check(!EasedCorrection.launches(0.51, 0.4, -0.22) && EasedCorrection.launches(0, 0.85, -2.7)
                 && EasedCorrection.launches(0, 0.9, 0), "a hit is not a launch plate");
         check(easing.takePush() == lost && easing.takePush() == EasedCorrection.Push.NONE, "it is given once");

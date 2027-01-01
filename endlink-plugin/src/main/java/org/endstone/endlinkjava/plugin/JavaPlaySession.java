@@ -1104,6 +1104,7 @@ final class JavaPlaySession {
     /** When the backend last threw the player, or zero. See {@link #LAUNCH_SETTLE_MILLIS}. */
     private long lastLaunchAt;
     private boolean knockedOnly;
+    private final LaunchMatch launchMatch = new LaunchMatch();
 
     private long keepAliveId;
     private long keepAliveSentAt;
@@ -3035,6 +3036,7 @@ final class JavaPlaySession {
                         || confirm.teleportId() > lastTeleportId) {
                     throw new JavaProtocolException("Java client confirmed an unknown teleport");
                 }
+                matchLaunch(launchMatch.confirmed(confirm.teleportId(), onGround, handshake.inputTick()));
                 EasedCorrection.Step landed = easing.confirmed(confirm.teleportId(), handshake.inputTick());
                 if (landed != null) {
                     easedEchoDue = true;
@@ -3411,6 +3413,20 @@ final class JavaPlaySession {
                 easing.cancel();
                 safeLog("Could not ease the Java client towards the backend: " + exception);
             }
+        }
+    }
+
+    private void matchLaunch(EasedCorrection.Push push) {
+        if (push == EasedCorrection.Push.NONE || riding.mounted() || glide.active() || javaFlying) {
+            return;
+        }
+        int teleportId = nextTeleportId();
+        try {
+            channel.write(encoder.positionAndLook(teleportId, 0, 0, 0,
+                    push.x(), 0, push.z(), 0, 0, RELATIVE_ENTIRELY));
+            traceTeleport(String.format("sent %d (launch matched, %.2f %.2f)", teleportId, push.x(), push.z()));
+        } catch (IOException | RuntimeException exception) {
+            safeLog("Could not match a launch: " + exception);
         }
     }
 
@@ -7725,6 +7741,7 @@ final class JavaPlaySession {
                 channel.write(encoder.positionAndLook(teleportId, 0, 0, 0, dx, dy, dz, 0, 0,
                         RELATIVE_EXCEPT_DELTA));
                 traceTeleport("sent " + teleportId + " (velocity)");
+                launchMatch.thrown(dx, dy, dz, teleportId, handshake.inputTick());
             } catch (IOException | RuntimeException exception) {
                 safeLog("Could not forward a backend velocity: " + exception);
                 return;
@@ -7815,6 +7832,7 @@ final class JavaPlaySession {
             }
             if (!unconditional) {
                 correctionsSeen++;
+                matchLaunch(launchMatch.backendSays(dx, dy, dz, handshake.inputTick()));
                 if (atTick != null && (easing.active() || easing.resting(atTick))) {
                     correctionsTooSoon++;
                     return;
@@ -7879,6 +7897,7 @@ final class JavaPlaySession {
                     replayX, replayY, replayZ);
             brokenGround.clear();
             easing.cancel();
+            launchMatch.forget();
             x = newX + replayX;
             y = newY + replayY;
             z = newZ + replayZ;
