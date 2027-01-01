@@ -1103,6 +1103,7 @@ final class JavaPlaySession {
     private int launchesForwarded;
     /** When the backend last threw the player, or zero. See {@link #LAUNCH_SETTLE_MILLIS}. */
     private long lastLaunchAt;
+    private boolean knockedOnly;
 
     private long keepAliveId;
     private long keepAliveSentAt;
@@ -3399,11 +3400,12 @@ final class JavaPlaySession {
                 easing.cancel();
                 return;
             }
-            EasedCorrection.Push push = easing.takePush(onGround && !heldJump(), !onGround);
+            EasedCorrection.Push push = swimming() ? easing.takeSwimmingPush()
+                    : easing.takePush(onGround && !heldJump(), !onGround);
             int teleportId = nextTeleportId();
             try {
                 channel.write(encoder.positionAndLook(teleportId, step.x(), step.y(), step.z(),
-                        push.x(), 0, push.z(), 0, 0, RELATIVE_ENTIRELY));
+                        push.x(), push.y(), push.z(), 0, 0, RELATIVE_ENTIRELY));
                 easing.sent(teleportId, step);
             } catch (IOException | RuntimeException exception) {
                 easing.cancel();
@@ -3418,11 +3420,16 @@ final class JavaPlaySession {
     }
 
     private boolean mayRegainSpeed() {
-        if (onGround || javaFlying || glide.active()) {
-            return false;
-        }
+        return !onGround && !javaFlying && !glide.active() && !feetInWater();
+    }
+
+    private boolean swimming() {
+        return !onGround && !javaFlying && !glide.active() && feetInWater();
+    }
+
+    private boolean feetInWater() {
         int state = javaStateAt((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
-        return state < waterStateId || state >= waterStateId + WATER_LEVELS;
+        return state >= waterStateId && state < waterStateId + WATER_LEVELS;
     }
 
     private boolean stoodSince(long atTick, Vector3f reported) {
@@ -3711,6 +3718,9 @@ final class JavaPlaySession {
         long since = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastLaunchAt);
         if (since < LAUNCH_SETTLE_MILLIS) {
             return true;
+        }
+        if (knockedOnly) {
+            return false;
         }
         // Past the settling time it takes both of the client's own claims to keep this open, and
         // one of them is not a claim it can make for free. "I am not on the ground" is a bit, and a
@@ -7706,6 +7716,7 @@ final class JavaPlaySession {
             }
             launchesForwarded++;
             lastLaunchAt = System.nanoTime();
+            knockedOnly = !EasedCorrection.launches(dx, dy, dz);
             int teleportId = nextTeleportId();
             try {
                 // Every position bit relative and the deltas absolute: the player does not move, and
@@ -7826,8 +7837,10 @@ final class JavaPlaySession {
                                 ? newY - BedrockFeet.fromEyes(reported.getY()) : 0;
                         boolean stays = easing.levelAgain(rise, atTick);
                         left = stays && rise > 0;
+                        double depth = !grounded && swimming() ? easing.agreedDepth(
+                                newY - BedrockFeet.fromEyes(reported.getY()), atTick) : 0;
                         if (!left && (stays ? easing.begin(aside.x(), rise, aside.z())
-                                : easing.glide(aside.x(), aside.z()))) {
+                                : easing.glide(aside.x(), depth, aside.z()))) {
                             correctionsEased++;
                             if (inStep && !grounded && mayRegainSpeed()) {
                                 Vector3f went = handshake.reportedDeltaAt(atTick);

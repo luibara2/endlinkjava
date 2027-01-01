@@ -13,24 +13,35 @@ final class EasedCorrection {
     private static final double LEAST_PUSH = 0.03;
     private static final double MOST_PUSH = 0.35;
 
-    record Push(double x, double z) {
+    record Push(double x, double y, double z) {
         static final Push NONE = new Push(0, 0);
+
+        Push(double x, double z) {
+            this(x, 0, z);
+        }
     }
 
     private static final int AGREES_WITHIN = 14;
     static final double GROUND_SHARE = 0.454;
     static final double AIR_SHARE = 0.14;
+    static final double WATER_SHARE = 0.2;
     static final int GROUND_REST = 4;
     static final int AIR_REST = 7;
+    static final int WATER_REST = 10;
+    static final double KNOCK = 1.0;
+    private static final double DEEP = 0.3;
     private static final double MOST_GLIDE = 0.3;
 
     private double glideX;
+    private double glideY;
     private double glideZ;
     private boolean gliding;
     private int rest;
     private long restingUntil = Long.MIN_VALUE;
     private long lastLevelAt = -AGREES_WITHIN - 1;
 
+    private double lastDepth;
+    private long lastDepthAt = -AGREES_WITHIN - 1;
     private double lastAsideX;
     private double lastAsideZ;
     private long lastAsideAt = -AGREES_WITHIN - 1;
@@ -82,8 +93,23 @@ final class EasedCorrection {
         return again;
     }
 
+    static boolean launches(double x, double y, double z) {
+        return Math.hypot(x, z) > KNOCK || y > KNOCK / 2;
+    }
+
+    double agreedDepth(double rise, long atTick) {
+        double kept = atTick - lastDepthAt <= AGREES_WITHIN ? shared(rise, lastDepth) : 0;
+        lastDepth = rise;
+        lastDepthAt = atTick;
+        return Math.abs(kept) < DEEP ? 0 : kept;
+    }
+
     boolean glide(double x, double z) {
-        if (Math.hypot(x, z) < WORTHWHILE) {
+        return glide(x, 0, z);
+    }
+
+    boolean glide(double x, double y, double z) {
+        if (Math.hypot(x, z) < WORTHWHILE && Math.abs(y) < WORTHWHILE) {
             return false;
         }
         cancel();
@@ -91,6 +117,7 @@ final class EasedCorrection {
         unsent = 1;
         gliding = true;
         glideX = x;
+        glideY = y;
         glideZ = z;
         return true;
     }
@@ -109,6 +136,17 @@ final class EasedCorrection {
         double size = Math.hypot(glideX, glideZ) * share;
         double scale = size > MOST_GLIDE ? share * MOST_GLIDE / size : share;
         return new Push(glideX * scale + given.x(), glideZ * scale + given.z());
+    }
+
+    Push takeSwimmingPush() {
+        takePush();
+        if (!gliding) {
+            return Push.NONE;
+        }
+        rest = WATER_REST;
+        double size = Math.sqrt(glideX * glideX + glideY * glideY + glideZ * glideZ) * WATER_SHARE;
+        double scale = size > MOST_GLIDE ? WATER_SHARE * MOST_GLIDE / size : WATER_SHARE;
+        return new Push(glideX * scale, glideY * scale, glideZ * scale);
     }
 
     Push takePush() {

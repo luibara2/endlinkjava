@@ -9,6 +9,8 @@
 ### Fixed
 - Beds. A Java player who sleeps lies in the bed, sees the sleep screen and can leave it. Before, they stood beside the bed while the server had them asleep in it.
 - Eating and drinking with the button held. The client chewed the first bite forever, because it was never told that the server had finished it.
+- Being hit while running. A hit was treated like a launch plate, so nothing was evened out until the player landed and stood still, and they were pulled back up to four blocks. Only real launches wait that long now.
+- Swimming. The server could have a swimmer up to two blocks higher or lower for as long as they floated, because only the height of a player on the ground was evened out.
 - Brushing a wall in a sprint. The Java client stops sprinting there and the server did not, because it ignores the end of a sprint while forward is held, so every jump afterwards was corrected.
 - Boats, empty buckets, glass bottles and lily pads used on water. The click was sent as one into the air and the server ignored it.
 - Driving a boat. The boat's place was reported at the height of the player's eyes, so the server corrected it several times a second, and every correction pulled the boat back by the length of the ping. The server's boat is now steered after the player's, and the player's is pushed gently instead of being put back.

@@ -218,6 +218,14 @@ final class MovementTests {
         check(Math.abs(glide.takePush(true, false).x() - 0.3) < 1e-9, "a long way is not a launch");
         check(!glide.levelAgain(0.5, 200) && glide.levelAgain(0.5, 206) && !glide.levelAgain(0.5, 300),
                 "a step up is waited for once");
+        EasedCorrection deep = new EasedCorrection();
+        check(deep.agreedDepth(-1.4, 300) == 0 && deep.agreedDepth(-1.2, 306) == -1.2
+                && deep.agreedDepth(0.9, 312) == 0 && deep.agreedDepth(0.2, 318) == 0,
+                "a height in water counts once two corrections agree, and bobbing does not");
+        check(deep.glide(0, -1.2, 0), "a swimmer is pushed down as well");
+        check(Math.abs(deep.takeSwimmingPush().y() + 0.24) < 1e-9, "by what the water leaves of it");
+        check(!EasedCorrection.launches(0.51, 0.4, -0.22) && EasedCorrection.launches(0, 0.85, -2.7)
+                && EasedCorrection.launches(0, 0.9, 0), "a hit is not a launch plate");
         check(easing.takePush() == lost && easing.takePush() == EasedCorrection.Push.NONE, "it is given once");
     }
 
