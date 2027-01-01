@@ -8966,13 +8966,32 @@ public final class PluginTestMain {
         }
     }
 
+    private static double readOwnAttribute(Client client) throws Exception {
+        while (true) {
+            JavaPacketReader update = new JavaPacketReader(readUntil(client, 0x83));
+            update.readVarInt();
+            update.readVarInt();
+            if (update.readVarInt() == 1) {
+                update.readVarInt();
+                return update.readDouble();
+            }
+        }
+    }
+
     private void locksDialoguesAndToasts() throws Exception {
         whileJoined((acceptor, client) -> {
             var locks = new org.cloudburstmc.protocol.bedrock.packet.UpdateClientInputLocksPacket();
             locks.setLockComponentData(4);
             readFor(client, 300);
             acceptor.transport.get().sendToFrontend(locks);
-            readUntil(client, 0x83);
+            equal(0.0, readOwnAttribute(client), "a locked player's speed");
+            equal(0.0, readOwnAttribute(client), "a locked player's jump");
+            sendBackendStartGame(acceptor, 55L);
+            changeDimension(acceptor, 2, 2008.5F, 65.62F, 2008.5F);
+            readUntil(client, 0x52);
+            equal(Java776Packets.PLAYER_MOVEMENT_SPEED, readOwnAttribute(client),
+                    "the next backend never locked the player, so they walk again");
+            equal(true, readOwnAttribute(client) > 0.4, "and jump again");
             var npc = new org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket();
             npc.setUniqueEntityId(77L);
             npc.setAction(org.cloudburstmc.protocol.bedrock.packet.NpcDialoguePacket.Action.OPEN);

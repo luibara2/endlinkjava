@@ -7600,10 +7600,8 @@ final class JavaPlaySession {
         // effects, while a Bedrock backend that changed the player's dimension does not send them
         // again - so without this, night vision went dark at every portal.
         writeAllEffects();
-        if (inputLocks != 0) {
-            writeMovementSpeed();
-            writeJumpStrength();
-        }
+        writeMovementSpeed();
+        writeJumpStrength();
         // The respawn above carried the mode, and a Java client derives that mode's abilities from
         // one exactly as it does from a join, so only what the backend added to them is resent.
         writePlayerAbilities();
