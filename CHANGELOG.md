@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- Web addresses in chat and in menus open when a Java player clicks them.
+- The Java server list shows the same player count and limit as the Bedrock one: everybody on the proxy, and Endlink's `maxPlayers`.
+
 ### Fixed
 - Beds. A Java player who sleeps lies in the bed, sees the sleep screen and can leave it. Before, they stood beside the bed while the server had them asleep in it.
 - Eating and drinking with the button held. The client chewed the first bite forever, because it was never told that the server had finished it.

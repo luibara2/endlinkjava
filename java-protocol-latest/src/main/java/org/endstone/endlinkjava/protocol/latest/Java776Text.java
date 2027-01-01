@@ -9,9 +9,13 @@ import org.endstone.endlinkjava.transport.JavaProtocolException;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A Java text component, as much of one as translated chat needs.
@@ -22,10 +26,14 @@ import java.util.Objects;
  * the other edition sends as structured JSON comes out as its own JSON source.
  *
  * <p>A component is either a literal or a translation key with arguments, optionally styled and
- * optionally followed by more components. That is the whole shape; anything richer - hover text,
- * click actions, fonts - is not something a translated Bedrock message can carry.
+ * optionally followed by more components. That is the whole shape; anything richer, such as hover text,
+ * is not something a translated Bedrock message can carry. Web addresses are the exception:
+ * {@link #toNbtWithLinks()} makes them open when they are clicked.
  */
 public final class Java776Text {
+    private static final Pattern LINK = Pattern.compile("(?i)\\bhttps?://[^\\s\u00a7<>\"]+");
+    private static final String AFTER_A_LINK = ".,;:!?)]}'";
+
     private final String literal;
     private final String translate;
     private final List<Java776Text> with;
@@ -327,7 +335,7 @@ public final class Java776Text {
                 output.writeUTF(literal);
             } else {
                 output.writeByte(10);   // unnamed root compound
-                writeBody(output);
+                writeBody(output, false, false);
             }
         } catch (IOException exception) {
             throw new JavaProtocolException("Unable to encode an NBT text component", exception);
@@ -342,7 +350,7 @@ public final class Java776Text {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(128);
         try (DataOutputStream output = new DataOutputStream(bytes)) {
             output.writeByte(10);
-            writeBody(output, true);
+            writeBody(output, true, false);
         } catch (IOException exception) {
             throw new JavaProtocolException("Unable to encode an NBT text component", exception);
         }
@@ -355,19 +363,87 @@ public final class Java776Text {
                 && !bold && !italic && !underlined && !strikethrough && !obfuscated;
     }
 
-    private void writeBody(DataOutputStream output) throws IOException {
-        writeBody(output, false);
+    public byte[] toNbtWithLinks() throws JavaProtocolException {
+        if (!hasLink()) {
+            return toNbt();
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(256);
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            output.writeByte(10);
+            writeBody(output, false, true);
+        } catch (IOException exception) {
+            throw new JavaProtocolException("Unable to encode an NBT text component", exception);
+        }
+        return bytes.toByteArray();
     }
 
-    private void writeBody(DataOutputStream output, boolean upright) throws IOException {
+    private boolean hasLink() {
+        return literal != null && LINK.matcher(literal).find()
+                || with.stream().anyMatch(Java776Text::hasLink)
+                || extra.stream().anyMatch(Java776Text::hasLink);
+    }
+
+    private record Piece(String text, boolean link) {
+    }
+
+    private static List<Piece> pieces(String text) {
+        List<Piece> pieces = new ArrayList<>();
+        Matcher matcher = LINK.matcher(text);
+        int cursor = 0;
+        while (matcher.find()) {
+            int end = matcher.end();
+            while (AFTER_A_LINK.indexOf(text.charAt(end - 1)) >= 0) {
+                end--;
+            }
+            String link = text.substring(matcher.start(), end);
+            if (!opens(link)) {
+                continue;
+            }
+            if (matcher.start() > cursor) {
+                pieces.add(new Piece(text.substring(cursor, matcher.start()), false));
+            }
+            pieces.add(new Piece(link, true));
+            cursor = end;
+        }
+        if (cursor > 0 && cursor < text.length()) {
+            pieces.add(new Piece(text.substring(cursor), false));
+        }
+        return pieces;
+    }
+
+    private static boolean opens(String link) {
+        try {
+            return new URI(link).getHost() != null;
+        } catch (URISyntaxException exception) {
+            return false;
+        }
+    }
+
+    private static void writePiece(DataOutputStream output, Piece piece) throws IOException {
+        writeString(output, "type", "text");
+        writeString(output, "text", piece.text());
+        if (piece.link()) {
+            writeFlag(output, "underlined", true);
+            output.writeByte(10);
+            output.writeUTF("click_event");
+            writeString(output, "action", "open_url");
+            writeString(output, "url", piece.text());
+            output.writeByte(0);
+        }
+        output.writeByte(0);
+    }
+
+
+    private void writeBody(DataOutputStream output, boolean upright, boolean links) throws IOException {
+        List<Piece> pieces = links && literal != null ? pieces(literal) : List.of();
         if (literal != null) {
             writeString(output, "type", "text");
-            writeString(output, "text", literal);
+            writeString(output, "text", pieces.isEmpty() ? literal : "");
         } else {
             writeString(output, "type", "translatable");
             writeString(output, "translate", translate);
             if (!with.isEmpty()) {
-                writeList(output, "with", with);
+                writeList(output, "with", List.of(), with, links);
             }
             if (fallback != null) {
                 writeString(output, "fallback", fallback);
@@ -394,20 +470,24 @@ public final class Java776Text {
         writeFlag(output, "underlined", underlined);
         writeFlag(output, "strikethrough", strikethrough);
         writeFlag(output, "obfuscated", obfuscated);
-        if (!extra.isEmpty()) {
-            writeList(output, "extra", extra);
+        if (!extra.isEmpty() || !pieces.isEmpty()) {
+            writeList(output, "extra", pieces, extra, links);
         }
         output.writeByte(0);    // end of compound
     }
 
-    private static void writeList(DataOutputStream output, String name, List<Java776Text> parts)
-            throws IOException {
+    private static void writeList(
+            DataOutputStream output, String name, List<Piece> pieces, List<Java776Text> parts, boolean links
+    ) throws IOException {
         output.writeByte(9);
         output.writeUTF(name);
         output.writeByte(10);   // a list of compounds
-        output.writeInt(parts.size());
+        output.writeInt(pieces.size() + parts.size());
+        for (Piece piece : pieces) {
+            writePiece(output, piece);
+        }
         for (Java776Text part : parts) {
-            part.writeBody(output);
+            part.writeBody(output, false, links);
         }
     }
 

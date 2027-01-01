@@ -983,7 +983,7 @@ public final class Java776ClientboundEncoder {
 
     /** System chat carrying a styled or translated component rather than one flat string. */
     public byte[] systemChat(Java776Text message, boolean overlay) throws JavaProtocolException {
-        byte[] component = message.toNbt();
+        byte[] component = overlay ? message.toNbt() : message.toNbtWithLinks();
         return packet(JavaConnectionPhase.PLAY, 0x79, output -> output.writeBytes(component).writeBoolean(overlay));
     }
 

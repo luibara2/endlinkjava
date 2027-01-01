@@ -94,6 +94,8 @@ public final class Protocol776TestMain {
                 this::interactVectors);
         test("a line break survives as a space where Java draws one line",
                 this::singleLineText);
+        test("a web address opens when a Java player clicks it",
+                this::webAddresses);
         test("a component is split into rows wherever its text breaks",
                 this::componentLines);
         test("glyph widths are the game's own, and a row is measured the way it measures one",
@@ -2697,6 +2699,41 @@ public final class Protocol776TestMain {
         bytes(hex("57" + "080007" + "6f6e652074776f"),
                 encoder.setActionBarText(Java776Text.literal("one\ntwo").singleLine()),
                 "an action bar carries the flattened line");
+    }
+
+    private static String latin(byte[] bytes) {
+        return new String(bytes, StandardCharsets.ISO_8859_1);
+    }
+
+    private void webAddresses() throws Exception {
+        bytes(hex("0a" + "08000474797065000474657874" + "080004746578740000"
+                        + "09000565787472610a00000003"
+                        + "08000474797065000474657874" + "080004746578740003617420" + "00"
+                        + "08000474797065000474657874" + "080004746578740" + "00c" + "687474703a2f2f612e622f63"
+                        + "01000a756e6465726c696e656401"
+                        + "0a000b636c69636b5f6576656e74" + "080006616374696f6e00086f70656e5f75726c"
+                        + "08000375726c000c" + "687474703a2f2f612e622f63" + "00" + "00"
+                        + "08000474797065000474657874" + "0800047465787400012e" + "00"
+                        + "00"),
+                Java776Text.literal("at http://a.b/c.").toNbtWithLinks(),
+                "a web address opens when clicked, and the full stop after it is not part of it");
+        for (String text : List.of("no address", "http:// nothing", "https://[broken", "ftp://a.b", "xhttps://a.b",
+                "https://:80/x")) {
+            Java776Text plain = Java776Text.literal(text).withColor("red");
+            bytes(plain.toNbt(), plain.toNbtWithLinks(),
+                    "what the game could not open stays text, because a bad address ends the connection: " + text);
+        }
+        Java776Text nested = Java776Text.literal("Vote: ").withExtra(List.of(
+                Java776Text.literal("HTTPS://a.b/#vote and (https://c.d/?x=1&y=2)").withColor("aqua")));
+        String nbt = latin(nested.toNbtWithLinks());
+        check(nbt.contains("HTTPS://a.b/#vote"), "a part is searched too");
+        equal(2, nbt.split("click_event", -1).length - 1, "both addresses open");
+        check(nbt.contains("https://c.d/?x=1&y=2") && !nbt.contains("y=2)"), "without the bracket around one");
+        check(latin(encoder.systemChat(nested, false)).contains("open_url"), "chat carries the click");
+        check(!latin(encoder.systemChat(nested, true)).contains("open_url"), "the line over the hotbar cannot be clicked");
+        check(latin(Java776Dialog.multiAction(Java776Text.literal("Vote"), nested,
+                List.of(new Java776Dialog.Button(Java776Text.literal("Done"), "a:b")), null)).contains("open_url"),
+                "the text of a dialog carries it as well");
     }
 
     /** The literal text of a component, for a test that is about the text and not the styling. */

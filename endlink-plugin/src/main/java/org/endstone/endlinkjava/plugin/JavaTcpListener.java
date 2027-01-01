@@ -58,6 +58,7 @@ final class JavaTcpListener implements AutoCloseable {
     private final ThreadPoolExecutor connectionWorkers;
     private final ScheduledThreadPoolExecutor deadlineScheduler;
 
+    private final ProxyRoom room;
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
 
@@ -79,7 +80,7 @@ final class JavaTcpListener implements AutoCloseable {
             JavaAllowlist allowlist,
             Consumer<String> logger
     ) {
-        this(config, frontendAcceptor, loginKeyPair, sessionVerifier, allowlist, null, logger);
+        this(config, frontendAcceptor, loginKeyPair, sessionVerifier, allowlist, null, null, logger);
     }
 
     JavaTcpListener(
@@ -89,6 +90,7 @@ final class JavaTcpListener implements AutoCloseable {
             SessionVerifier sessionVerifier,
             JavaAllowlist allowlist,
             String serverIcon,
+            ProxyRoom room,
             Consumer<String> logger
     ) {
         if (config.allowlistEnabled() && allowlist == null) {
@@ -96,6 +98,7 @@ final class JavaTcpListener implements AutoCloseable {
         }
         this.allowlist = allowlist;
         this.serverIcon = serverIcon;
+        this.room = room == null ? new ProxyRoom(this::authenticatedConnections, config.maximumPlayers()) : room;
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.frontendAcceptor = java.util.Objects.requireNonNull(frontendAcceptor, "frontendAcceptor");
         this.loginKeyPair = java.util.Objects.requireNonNull(loginKeyPair, "loginKeyPair");
@@ -243,6 +246,7 @@ final class JavaTcpListener implements AutoCloseable {
                     serverIcon,
                     authenticationAdmission,
                     this::authenticatedConnections,
+                    room,
                     deadlineScheduler,
                     logger,
                     closedSession -> {

@@ -90,6 +90,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private static final int MAX_CONFIGURATION_PACKETS = 16;
     private static final String NOT_LISTED_REASON = "Java account is not on the allowlist";
     private static final String FULL_REASON = "The server is full for Java players";
+    private static final String NO_ROOM_REASON = "The server is full";
     static final String RELOAD_REASON =
             "Java support is restarting for an update.\nYou can join again in a few seconds.";
     private static final String FRONTEND_STOPPED = "Direct frontend stopped";
@@ -105,6 +106,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     private final String serverIcon;
     private final AuthenticationAdmission authenticationAdmission;
     private final IntSupplier activeConnections;
+    private final ProxyRoom room;
     private final ScheduledExecutorService deadlineScheduler;
     private final Consumer<String> logger;
     private final Consumer<JavaClientSession> closeListener;
@@ -158,6 +160,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
             String serverIcon,
             AuthenticationAdmission authenticationAdmission,
             IntSupplier activeConnections,
+            ProxyRoom room,
             ScheduledExecutorService deadlineScheduler,
             Consumer<String> logger,
             Consumer<JavaClientSession> closeListener
@@ -174,6 +177,7 @@ final class JavaClientSession implements Runnable, AutoCloseable {
                 "authenticationAdmission"
         );
         this.activeConnections = java.util.Objects.requireNonNull(activeConnections, "activeConnections");
+        this.room = java.util.Objects.requireNonNull(room, "room");
         this.deadlineScheduler = java.util.Objects.requireNonNull(deadlineScheduler, "deadlineScheduler");
         this.logger = java.util.Objects.requireNonNull(logger, "logger");
         this.closeListener = java.util.Objects.requireNonNull(closeListener, "closeListener");
@@ -259,8 +263,8 @@ final class JavaClientSession implements Runnable, AutoCloseable {
         writePacket(
                 encoder.statusResponse(new Java776ClientboundEncoder.StatusSnapshot(
                         config.statusDescription(),
-                        config.maximumPlayers(),
-                        Math.min(activeConnections.getAsInt(), config.maximumPlayers()),
+                        room.maximum(),
+                        Math.min(room.online().getAsInt(), room.maximum()),
                         serverIcon
                 )),
                 STATUS_FRAME_BYTES
@@ -1043,6 +1047,11 @@ final class JavaClientSession implements Runnable, AutoCloseable {
     }
 
     private boolean admitPlayer() {
+        if (room.full()) {
+            tryDisconnect(NO_ROOM_REASON);
+            close(NO_ROOM_REASON);
+            return false;
+        }
         admitted = true;
         if (activeConnections.getAsInt() <= config.maximumPlayers()) {
             return true;

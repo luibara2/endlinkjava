@@ -337,6 +337,7 @@ public final class PluginTestMain {
         test("silent connections cannot keep players out", this::silentConnectionsGiveWay);
         test("a failed accept does not end the listener", this::acceptFailureIsTransient);
         test("Java players beyond the limit are told the server is full", this::fullForJavaPlayers);
+        test("Java and Bedrock players share one count and one limit", this::sharedPlayerCount);
         test("only listed Java accounts get in", this::allowlistedLogin);
         test("the Java allowlist follows accounts, not names", this::allowlistRules);
         test("an IPv6 network counts as one address", this::ipv6Network);
@@ -1163,6 +1164,42 @@ public final class PluginTestMain {
         }
     }
 
+    private void sharedPlayerCount() throws Exception {
+        AtomicInteger everybody = new AtomicInteger(12);
+        int port = unusedPort();
+        EndlinkJavaConfig config = withAllowlist(testConfig(port, "Standalone test",
+                Duration.ofSeconds(5), 4, false), false);
+        RecordingAcceptor acceptor = new RecordingAcceptor();
+        acceptor.port.set(port);
+        try (JavaTcpListener listener = new JavaTcpListener(config, acceptor,
+                JavaOnlineCrypto.generateRsaKeyPair(), canonicalVerifier(), null, null,
+                new ProxyRoom(everybody::get, 30), ignored -> { })) {
+            listener.start();
+            for (int online : new int[] {12, 29, 30, 31}) {
+                everybody.set(online);
+                try (Client client = Client.connect(listener.localAddress())) {
+                    client.send(handshake(776, port, 1), PRE_AUTH_FRAME_BYTES);
+                    client.send(new byte[] {0}, PRE_AUTH_FRAME_BYTES);
+                    JavaPacketReader status = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
+                    status.readVarInt();
+                    String json = status.readString(32_767);
+                    check(json.contains("\"online\":" + Math.min(online, 30)) && json.contains("\"max\":30"),
+                            "everybody on the proxy is counted: " + json);
+                }
+                try (Client client = Client.connect(listener.localAddress())) {
+                    byte[] packet = firstConfigurationPacket(client, 776, port);
+                    if (online < 30) {
+                        assertBrandMessage(packet);
+                    } else {
+                        equal(2, new JavaPacketReader(packet).readVarInt(), "disconnected");
+                        check(new String(packet, StandardCharsets.UTF_8).contains("The server is full"),
+                                "because there is no room left for anybody");
+                    }
+                }
+            }
+        }
+    }
+
     private void allowlistRules() throws Exception {
         Path directory = Files.createTempDirectory("endlinkjava-allowlist-test-");
         try {
@@ -1255,6 +1292,10 @@ public final class PluginTestMain {
     }
 
     private static EndlinkJavaConfig withAllowlist(EndlinkJavaConfig c) {
+        return withAllowlist(c, true);
+    }
+
+    private static EndlinkJavaConfig withAllowlist(EndlinkJavaConfig c, boolean enabled) {
         return new EndlinkJavaConfig(c.listenerAddress(), c.listenerPort(), c.maximumPlayers(),
                 c.maximumConnectionsPerAddress(), c.statusDescription(), c.compressionThreshold(),
                 c.handshakeTimeout(), c.loginTimeout(), c.configurationTimeout(), c.verifyClientIp(),
@@ -1262,7 +1303,7 @@ public final class PluginTestMain {
                 c.authenticationAddressAttemptsPerMinute(), 20,
                 c.authenticationUpstreamBackoff(), c.resourcePackPort(), c.resourcePackBindAddress(),
                 c.resourcePackUrl(), c.resourcePackRequired(), c.captureDirectory(), c.mineskinApiKey(),
-                c.geyserSkinLookup(), c.viewDistance(), true, "closed");
+                c.geyserSkinLookup(), c.viewDistance(), enabled, "closed");
     }
 
     private void ipv6Network() throws Exception {
@@ -1620,7 +1661,10 @@ public final class PluginTestMain {
                 client.send(new byte[] {0}, PRE_AUTH_FRAME_BYTES);
                 JavaPacketReader status = new JavaPacketReader(client.read(PRE_AUTH_FRAME_BYTES));
                 equal(0, status.readVarInt(), "lifecycle status id");
-                check(status.readString(32_767).contains("Lifecycle test"), "configured description used");
+                String json = status.readString(32_767);
+                check(json.contains("Lifecycle test"), "configured description used");
+                check(json.contains("\"max\":30") && json.contains("\"online\":0"),
+                        "the list shows the proxy's own limit, not max-java-players: " + json);
             }
             check(Files.isDirectory(directory.resolve("protocols")), "protocol module directory created");
             check(log.stream().anyMatch(message -> message.contains("online authentication required")),
@@ -12371,7 +12415,9 @@ public final class PluginTestMain {
     private record TestPluginContext(Path dataFolder, List<String> messages) implements PluginContext {
         @Override
         public ProxyConfig proxyConfig() {
-            return null;
+            java.util.Properties properties = new java.util.Properties();
+            properties.setProperty("maxPlayers", "30");
+            return ProxyConfig.from(properties);
         }
 
         @Override

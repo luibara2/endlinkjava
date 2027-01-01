@@ -74,7 +74,9 @@ public final class StandaloneArtifactTestMain {
                         new Class<?>[] {contextType},
                         (proxy, method, methodArguments) -> switch (method.getName()) {
                             case "dataFolder" -> dataFolder;
-                            case "proxyConfig" -> null;
+                            case "proxyConfig" -> method.getReturnType()
+                                    .getMethod("from", java.util.Properties.class)
+                                    .invoke(null, new java.util.Properties());
                             case "info" -> {
                                 messages.add((String) methodArguments[0]);
                                 yield null;

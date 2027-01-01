@@ -179,7 +179,11 @@ public final class Java776Dialog {
         out.writeByte(TAG_COMPOUND);
         out.writeInt(1);
         writeString(out, "type", "minecraft:plain_message");
-        writeComponent(out, "contents", body);
+        try {
+            writeComponent(out, "contents", body.toNbtWithLinks());
+        } catch (JavaProtocolException exception) {
+            throw new IOException(exception);
+        }
         writeInt(out, "width", TEXT_WIDTH);
         out.writeByte(TAG_END);
     }
@@ -311,6 +315,10 @@ public final class Java776Dialog {
         } catch (JavaProtocolException exception) {
             throw new IOException(exception);
         }
+        writeComponent(out, name, root);
+    }
+
+    private static void writeComponent(DataOutputStream out, String name, byte[] root) throws IOException {
         out.writeByte(root[0]);
         out.writeUTF(name);
         out.write(root, 1, root.length - 1);

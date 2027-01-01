@@ -267,6 +267,7 @@ public final class EndlinkJavaPlugin implements EndlinkPlugin {
                     sessionVerifier,
                     allowlist,
                     JavaServerIcon.load(context.dataFolder(), context::info),
+                    new ProxyRoom(() -> runtime.players().size(), context.proxyConfig().maxPlayers()),
                     context::info
             );
             newListener.start();

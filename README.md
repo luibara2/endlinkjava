@@ -91,7 +91,7 @@ All settings are in `plugins/EndlinkJava/config.properties`, each with an explan
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `listener-port` | `25565` | Port Java players join on |
-| `max-java-players` | `80` | Most Java players at once, 1 to 99. On a small VPS, start with 10 to 20. With more memory, raise it and watch heap use. See [performance](docs/KNOWN-ISSUES.md#performance) |
+| `max-java-players` | `80` | Most Java players at once, 1 to 99. The server list shows everybody on the proxy and Endlink's `maxPlayers`, and nobody joins once that is reached. Set both to the same number for one shared limit. On a small VPS, start with 10 to 20. With more memory, raise it and watch heap use. See [performance](docs/KNOWN-ISSUES.md#performance) |
 | `status-description` | | Text in the server list. A 64x64 `server-icon.png` in the same folder is the picture |
 | `resource-pack-url` | | Address players download the resource pack from |
 | `resource-pack-required` | `true` | Whether a player who refuses the pack can still play |
