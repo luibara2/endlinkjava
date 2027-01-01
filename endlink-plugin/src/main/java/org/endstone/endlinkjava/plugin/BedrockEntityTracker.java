@@ -447,6 +447,7 @@ final class BedrockEntityTracker {
         float scale = 1.0F;
         boolean baby;
         boolean saddled;
+        int wool;
         float speed = -1F;
         float jumpStrength = -1F;
     }

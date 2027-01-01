@@ -15,6 +15,7 @@ import java.util.OptionalInt;
 
 final class BedrockMobBody {
     private static final int SADDLE_SLOT = 7;
+    private static final int SHEARED = 0x10;
     private static final float BABY_SCALE = 0.5F;
     private static final float MIN_SCALE = 0.0625F;
     private static final float MAX_SCALE = 16F;
@@ -25,7 +26,7 @@ final class BedrockMobBody {
     static List<byte[]> appearance(Java776ClientboundEncoder encoder,
             BedrockEntityTracker.Tracked tracked, OptionalInt saddleItem)
             throws JavaProtocolException {
-        List<byte[]> packets = new ArrayList<>(3);
+        List<byte[]> packets = new ArrayList<>(4);
         String type = tracked.javaIdentifier();
         if (tracked.backendIdentifier() != null || !BedrockVehicles.isLiving(type)) {
             return packets;
@@ -37,6 +38,14 @@ final class BedrockMobBody {
         if (babyIndex >= 0 && baby != body.baby) {
             body.baby = baby;
             packets.add(encoder.entityBaby(tracked.entityId(), babyIndex, baby));
+        }
+        if ("minecraft:sheep".equals(type)) {
+            int wool = (appearance.color() == null ? 0 : appearance.color() & 0x0F)
+                    | (Boolean.TRUE.equals(appearance.sheared()) ? SHEARED : 0);
+            if (wool != body.wool) {
+                body.wool = wool;
+                packets.add(encoder.sheepWool(tracked.entityId(), wool));
+            }
         }
         Float scale = appearance.scale();
         if (scale != null) {

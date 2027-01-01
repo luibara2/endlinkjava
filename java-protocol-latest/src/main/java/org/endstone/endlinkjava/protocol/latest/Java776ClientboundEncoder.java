@@ -1587,6 +1587,16 @@ public final class Java776ClientboundEncoder {
         });
     }
 
+    public byte[] sheepWool(int entityId, int wool) throws JavaProtocolException {
+        requireEntityId(entityId);
+        return packet(JavaConnectionPhase.PLAY, 0x63, output -> output
+                .writeVarInt(entityId)
+                .writeByte(SHEEP_WOOL_INDEX)
+                .writeVarInt(BYTE_SERIALIZER)
+                .writeByte(wool)
+                .writeByte(END_OF_ENTITY_DATA));
+    }
+
     public byte[] rotateHead(int entityId, float headYaw) throws JavaProtocolException {
         requireEntityId(entityId);
         requireFinite(headYaw, "headYaw");
@@ -2526,6 +2536,7 @@ public final class Java776ClientboundEncoder {
 
     /** {@code EntityDataSerializers.BYTE}, the first registered. */
     private static final int BYTE_SERIALIZER = 0;
+    private static final int SHEEP_WOOL_INDEX = 18;
     /** {@code EntityDataSerializers.COMPONENT}, the sixth registered. */
     private static final int COMPONENT_SERIALIZER = 5;
     /** {@code EntityDataSerializers.OPTIONAL_COMPONENT}, the seventh registered. */

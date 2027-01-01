@@ -10787,6 +10787,26 @@ public final class PluginTestMain {
         }
     }
 
+    private static void sheepWool() throws Exception {
+        Java776ClientboundEncoder encoder = new Java776ClientboundEncoder(2_097_152);
+        BedrockEntityTracker.Tracked sheep = new BedrockEntityTracker(1).spawn(
+                30, 300, UUID.randomUUID(), 5, 64, 5, 0F, 0F, 0F, 1, "minecraft:sheep");
+        EntityDataMap black = new EntityDataMap();
+        black.putType(EntityDataTypes.COLOR, (byte) 15);
+        sheep.updateAppearance(BedrockEntityAppearance.read(black));
+        List<byte[]> drawn = BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty());
+        check(drawn.size() == 1 && Arrays.equals(drawn.get(0), encoder.sheepWool(sheep.entityId(), 15)),
+                "a black sheep is black");
+        EntityDataMap shorn = new EntityDataMap();
+        shorn.setFlag(org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag.SHEARED, true);
+        sheep.updateAppearance(BedrockEntityAppearance.read(shorn));
+        drawn = BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty());
+        check(drawn.size() == 1 && Arrays.equals(drawn.get(0), encoder.sheepWool(sheep.entityId(), 31)),
+                "a shorn sheep keeps its colour");
+        check(BedrockMobBody.appearance(encoder, sheep, java.util.OptionalInt.empty()).isEmpty(),
+                "nothing is said twice");
+    }
+
     private void ridingAndEntityLinks() throws Exception {
         BedrockEntityLinks links = new BedrockEntityLinks();
         check(links.apply(link(10, 1, EntityLinkData.Type.PASSENGER)).equals(List.of(10L)), "mount");
@@ -10808,6 +10828,7 @@ public final class PluginTestMain {
         check(BedrockVehicles.babyIndex("minecraft:piglin") == 17
                 && BedrockVehicles.babyIndex("minecraft:cow") == 16
                 && BedrockVehicles.babyIndex("minecraft:skeleton") == -1, "baby fields");
+        sheepWool();
         check(!BedrockVehicles.isLiving("minecraft:minecart")
                 && !BedrockVehicles.isLiving("minecraft:oak_boat"), "no attributes on vehicles");
 

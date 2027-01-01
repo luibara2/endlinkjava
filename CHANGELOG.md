@@ -7,6 +7,7 @@
 - The Java server list shows the same player count and limit as the Bedrock one: everybody on the proxy, and Endlink's `maxPlayers`.
 
 ### Fixed
+- Sheep. Every sheep was white and had its wool on, whatever its colour and even when it was sheared.
 - Launch plates in front of a wall. Where the server's player hit the wall and the Java player flew past it, they were only put back after the flight, about ten blocks later. Now they are put back at once.
 - Ladders and vines while moving sideways. The server climbed almost twice as fast as the Java player and pulled them up by three blocks every two seconds.
 - Climbing a block. The speed a player gets back after a corner could push them off the block they were jumping onto, and being a block lower than the server was noticed late.
