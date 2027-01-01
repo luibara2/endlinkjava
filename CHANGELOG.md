@@ -9,6 +9,9 @@
 - Boats, empty buckets, glass bottles and lily pads used on water. The click was sent as one into the air and the server ignored it.
 - Driving a boat. The boat's place was reported at the height of the player's eyes, so the server corrected it several times a second, and every correction pulled the boat back by the length of the ping. The server's boat is now steered after the player's, and the player's is pushed gently instead of being put back.
 - Blocks and the parts of entities drawn from a resource pack. Whatever came into view before the client had loaded its packs stayed a sheet of paper until the player left.
+- Jumping on with the key held, over slabs and stairs above all. The server jumps a few ticks beside the player there, and the screen shook because every difference that came from that alone was evened out and then back again.
+- Small corrections while walking no longer shake the screen or carry the player into a stair or a slab: the player is pushed along instead of moved.
+- A server that renews a speed effect every few seconds no longer takes the sprint away from a player who starts running at that moment.
 - Mining while standing on a chest or another block lower than a full one. The player was put back to where they had started mining.
 - Jumping past the corner of a block. A Java client loses its speed there where a Bedrock server does not, and fell further behind with every jump. It now gets that speed back.
 - A player who was moved before they pressed their first key was walked away by the server.

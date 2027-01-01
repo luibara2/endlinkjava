@@ -17,6 +17,23 @@ final class EasedCorrection {
         static final Push NONE = new Push(0, 0);
     }
 
+    private static final int AGREES_WITHIN = 14;
+    static final double GROUND_SHARE = 0.454;
+    static final double AIR_SHARE = 0.14;
+    static final int GROUND_REST = 4;
+    static final int AIR_REST = 7;
+    private static final double MOST_GLIDE = 0.3;
+
+    private double glideX;
+    private double glideZ;
+    private boolean gliding;
+    private int rest;
+    private long restingUntil = Long.MIN_VALUE;
+    private long lastLevelAt = -AGREES_WITHIN - 1;
+
+    private double lastAsideX;
+    private double lastAsideZ;
+    private long lastAsideAt = -AGREES_WITHIN - 1;
     private Step step;
     private Push push = Push.NONE;
     private int unsent;
@@ -38,8 +55,60 @@ final class EasedCorrection {
         return new Push(x * kept, z * kept);
     }
 
+    Step agreed(double x, double z, long atTick, boolean inStep) {
+        boolean recent = atTick - lastAsideAt <= AGREES_WITHIN;
+        Step kept = inStep ? new Step(x, 0, z)
+                : new Step(recent ? shared(x, lastAsideX) : 0, 0, recent ? shared(z, lastAsideZ) : 0);
+        lastAsideX = x;
+        lastAsideZ = z;
+        lastAsideAt = atTick;
+        return kept;
+    }
+
+    private static double shared(double now, double before) {
+        return now * before <= 0 ? 0 : Math.abs(now) < Math.abs(before) ? now : before;
+    }
+
     void pushing(Push given) {
         push = given;
+    }
+
+    boolean levelAgain(double rise, long atTick) {
+        if (Math.abs(rise) < WORTHWHILE) {
+            return false;
+        }
+        boolean again = atTick - lastLevelAt <= AGREES_WITHIN;
+        lastLevelAt = atTick;
+        return again;
+    }
+
+    boolean glide(double x, double z) {
+        if (Math.hypot(x, z) < WORTHWHILE) {
+            return false;
+        }
+        cancel();
+        step = new Step(0, 0, 0);
+        unsent = 1;
+        gliding = true;
+        glideX = x;
+        glideZ = z;
+        return true;
+    }
+
+    boolean resting(long atTick) {
+        return atTick < restingUntil;
+    }
+
+    Push takePush(boolean sliding, boolean airborne) {
+        Push given = airborne ? takePush() : Push.NONE;
+        if (!gliding) {
+            return given;
+        }
+        rest = sliding ? GROUND_REST : AIR_REST;
+        double share = sliding ? GROUND_SHARE : AIR_SHARE;
+        double size = Math.hypot(glideX, glideZ) * share;
+        double scale = size > MOST_GLIDE ? share * MOST_GLIDE / size : share;
+        return new Push(glideX * scale + given.x(), glideZ * scale + given.z());
     }
 
     Push takePush() {
@@ -56,6 +125,7 @@ final class EasedCorrection {
         if (x * x + y * y + z * z < WORTHWHILE * WORTHWHILE) {
             return false;
         }
+        gliding = false;
         step = new Step(x / STEPS, y / STEPS, z / STEPS);
         unsent = STEPS;
         unconfirmed = 0;
@@ -74,6 +144,15 @@ final class EasedCorrection {
         unconfirmed++;
     }
 
+    Step confirmed(int teleportId, long atTick) {
+        boolean glided = gliding;
+        Step landed = confirmed(teleportId);
+        if (landed != null && glided && !active()) {
+            restingUntil = atTick + rest;
+        }
+        return landed;
+    }
+
     Step confirmed(int teleportId) {
         Step landed = taken.remove(teleportId);
         if (landed == null) {
@@ -88,6 +167,7 @@ final class EasedCorrection {
 
     void cancel() {
         step = null;
+        gliding = false;
         push = Push.NONE;
         unsent = 0;
         unconfirmed = 0;

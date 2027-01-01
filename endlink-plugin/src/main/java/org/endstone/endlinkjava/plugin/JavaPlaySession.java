@@ -3034,7 +3034,7 @@ final class JavaPlaySession {
                         || confirm.teleportId() > lastTeleportId) {
                     throw new JavaProtocolException("Java client confirmed an unknown teleport");
                 }
-                EasedCorrection.Step landed = easing.confirmed(confirm.teleportId());
+                EasedCorrection.Step landed = easing.confirmed(confirm.teleportId(), handshake.inputTick());
                 if (landed != null) {
                     easedEchoDue = true;
                     handshake.shift(landed.x(), landed.y(), landed.z());
@@ -3399,7 +3399,7 @@ final class JavaPlaySession {
                 easing.cancel();
                 return;
             }
-            EasedCorrection.Push push = onGround ? EasedCorrection.Push.NONE : easing.takePush();
+            EasedCorrection.Push push = easing.takePush(onGround && !heldJump(), !onGround);
             int teleportId = nextTeleportId();
             try {
                 channel.write(encoder.positionAndLook(teleportId, step.x(), step.y(), step.z(),
@@ -3410,6 +3410,11 @@ final class JavaPlaySession {
                 safeLog("Could not ease the Java client towards the backend: " + exception);
             }
         }
+    }
+
+    private boolean heldJump() {
+        BedrockMovementInput.Keys held = heldKeys;
+        return held != null && held.jump();
     }
 
     private boolean mayRegainSpeed() {
@@ -3493,6 +3498,7 @@ final class JavaPlaySession {
                 synchronized (positionLock) {
                     javaSprinting = sprinting;
                 }
+                sprintCrossedSpeed(sprinting);
                 logOnce("player sprint", "is reading the Java client's own sprint, not its key");
             }
             case OPEN_HORSE_INVENTORY -> openVehicleInventory();
@@ -5108,7 +5114,7 @@ final class JavaPlaySession {
         } catch (IOException | RuntimeException exception) {
             safeLog("Could not deliver an effect: " + exception);
         }
-        if (BedrockMobEffects.changesSpeed(bedrockId)) {
+        if (BedrockMobEffects.changesSpeed(bedrockId) && speedChanged()) {
             writeMovementSpeed();
         }
     }
@@ -5271,6 +5277,27 @@ final class JavaPlaySession {
         frontend.sendToProxy(request);
     }
 
+    private record StatedSpeed(List<Java776ClientboundEncoder.AttributeModifier> effects, boolean sprinting, long at) {
+    }
+
+    private static final long SPEED_CROSSING_NANOS = TimeUnit.MILLISECONDS.toNanos(1500);
+    private volatile StatedSpeed statedSpeed;
+
+    private boolean speedChanged() {
+        StatedSpeed stated = statedSpeed;
+        synchronized (bedrockLock) {
+            return !(stated == null ? List.of() : stated.effects()).equals(effects.movementModifiers(false));
+        }
+    }
+
+    private void sprintCrossedSpeed(boolean sprinting) {
+        StatedSpeed stated = statedSpeed;
+        if (stated != null && stated.sprinting() != sprinting
+                && System.nanoTime() - stated.at() < SPEED_CROSSING_NANOS) {
+            writeMovementSpeed();
+        }
+    }
+
     private void writeMovementSpeed() {
         List<Java776ClientboundEncoder.AttributeModifier> modifiers;
         boolean sprinting;
@@ -5279,6 +5306,7 @@ final class JavaPlaySession {
         }
         synchronized (bedrockLock) {
             modifiers = effects.movementModifiers(sprinting);
+            statedSpeed = new StatedSpeed(effects.movementModifiers(false), sprinting, System.nanoTime());
         }
         try {
             channel.write(encoder.updateAttributes(JAVA_ENTITY_ID, List.of(
@@ -7776,10 +7804,11 @@ final class JavaPlaySession {
             }
             if (!unconditional) {
                 correctionsSeen++;
-                if (easing.active() && atTick != null) {
+                if (atTick != null && (easing.active() || easing.resting(atTick))) {
                     correctionsTooSoon++;
                     return;
                 }
+                boolean left = false;
                 correctionWorstApart = Math.max(correctionWorstApart, apart);
                 tolerance = MOVEMENT_CORRECTION_TOLERANCE
                         + scalingSpeed(dx, dy, dz) * CORRECTION_DIVERGENCE_TICKS;
@@ -7790,12 +7819,17 @@ final class JavaPlaySession {
                     correctionsInsideTolerance++;
                     if (reported != null && EASE_CORRECTIONS && !beingLaunched()
                             && pendingTeleportId == NO_TELEPORT) {
-                        if (easing.begin(newX - reported.getX(),
-                                grounded && stoodSince(atTick, reported)
-                                        ? newY - BedrockFeet.fromEyes(reported.getY()) : 0,
-                                newZ - reported.getZ())) {
+                        boolean inStep = handshake.inStep(atTick, dy);
+                        EasedCorrection.Step aside = easing.agreed(newX - reported.getX(),
+                                newZ - reported.getZ(), atTick, inStep);
+                        double rise = grounded && stoodSince(atTick, reported)
+                                ? newY - BedrockFeet.fromEyes(reported.getY()) : 0;
+                        boolean stays = easing.levelAgain(rise, atTick);
+                        left = stays && rise > 0;
+                        if (!left && (stays ? easing.begin(aside.x(), rise, aside.z())
+                                : easing.glide(aside.x(), aside.z()))) {
                             correctionsEased++;
-                            if (!grounded && mayRegainSpeed()) {
+                            if (inStep && !grounded && mayRegainSpeed()) {
                                 Vector3f went = handshake.reportedDeltaAt(atTick);
                                 if (went != null) {
                                     easing.pushing(EasedCorrection.lostInTheAir(dx, dz,
@@ -7804,7 +7838,9 @@ final class JavaPlaySession {
                             }
                         }
                     }
-                    return;
+                    if (!left) {
+                        return;
+                    }
                 }
                 if (beingLaunched()) {
                     // The plate threw them and the backend applied it first. See LAUNCH_SETTLE_MILLIS.

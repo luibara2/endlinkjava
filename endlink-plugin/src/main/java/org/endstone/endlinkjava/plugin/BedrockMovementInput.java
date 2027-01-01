@@ -142,6 +142,8 @@ final class BedrockMovementInput {
         }
     }
 
+    private Vector3f travelled = Vector3f.ZERO;
+
     /** One tick of reconstructed input. */
     record Tick(Vector3f delta, Vector2f move, Set<PlayerAuthInputData> input) {
     }
@@ -163,6 +165,7 @@ final class BedrockMovementInput {
             long nowMillis
     ) {
         double ticks = started ? elapsedTicks(nowMillis - lastMillis) : 1;
+        travelled = started ? Vector3f.from(x - lastX, y - lastY, z - lastZ) : Vector3f.ZERO;
         double deltaX = started ? (x - lastX) / ticks : 0;
         double deltaY = started ? (y - lastY) / ticks : 0;
         double deltaZ = started ? (z - lastZ) / ticks : 0;
@@ -236,6 +239,10 @@ final class BedrockMovementInput {
         lastY = y;
         lastZ = z;
         handledTeleport = true;
+    }
+
+    Vector3f travelled() {
+        return travelled;
     }
 
     void shift(double byX, double byY, double byZ) {

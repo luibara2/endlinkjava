@@ -130,6 +130,12 @@ final class MovementTests {
         chest.backendSays(4, 64, 4, 7, 50 * ms);
         check(chest.due(2000 * ms) == null, "standing on a low block is not standing in its hole");
 
+        EasedCorrection phase = new EasedCorrection();
+        check(phase.agreed(0.4, 0, 10, true).x() == 0.4, "in step the whole difference counts");
+        check(phase.agreed(-0.35, 0, 16, false).x() == 0, "out of step a difference that turns round is no difference");
+        check(phase.agreed(-0.5, 0, 22, false).x() == -0.35, "and one that stays is made up as far as it stays");
+        check(phase.agreed(-0.5, 0, 90, false).x() == 0, "but not from long ago");
+
         BoatSteering steering = new BoatSteering();
         steering.steer(1, 0, true);
         int used = 0;
@@ -196,6 +202,22 @@ final class MovementTests {
         check(EasedCorrection.lostInTheAir(0, 0.9, 0, 0.1, 0) == EasedCorrection.Push.NONE, "and a launch is not either");
         easing.begin(1, 0, 0);
         easing.pushing(lost);
+        EasedCorrection glide = new EasedCorrection();
+        check(!glide.glide(0.05, 0.05) && glide.glide(0.5, 0), "a hair is no push");
+        EasedCorrection.Push slid = glide.takePush(true, false);
+        check(glide.next().x() == 0 && Math.abs(slid.x() - 0.227) < 1e-9, "a push moves nobody by itself");
+        glide.sent(9, glide.next());
+        check(glide.active() && glide.confirmed(9, 100) != null && !glide.active(), "one answer ends it");
+        check(glide.resting(103) && !glide.resting(104), "and it is given time to work");
+        double way = 0;
+        for (double speed = slid.x(); speed > 1e-6; speed *= 0.546) {
+            way += speed;
+        }
+        check(Math.abs(way - 0.5) < 0.01, "on the ground it covers the whole way: " + way);
+        glide.glide(2, 0);
+        check(Math.abs(glide.takePush(true, false).x() - 0.3) < 1e-9, "a long way is not a launch");
+        check(!glide.levelAgain(0.5, 200) && glide.levelAgain(0.5, 206) && !glide.levelAgain(0.5, 300),
+                "a step up is waited for once");
         check(easing.takePush() == lost && easing.takePush() == EasedCorrection.Push.NONE, "it is given once");
     }
 

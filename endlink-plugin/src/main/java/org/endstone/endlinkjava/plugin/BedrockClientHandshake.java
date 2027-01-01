@@ -125,6 +125,8 @@ final class BedrockClientHandshake {
     private final Vector3f[] reported = new Vector3f[REPORTED_HISTORY];
     private final long[] reportedTicks = new long[REPORTED_HISTORY];
     private final Vector3f[] reportedDeltas = new Vector3f[REPORTED_HISTORY];
+    private final boolean[] reportedStanding = new boolean[REPORTED_HISTORY];
+    private static final double OUT_OF_STEP = 0.06;
     /** How fast the last reported tick had the player going, in blocks per tick. */
     private volatile double reportedSpeed;
     /**
@@ -401,7 +403,8 @@ final class BedrockClientHandshake {
         reported[slot] = input.getPosition();
         reportedTicks[slot] = tick;
         Vector3f velocity = moved.delta();
-        reportedDeltas[slot] = velocity;
+        reportedDeltas[slot] = movement.travelled();
+        reportedStanding[slot] = onGround;
         reportedSpeed = Math.sqrt(velocity.getX() * velocity.getX()
                 + velocity.getY() * velocity.getY()
                 + velocity.getZ() * velocity.getZ());
@@ -464,6 +467,20 @@ final class BedrockClientHandshake {
 
     Vector3f reportedDeltaAt(long atTick) {
         return reportedPositionAt(atTick) == null ? null : reportedDeltas[Math.floorMod(atTick, REPORTED_HISTORY)];
+    }
+
+    boolean inStep(long atTick, double backendRise) {
+        Vector3f went = reportedDeltaAt(atTick);
+        if (went == null) {
+            return true;
+        }
+        boolean stood = reportedStanding[Math.floorMod(atTick, REPORTED_HISTORY)];
+        double rise = ((stood ? 0 : went.getY()) - 0.08) * 0.98;
+        return Math.abs(backendRise - rise) < OUT_OF_STEP;
+    }
+
+    long inputTick() {
+        return tick;
     }
 
     long ticksSince(long atTick) {
