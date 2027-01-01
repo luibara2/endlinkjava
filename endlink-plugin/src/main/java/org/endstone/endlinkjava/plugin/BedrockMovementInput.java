@@ -87,6 +87,7 @@ final class BedrockMovementInput {
     private boolean wasSneaking;
     private boolean wasJumping;
     private boolean handledTeleport;
+    private static final double BLOCKED = 0.0005;
     private final LadderPace ladder = new LadderPace();
 
     /**
@@ -116,10 +117,6 @@ final class BedrockMovementInput {
         /** Whether any of the four walking keys is held, which is what a glide outlives. */
         boolean anyDirection() {
             return forward || backward || left || right;
-        }
-
-        Keys lettingGo() {
-            return new Keys(false, false, false, false, false, sneak, sprint);
         }
 
         Keys holdingOn() {
@@ -179,9 +176,12 @@ final class BedrockMovementInput {
 
         boolean pushing = horizontalCollision && keys != null && keys.anyDirection();
         LadderPace.Step climb =
-                ladder.next(deltaX * ticks, deltaY * ticks, deltaZ * ticks, onGround, pushing);
+                ladder.next(deltaX * ticks, deltaY * ticks, deltaZ * ticks, onGround, pushing,
+                        keys == null || keys.jump());
+        Vector2f along = null;
         if (keys != null && climb == LadderPace.Step.LET_GO) {
-            keys = keys.lettingGo();
+            along = pushing ? alongTheWall(heldMoveVector(keys), deltaX, deltaZ, yaw) : heldMoveVector(keys);
+            keys = keys.withoutJump();
             horizontalCollision = false;
         } else if (keys != null && climb == LadderPace.Step.CLIMB && pushing) {
             keys = keys.withoutJump();
@@ -190,7 +190,7 @@ final class BedrockMovementInput {
         }
         Vector2f move = keys == null
                 ? inferredMoveVector(deltaX, deltaZ, yaw)
-                : heldMoveVector(keys);
+                : along != null ? along : heldMoveVector(keys);
         EnumSet<PlayerAuthInputData> input = EnumSet.noneOf(PlayerAuthInputData.class);
         // A real client sets this on every tick it sends, moving or not.
         input.add(PlayerAuthInputData.BLOCK_BREAKING_DELAY_ENABLED);
@@ -239,6 +239,7 @@ final class BedrockMovementInput {
         lastY = y;
         lastZ = z;
         handledTeleport = true;
+        ladder.reset();
     }
 
     Vector3f travelled() {
@@ -259,6 +260,17 @@ final class BedrockMovementInput {
     }
 
     /** The two axes the keys say are held, as a unit vector, or zero for a player holding nothing. */
+    static Vector2f alongTheWall(Vector2f held, double deltaX, double deltaZ, float yaw) {
+        double radians = yaw * DEGREES_TO_RADIANS;
+        double sin = Math.sin(radians);
+        double cos = Math.cos(radians);
+        double wishX = Math.abs(deltaX) <= BLOCKED ? 0 : held.getX() * cos - held.getY() * sin;
+        double wishZ = Math.abs(deltaZ) <= BLOCKED ? 0 : held.getX() * sin + held.getY() * cos;
+        return Vector2f.from(
+                (float) deadZone(wishX * cos + wishZ * sin),
+                (float) deadZone(wishZ * cos - wishX * sin));
+    }
+
     private static Vector2f heldMoveVector(Keys keys) {
         double forward = (keys.forward() ? 1 : 0) - (keys.backward() ? 1 : 0);
         double strafe = (keys.left() ? 1 : 0) - (keys.right() ? 1 : 0);

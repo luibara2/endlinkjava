@@ -14,51 +14,65 @@ final class LadderPace {
     private static final double GRAVITY = 0.08;
     private static final double DRAG = 0.98;
     private static final double SAME_SPEED = 0.0005;
-    private static final double STILL = 0.003;
+    private static final double SIDEWAYS = 0.1505;
     private static final double HOLD_BELOW = -0.35;
     private static final double HOLD_UNTIL = 0.2;
 
-    private int climbed;
-    private int descended;
+    private boolean climbing;
     private boolean holding;
+    private double expected;
     private double ahead;
     private double velocity;
 
-    Step next(double deltaX, double deltaY, double deltaZ, boolean onGround, boolean pushing) {
-        boolean still = !onGround && Math.abs(deltaX) <= STILL && Math.abs(deltaZ) <= STILL;
-        climbed = still && Math.abs(deltaY - JAVA_CLIMB) <= SAME_SPEED ? climbed + 1 : 0;
-        descended = still && Math.abs(deltaY - JAVA_DESCENT) <= SAME_SPEED ? descended + 1 : 0;
-        if (climbed > 0) {
-            return climb(pushing);
+    Step next(double deltaX, double deltaY, double deltaZ, boolean onGround, boolean pushing, boolean jumping) {
+        boolean slow = !onGround && Math.abs(deltaX) <= SIDEWAYS && Math.abs(deltaZ) <= SIDEWAYS;
+        boolean up = slow && Math.abs(deltaY - JAVA_CLIMB) <= SAME_SPEED;
+        boolean down = slow && Math.abs(deltaY - JAVA_DESCENT) <= SAME_SPEED;
+        boolean coasting = slow && climbing && Math.abs(deltaY - expected) <= SAME_SPEED;
+        if (!up && !down && !coasting) {
+            reset();
+            return Step.AS_HELD;
         }
-        return descended > 0 ? descend() : Step.AS_HELD;
+        expected = Math.max(JAVA_DESCENT, (deltaY - GRAVITY) * DRAG);
+        if ((up || climbing) && (pushing || jumping)) {
+            return climb(deltaY, pushing);
+        }
+        return descend(deltaY);
     }
 
-    private Step climb(boolean pushing) {
-        if (climbed == 1) {
+    void reset() {
+        climbing = false;
+        holding = false;
+    }
+
+    private Step climb(double deltaY, boolean pushing) {
+        boolean first = !climbing;
+        if (first) {
+            climbing = true;
             ahead = BEDROCK_CLIMB;
             velocity = BEDROCK_CLIMB;
         }
+        holding = false;
         double rise = pushing ? velocity : BEDROCK_CLIMB;
         double risen = pushing ? BEDROCK_CLIMB : after(BEDROCK_CLIMB);
-        double held = ahead + rise - JAVA_CLIMB + risen - JAVA_CLIMB;
+        double held = ahead + rise - deltaY + risen - JAVA_CLIMB;
         double idle = after(velocity);
-        double idled = ahead + velocity - JAVA_CLIMB + idle - JAVA_CLIMB;
-        boolean climb = climbed == 1 || Math.abs(held) < Math.abs(idled);
-        ahead += (climb ? rise : velocity) - JAVA_CLIMB;
+        double idled = ahead + velocity - deltaY + idle - JAVA_CLIMB;
+        boolean climb = first || Math.abs(held) < Math.abs(idled);
+        ahead += (climb ? rise : velocity) - deltaY;
         velocity = climb ? risen : idle;
         return climb ? Step.CLIMB : Step.LET_GO;
     }
 
-    private Step descend() {
-        if (descended == 1) {
+    private Step descend(double deltaY) {
+        if (!climbing) {
+            climbing = true;
             ahead = 0;
             velocity = BEDROCK_DESCENT;
-            holding = false;
         }
-        holding = holding ? ahead < HOLD_UNTIL : ahead < HOLD_BELOW;
+        holding = velocity < 0 && (holding ? ahead < HOLD_UNTIL : ahead < HOLD_BELOW);
         double moved = holding ? 0 : velocity;
-        ahead += moved - JAVA_DESCENT;
+        ahead += moved - deltaY;
         velocity = after(moved);
         return holding ? Step.HOLD_ON : Step.AS_HELD;
     }

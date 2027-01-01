@@ -30,11 +30,41 @@ final class MovementTests {
 
         LadderPace pace = new LadderPace();
         for (int tick = 0; tick < 20; tick++) {
-            check(pace.next(0, tick % 2 == 0 ? 0.42 : 0.1291, 0, false, true) == LadderPace.Step.AS_HELD,
+            check(pace.next(0, tick % 2 == 0 ? 0.42 : 0.1291, 0, false, true, false) == LadderPace.Step.AS_HELD,
                     "swimming up is not climbing");
-            check(pace.next(0.1, 0.1176, 0, false, true) == LadderPace.Step.AS_HELD,
-                    "nor is a climb along the wall held back");
+            check(pace.next(0.2, 0.1176, 0, false, true, false) == LadderPace.Step.AS_HELD,
+                    "nor is anything faster than a ladder allows");
         }
+        check(vines(0.12, 0) < 0.45, "a backend climbs with a player who also moves along the wall");
+        check(vines(0.05, 7) < 0.7, "and with one who lets go now and then");
+    }
+
+    private static double vines(double sideways, int letsGoEvery) {
+        BedrockMovementInput movement = new BedrockMovementInput();
+        double java = 64;
+        double javaZ = 0;
+        double javaVelocity = 0;
+        double bedrock = 64;
+        double velocity = 0;
+        double worst = 0;
+        for (int tick = 0; tick < 400; tick++) {
+            boolean climbing = letsGoEvery == 0 || tick % letsGoEvery < letsGoEvery - 3;
+            int held = BedrockMovementInput.Keys.LEFT | (climbing ? BedrockMovementInput.Keys.FORWARD : 0);
+            BedrockMovementInput.Tick sent = movement.next(0, java, javaZ, -90F, tick == 0, climbing,
+                    BedrockMovementInput.Keys.of(held), tick * 50L);
+            double wishX = sent.move().getY();
+            double wishZ = -sent.move().getX();
+            check(Math.abs(wishZ) > 0.5, "the way along the wall stays held");
+            bedrock += velocity;
+            velocity = wishX > 0.01 ? 0.2 : Math.max(-0.2, (velocity - 0.08) * 0.98);
+            if (tick > 10) {
+                worst = Math.max(worst, Math.abs(bedrock - java));
+            }
+            java += javaVelocity;
+            javaVelocity = climbing ? 0.1176 : Math.max(-0.15, (javaVelocity - 0.08) * 0.98);
+            javaZ -= sideways;
+        }
+        return worst;
     }
 
     private static double ladder(int held, boolean wall) {
